@@ -21,11 +21,14 @@ internal static class ConsumerPolicyTests
     {
         HardwareAndDesktopBypass(mobile: true);
         HardwareAndDesktopBypass(mobile: false);
+        OS.Platform = "Android";
         OS.MobileFeature = true;
+        NGame.Instance._EnterTree();
         SetTouchControls(true);
         ConfirmationOnExistingScreens();
         PreviewPointerOwnershipAndReset();
         PreviewFocusLossDoesNotRestoreStaleHover();
+        NativeSourceChangedFocusLossPrecedesPendingModeSwitch();
         RejectedPreviewPlayZoneTap();
         RejectedPreviewRetap();
         RewardConfirmationAndReset();
@@ -41,6 +44,8 @@ internal static class ConsumerPolicyTests
     private static void HardwareAndDesktopBypass(bool mobile)
     {
         OS.MobileFeature = mobile;
+        OS.Platform = mobile ? "Android" : "Linux";
+        NGame.Instance._EnterTree();
         SetTouchControls(!mobile);
         var hand = NewHand(out var holder);
         hand.OnHolderPressed(holder);
@@ -162,7 +167,9 @@ internal static class ConsumerPolicyTests
 
         hand = NewHand(out holder);
         hand.OnHolderPressed(holder);
-        NGame.Instance._Input(new InputEventMouseMotion { NativeTouchSource = true, Position = new Vector2(0, -80) });
+        MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+        NGame.Instance._Input(new InputEventMouseMotion { Position = new Vector2(0, -80) });
+        MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.HardwareMouse);
         Require(hand.CardPlays == 1, "native source-marked mouse motion also keeps touch drag behavior");
         hand = NewHand(out holder);
         hand.OnHolderPressed(holder);
@@ -208,6 +215,145 @@ internal static class ConsumerPolicyTests
         hand.InCardPlay = true;
         MobileTapPreviewPatches.ResetForFocusLoss();
         Require(hand.InCardPlay, "lifecycle preview cleanup never cancels an already-started card play");
+    }
+
+    private static void NativeSourceChangedFocusLossPrecedesPendingModeSwitch()
+    {
+        NGame.Instance._Ready();
+        Callable.FlushDeferredCalls();
+        try
+        {
+            // 1. Exact review sequence: pinned card under active touch, hardware key queues
+            // keyboard-mouse switch, final touch release is still buffered when Unknown arrives.
+            SetTouchControls(true);
+            var hand = NewHand(out var holder);
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+            MobileInputPolicyPatches.ObserveInput(new InputEventScreenTouch { Index = 0, Pressed = true });
+            hand.OnHolderPressed(holder);
+            holder.TryGrabFocus();
+            holder.Hitbox.TryGrabFocus();
+            Viewport.Shared.MousePosition = Vector2.Zero;
+            var effects = holder.HoverEffects;
+
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.HardwareKeyboard);
+            MobileInputPolicyPatches.ObserveInput(new InputEventKey { Pressed = true });
+            Require(MobileInputPolicyPatches.UseTouchControls && MobileTapPreviewPatches.IsPinned(holder),
+                "hardware key while touch is active defers mode switch until release finishes");
+
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+            var flushedUnderTouch = false;
+            Input.BufferedEvents.Enqueue(() =>
+            {
+                flushedUnderTouch = MobileInputPolicyPatches.IsTouchPointerEvent(new InputEventMouseMotion());
+                var release = new InputEventScreenTouch { Index = 0, Pressed = false };
+                MobileInputPolicyPatches.ObserveInput(release);
+                NGame.Instance._Input(release);
+            });
+
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Unknown);
+            Require(flushedUnderTouch, "NativeSourceChanged(Unknown) flushes buffered events under the previous source");
+            Require(!MobileInputPolicyPatches.IsTouchPointerEvent(new InputEventMouseMotion()),
+                "NativeSourceChanged(Unknown) installs Unknown provenance after flushing");
+            Require(!MobileTapPreviewPatches.IsPinned(holder) && hand.FocusedHolder == null
+                && !holder.IsHovered && !holder.IsFocused && !holder.HasFocus && !holder.Hitbox.HasFocus,
+                "NativeSourceChanged(Unknown) clears pinned preview without restoring stale hover via pending mode switch");
+            Require(holder.HoverEffects > effects, "NativeSourceChanged(Unknown) runs hover-off effects");
+            Require(MobileInputPolicyPatches.UseTouchControls,
+                "lifecycle focus-loss reset takes precedence over an uncommitted mode switch");
+            Callable.FlushDeferredCalls();
+            Require(!holder.IsHovered && !holder.IsFocused && MobileInputPolicyPatches.UseTouchControls,
+                "deferred finish callbacks after Unknown reset remain inert");
+
+            // 2. Multi-event buffer during Unknown: buffered final touch release followed by another
+            // buffered emulated motion event must not commit the pending switch before Reset().
+            SetTouchControls(true);
+            hand = NewHand(out holder);
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+            MobileInputPolicyPatches.ObserveInput(new InputEventScreenTouch { Index = 0, Pressed = true });
+            hand.OnHolderPressed(holder);
+            holder.TryGrabFocus();
+            holder.Hitbox.TryGrabFocus();
+            Viewport.Shared.MousePosition = Vector2.Zero;
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.HardwareKeyboard);
+            MobileInputPolicyPatches.ObserveInput(new InputEventKey { Pressed = true });
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+            Input.BufferedEvents.Enqueue(() =>
+            {
+                var release = new InputEventScreenTouch { Index = 0, Pressed = false };
+                MobileInputPolicyPatches.ObserveInput(release);
+                NGame.Instance._Input(release);
+            });
+            Input.BufferedEvents.Enqueue(() =>
+            {
+                var motion = new InputEventMouseMotion { Device = -1, Position = Vector2.Zero };
+                MobileInputPolicyPatches.ObserveInput(motion);
+                NGame.Instance._Input(motion);
+            });
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Unknown);
+            Require(!MobileTapPreviewPatches.IsPinned(holder) && hand.FocusedHolder == null
+                && !holder.IsHovered && !holder.IsFocused && !holder.HasFocus && !holder.Hitbox.HasFocus
+                && MobileInputPolicyPatches.UseTouchControls,
+                "multi-event flush before Unknown reset never commits pending mode switch or restores stale hover");
+
+            // 3. Buffered immediate transition during Unknown (no active gesture): even if a buffered
+            // hardware key switches policy during the flush, hover must not be restored from stale coordinates.
+            SetTouchControls(true);
+            hand = NewHand(out holder);
+            hand.OnHolderPressed(holder);
+            holder.TryGrabFocus();
+            holder.Hitbox.TryGrabFocus();
+            Viewport.Shared.MousePosition = Vector2.Zero;
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.HardwareKeyboard);
+            Input.BufferedEvents.Enqueue(() => MobileInputPolicyPatches.ObserveInput(new InputEventKey { Pressed = true }));
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Unknown);
+            Require(!MobileTapPreviewPatches.IsPinned(holder) && hand.FocusedHolder == null
+                && !holder.IsHovered && !holder.IsFocused && !holder.HasFocus && !holder.Hitbox.HasFocus,
+                "buffered hardware transition flushed into Unknown still suppresses stale hover restoration");
+
+            // 4. Pause notification clears preview without restoring stale hover.
+            SetTouchControls(true);
+            hand = NewHand(out holder);
+            hand.OnHolderPressed(holder);
+            holder.TryGrabFocus();
+            holder.Hitbox.TryGrabFocus();
+            Viewport.Shared.MousePosition = Vector2.Zero;
+            NGame.Instance._Notification(Node.NotificationApplicationPaused);
+            Require(!MobileTapPreviewPatches.IsPinned(holder) && hand.FocusedHolder == null
+                && !holder.IsHovered && !holder.IsFocused && !holder.HasFocus && !holder.Hitbox.HasFocus,
+                "application pause notification clears preview without restoring stale hover");
+
+            // 5. Contrast: a genuine non-Unknown source change still flushes under the old source,
+            // commits the pending mode switch, and restores ordinary PC hover.
+            SetTouchControls(true);
+            hand = NewHand(out holder);
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+            MobileInputPolicyPatches.ObserveInput(new InputEventScreenTouch { Index = 0, Pressed = true });
+            hand.OnHolderPressed(holder);
+            Viewport.Shared.MousePosition = Vector2.Zero;
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.HardwareKeyboard);
+            MobileInputPolicyPatches.ObserveInput(new InputEventKey { Pressed = true });
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+            flushedUnderTouch = false;
+            Input.BufferedEvents.Enqueue(() =>
+            {
+                flushedUnderTouch = MobileInputPolicyPatches.IsTouchPointerEvent(new InputEventMouseMotion());
+                var release = new InputEventScreenTouch { Index = 0, Pressed = false };
+                MobileInputPolicyPatches.ObserveInput(release);
+                NGame.Instance._Input(release);
+            });
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.HardwareMouse);
+            Require(flushedUnderTouch, "normal source change flushes buffered events under the previous source");
+            Require(!MobileInputPolicyPatches.UseTouchControls, "normal source change commits pending mode switch after release");
+            Require(!MobileTapPreviewPatches.IsPinned(holder) && holder.IsHovered && holder.IsFocused,
+                "normal input mode switch still restores PC hover over the current cursor position");
+        }
+        finally
+        {
+            Input.BufferedEvents.Clear();
+            Callable.DeferredCalls.Clear();
+            SceneTree.Shared.Root.GetNodeOrNull<Node>("AndroidInputPolicy")?.Free();
+            SetTouchControls(true);
+        }
     }
 
     private static void RejectedPreviewPlayZoneTap()
@@ -595,14 +741,32 @@ internal static class ConsumerPolicyTests
         return screen;
     }
 
-    private static void SetTouchControls(bool enabled)
+    internal static void SetTouchControls(bool enabled)
     {
-        MobileInputPolicyPatches.TouchControls = enabled;
-        TouchInputPatches.ResetForInputModeChange();
-        MobileTapPreviewPatches.ResetForInputModeChange();
-        MobileSelectionConfirmationPatches.ResetForInputModeChange();
-        MerchantSelectionConfirmationPatches.ResetForInputModeChange();
-        MobileTooltipPatches.ResetForInputModeChange();
+        Callable.DeferredCalls.Clear();
+        Input.BufferedEvents.Clear();
+        var wasTouch = MobileInputPolicyPatches.UseTouchControls;
+        if (enabled)
+        {
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+            MobileInputPolicyPatches.ObserveInput(new InputEventScreenTouch { Index = 0, Pressed = true });
+            MobileInputPolicyPatches.ObserveInput(new InputEventScreenTouch { Index = 0, Pressed = false });
+            Callable.FlushDeferredCalls();
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.HardwareMouse);
+        }
+        else
+        {
+            MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.HardwareKeyboard);
+            MobileInputPolicyPatches.ObserveInput(new InputEventKey { Pressed = true });
+        }
+        if (wasTouch == MobileInputPolicyPatches.UseTouchControls)
+        {
+            TouchInputPatches.ResetForInputModeChange();
+            MobileTapPreviewPatches.ResetForInputModeChange();
+            MobileSelectionConfirmationPatches.ResetForInputModeChange();
+            MerchantSelectionConfirmationPatches.ResetForInputModeChange();
+            MobileTooltipPatches.ResetForInputModeChange();
+        }
     }
 
     private static void Require(bool condition, string message)

@@ -13,38 +13,64 @@ namespace Godot
     {
         private static ulong _nextId;
         private readonly ulong _id = ++_nextId;
+        private readonly Dictionary<string, List<Callable>> _signals = new();
         public bool Valid = true;
         public ulong GetInstanceId() => _id;
         public static bool IsInstanceValid(GodotObject value) => value != null && value.Valid;
+        public void Connect(string signal, Callable callback)
+        {
+            if (!_signals.TryGetValue(signal, out var callbacks)) _signals[signal] = callbacks = new();
+            callbacks.Add(callback);
+        }
+        public void Disconnect(string signal, Callable callback)
+        {
+            if (_signals.TryGetValue(signal, out var callbacks)) callbacks.Remove(callback);
+        }
+        public bool IsConnected(string signal, Callable callback) =>
+            _signals.TryGetValue(signal, out var callbacks) && callbacks.Contains(callback);
+        public void Emit(string signal, object value = null)
+        {
+            if (_signals.TryGetValue(signal, out var callbacks))
+                foreach (var callback in callbacks.ToArray()) callback.Invoke(value);
+        }
+        public virtual void Call(string method, params object[] args) { }
+    }
+    public enum Error { Ok }
+    public class GDScript : GodotObject, IDisposable
+    {
+        public string SourceCode;
+        public Error Reload() => Error.Ok;
+        public void Dispose() { }
+    }
+    public static class Engine
+    {
+        public static GodotObject InputSourceHost;
+        public static bool HasSingleton(string name) => name == "GodotInputSourceHost" && InputSourceHost != null;
+        public static GodotObject GetSingleton(string name) => name == "GodotInputSourceHost" ? InputSourceHost : null;
     }
     public class Node : GodotObject
     {
+        public const int NotificationWMWindowFocusOut = 1005;
+        public const int NotificationApplicationPaused = 2015;
+        public const int NotificationApplicationFocusOut = 2017;
         public static class SignalName { public const string TreeExiting = "exit"; }
-        private readonly Dictionary<string, List<Callable>> _signals = new();
+        public event Action TreeExiting;
         private readonly List<Node> _children = new();
         private Node _parent;
         public string Name;
         public int GetIndex() => _parent?._children.IndexOf(this) ?? 0;
+        public void SetScript(GDScript script) { }
         public T GetNodeOrNull<T>(string name) where T : Node
         {
             foreach (var child in _children)
                 if (child is T typed && child.Name == name.TrimStart('%')) return typed;
             return null;
         }
-        public void Connect(string signal, Callable callback)
-        {
-            if (!_signals.TryGetValue(signal, out var callbacks)) _signals[signal] = callbacks = new();
-            callbacks.Add(callback);
-        }
-        public void Emit(string signal, object value = null)
-        {
-            if (_signals.TryGetValue(signal, out var callbacks))
-                foreach (var callback in callbacks.ToArray()) callback.Invoke(value);
-        }
         public Node GetParent() => _parent;
         public void AddChild(Node child) { child._parent = this; _children.Add(child); }
         public void Exit()
         {
+            TreeExiting?.Invoke();
             Emit(SignalName.TreeExiting);
             foreach (var child in _children.ToArray()) child.Exit();
         }
@@ -80,6 +106,7 @@ namespace Godot
     public class SceneTree
     {
         public static readonly SceneTree Shared = new();
+        public readonly Node Root = new();
         public readonly List<SceneTreeTimer> Timers = new();
         public SceneTreeTimer CreateTimer(double delay)
         {
@@ -91,11 +118,18 @@ namespace Godot
     public class SceneTreeTimer : Node { public new static class SignalName { public const string Timeout = "timeout"; } }
     public class Callable
     {
+        public static readonly Queue<Callable> DeferredCalls = new();
         private readonly Action<object> _action;
         private Callable(Action<object> action) { _action = action; }
         public static Callable From(Action action) => new(_ => action());
         public static Callable From<T>(Action<T> action) => new(value => action((T)value));
         public void Invoke(object value) { _action(value); }
+        public void CallDeferred() => DeferredCalls.Enqueue(this);
+        public static void FlushDeferredCalls()
+        {
+            while (DeferredCalls.Count > 0)
+                DeferredCalls.Dequeue().Invoke(null);
+        }
     }
     public class Tween
     {
@@ -162,6 +196,12 @@ namespace Godot
                 else if (OS.Platform != "Android") PointerVisible = true;
             }
         }
+        public static readonly Queue<Action> BufferedEvents = new();
+        public static void FlushBufferedEvents()
+        {
+            while (BufferedEvents.Count > 0)
+                BufferedEvents.Dequeue().Invoke();
+        }
         public static void SetCustomMouseCursor(Image image, CursorShape shape, Vector2 hotSpot)
         {
             CursorImage = image;
@@ -174,15 +214,15 @@ namespace Godot
     public class InputEvent
     {
         public int Device;
-        public bool NativeTouchSource;
         public bool SelectPressed;
         public bool IsActionPressed(string action) => SelectPressed;
     }
-    public enum MouseButton { Left, Right }
+    public enum MouseButton { Left = 1, Right = 2, Middle = 3, WheelUp = 4, WheelDown = 5, WheelLeft = 6, WheelRight = 7 }
     public class InputEventMouseButton : InputEvent { public MouseButton ButtonIndex; public bool Pressed; public Vector2 Position; }
-    public class InputEventScreenTouch : InputEvent { public bool Pressed; public Vector2 Position; }
-    public class InputEventMouseMotion : InputEvent { public Vector2 Position; }
-    public class InputEventScreenDrag : InputEvent { public Vector2 Position; }
+    public class InputEventScreenTouch : InputEvent { public int Index; public bool Pressed; public bool Canceled; public Vector2 Position; }
+    public class InputEventMouseMotion : InputEvent { public Vector2 Position; public Vector2 Relative; }
+    public class InputEventScreenDrag : InputEvent { public int Index; public Vector2 Position; }
+    public class InputEventKey : InputEvent { public bool Pressed; public bool Echo; }
 }
 namespace MegaCrit.Sts2.Core.Nodes
 {
@@ -192,6 +232,9 @@ namespace MegaCrit.Sts2.Core.Nodes
         public Node HoverTipsContainer = new();
         public CommonUi.NCursorManager CursorManager = new();
         public int OriginalInputs;
+        [MethodImpl(MethodImplOptions.NoInlining)] public void _EnterTree() { }
+        [MethodImpl(MethodImplOptions.NoInlining)] public void _Ready() { }
+        [MethodImpl(MethodImplOptions.NoInlining)] public void _Notification(int what) { }
         [MethodImpl(MethodImplOptions.NoInlining)] public void _Input(InputEvent inputEvent) { OriginalInputs++; }
     }
     public class NInspectCardScreen : Control { }
@@ -370,14 +413,10 @@ namespace STS2Mobile.Android
 }
 namespace STS2Mobile.Patches
 {
-    // Consumer-only policy dependency: drive these gates independently of the
-    // production state machine, including hardware input during touch ownership.
-    public static class MobileInputPolicyPatches
+    public static class AndroidInputCompatPatches
     {
-        public static bool TouchControls = true;
-        public static bool UseTouchControls => OS.MobileFeature && TouchControls;
-        public static bool IsTouchPointerEvent(InputEvent inputEvent) => inputEvent is InputEventScreenTouch or InputEventScreenDrag
-            || (inputEvent is InputEventMouseButton or InputEventMouseMotion && (inputEvent.Device == -1 || inputEvent.NativeTouchSource));
+        public static int Resets;
+        public static void ResetForInputModeChange() => Resets++;
     }
 }
 namespace STS2Mobile

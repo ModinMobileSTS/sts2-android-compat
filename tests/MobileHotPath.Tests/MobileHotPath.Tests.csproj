@@ -9,6 +9,8 @@
     <MerchantConfirmationSource Condition="'$(MerchantConfirmationSource)' == ''">../../STS2AndroidPortCompat/Patches/MerchantSelectionConfirmationPatches.cs</MerchantConfirmationSource>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/Patches/MobileInputPolicy.cs" Link="MobileInputPolicy.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/MobileInputPolicyPatches.cs" Link="MobileInputPolicyPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/MobileTooltipPatches.cs" Link="MobileTooltipPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/IntentAnimationPatches.cs" Link="IntentAnimationPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/TouchInputPatches.cs" Link="TouchInputPatches.cs" />

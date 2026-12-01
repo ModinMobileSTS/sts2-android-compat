@@ -13,13 +13,16 @@ internal static class Program
     private static void Main(string[] args)
     {
         var harmony = new Harmony("tests.mobile.hot-paths");
+        MobileInputPolicyPatches.Apply(harmony);
         MobileTooltipPatches.Apply(harmony);
         IntentAnimationPatches.Apply(harmony);
         TouchInputPatches.Apply(harmony);
         MobileTapPreviewPatches.Apply(harmony);
         MobileSelectionConfirmationPatches.Apply(harmony);
         MerchantSelectionConfirmationPatches.Apply(harmony);
+        OS.Platform = "Android";
         OS.MobileFeature = true;
+        NGame.Instance._EnterTree();
         TooltipTransitions();
         IntentTransitions();
         InputTransitions();

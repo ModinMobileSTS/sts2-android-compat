@@ -23,6 +23,7 @@ public static class MobileInputPolicyPatches
     private static Callable _finishCallback;
     private static bool _finishQueued;
     private static bool _attachQueued;
+    private static bool _flushingForReset;
 
     public static bool UseTouchControls => _mobile && Policy.UseTouchControls;
 
@@ -115,18 +116,37 @@ public static class MobileInputPolicyPatches
     {
         if (source < (int)MobileInputSource.Unknown || source > (int)MobileInputSource.Virtual)
             return;
+        var nextSource = (MobileInputSource)source;
+        if (nextSource == MobileInputSource.Unknown)
+        {
+            // Flush buffered events under the previous provenance, but let the
+            // incoming lifecycle reset win over any pending mode transition so
+            // consumers do not restore stale touch hover before Reset() runs.
+            var previousFlushingForReset = _flushingForReset;
+            _flushingForReset = true;
+            try
+            {
+                Input.FlushBufferedEvents();
+            }
+            finally
+            {
+                _flushingForReset = previousFlushingForReset;
+            }
+            _nativeSource = MobileInputSource.Unknown;
+            Reset();
+            return;
+        }
         Input.FlushBufferedEvents();
         FinishEvent();
-        _nativeSource = (MobileInputSource)source;
-        if (_nativeSource == MobileInputSource.Unknown)
-            Reset();
+        _nativeSource = nextSource;
     }
 
     public static void ObserveInput(InputEvent inputEvent)
     {
         if (!_mobile || inputEvent == null)
             return;
-        FinishEvent();
+        if (!_flushingForReset)
+            FinishEvent();
         var wasTouch = Policy.UseTouchControls;
         var accepted = true;
         switch (inputEvent)
@@ -151,7 +171,7 @@ public static class MobileInputPolicyPatches
         ApplyTransition(wasTouch);
         if (!accepted)
             _observer?.GetViewport()?.SetInputAsHandled();
-        if (Policy.HasPendingRelease && !_finishQueued && IsAlive(_observer))
+        if (!_flushingForReset && Policy.HasPendingRelease && !_finishQueued && IsAlive(_observer))
         {
             _finishQueued = true;
             _finishCallback.CallDeferred();
@@ -192,7 +212,7 @@ public static class MobileInputPolicyPatches
     {
         if (wasTouch == Policy.UseTouchControls)
             return;
-        ResetConsumers();
+        ResetConsumers(restorePointerHover: !_flushingForReset);
         PatchHelper.Log(Policy.UseTouchControls ? "Input policy: touch." : "Input policy: keyboard-mouse.");
     }
 

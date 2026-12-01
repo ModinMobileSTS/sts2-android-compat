@@ -48,11 +48,11 @@ internal static class CursorRecoveryTests
         Require(!Input.PointerVisible, "Explicit cursor hiding cannot be overridden by targeting cleanup.");
 
         target = NewTarget(out cursor, out image);
-        MobileInputPolicyPatches.TouchControls = true;
+        ConsumerPolicyTests.SetTouchControls(true);
         target.StartTargeting();
         target.CompleteTargeting();
         Require(!Input.PointerVisible, "Touch-only targeting must not enable the hardware cursor repair.");
-        MobileInputPolicyPatches.TouchControls = false;
+        ConsumerPolicyTests.SetTouchControls(false);
 
         target = NewTarget(out cursor, out image);
         target.TargetingArrow.StartDrawingFrom(true);
@@ -67,7 +67,8 @@ internal static class CursorRecoveryTests
     {
         OS.Platform = "Android";
         OS.MobileFeature = true;
-        MobileInputPolicyPatches.TouchControls = false;
+        NGame.Instance._EnterTree();
+        ConsumerPolicyTests.SetTouchControls(false);
         Input.MouseMode = Input.MouseModeEnum.Visible;
         cursor = NGame.Instance.CursorManager = new NCursorManager();
         image = new Image();

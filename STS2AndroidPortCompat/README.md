@@ -311,7 +311,12 @@ restores the user's saved touch settings. An active pointer gesture retains its
 policy through the complete GUI release. Competing pointer streams and their
 residual releases cannot take over that gesture or click a second time.
 The Android `GodotInputSourceHost` signal is ordered before native dispatch;
-the receiver flushes the preceding source before updating provenance. Virtual
+the receiver flushes the preceding source before updating provenance. When an
+`Unknown` boundary arrives (pause/focus reset), buffered events still flush
+under the preceding source while the lifecycle reset takes precedence over any
+uncommitted mode transition, clearing tracked hand-card previews via
+`MobileTapPreviewPatches.ResetForFocusLoss()` without restoring hover from the
+last emulated touch coordinate. Virtual
 keyboard/IME events do not switch policy, and touch-emulated or floating-button
 mouse events remain touch. No setting, polling or renderer change is introduced.
 

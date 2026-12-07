@@ -16,12 +16,13 @@ public static class DebugMenuPatches
 
     public static void Apply(Harmony _)
     {
-        if (!IsEnabled())
+        var mode = ReadMode();
+        if (mode == null)
             return;
 
         try
         {
-            Callable.From(InstallWhenReady).CallDeferred();
+            Callable.From(() => InstallWhenReady(mode)).CallDeferred();
         }
         catch (Exception exception)
         {
@@ -29,27 +30,37 @@ public static class DebugMenuPatches
         }
     }
 
-    private static bool IsEnabled()
+    private static string? ReadMode()
     {
         try
         {
-            return File.Exists(Path.Combine(AppPaths.DataDir, EnableFlagRelativePath));
+            var path = Path.Combine(AppPaths.DataDir, EnableFlagRelativePath);
+            if (!File.Exists(path))
+                return null;
+
+            return File.ReadAllText(path).Trim() switch
+            {
+                "1" or "full" => "full", // Older launchers wrote a boolean marker.
+                "minimal" => "minimal",
+                "compact" => "compact",
+                _ => null,
+            };
         }
         catch (Exception exception)
         {
-            PatchHelper.Log($"{Tag} flag check failed: {exception.Message}");
-            return false;
+            PatchHelper.Log($"{Tag} flag read failed: {exception.Message}");
+            return null;
         }
     }
 
-    private static void InstallWhenReady()
+    private static void InstallWhenReady(string mode)
     {
         if (_installed)
             return;
 
         if (Engine.GetMainLoop() is not SceneTree tree || tree.Root == null)
         {
-            Callable.From(InstallWhenReady).CallDeferred();
+            Callable.From(() => InstallWhenReady(mode)).CallDeferred();
             return;
         }
 
@@ -72,9 +83,10 @@ public static class DebugMenuPatches
 
             var node = new Node { Name = NodeName, ProcessMode = Node.ProcessModeEnum.Always };
             node.SetScript(script);
+            node.Set("overlay_mode", mode);
             tree.Root.AddChild(node);
             _installed = true;
-            PatchHelper.Log($"{Tag} installed debug menu bootstrap.");
+            PatchHelper.Log($"{Tag} installed debug menu bootstrap in {mode} mode.");
         }
         catch (Exception exception)
         {

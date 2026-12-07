@@ -2,6 +2,7 @@ extends Node
 
 const DEBUG_MENU_SCENE := "res://addons/debug_menu/debug_menu.tscn"
 
+var overlay_mode := "full"
 var _menu: CanvasLayer
 
 func _ready() -> void:
@@ -17,7 +18,9 @@ func _install_menu() -> void:
 		return
 	_menu = packed.instantiate()
 	_menu.name = "STS2DebugMenu"
+	_menu.set("overlay_mode", overlay_mode)
 	add_child(_menu)
-	if _menu.has_method("update_settings_label"):
-		_menu.call_deferred("update_settings_label")
-	_menu.set("style", 2)
+	if overlay_mode == "full":
+		if _menu.has_method("update_settings_label"):
+			_menu.call_deferred("update_settings_label")
+		_menu.set("style", 2)

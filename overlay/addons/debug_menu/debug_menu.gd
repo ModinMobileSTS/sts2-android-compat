@@ -31,6 +31,10 @@ const GRAPH_MIN_FPS = 10
 const GRAPH_MAX_FPS = 160
 const GRAPH_MIN_FRAMETIME = 1.0 / GRAPH_MIN_FPS
 const GRAPH_MAX_FRAMETIME = 1.0 / GRAPH_MAX_FPS
+const LIGHTWEIGHT_UPDATE_INTERVAL_USEC := 250_000
+
+# Set by the mobile bootstrap before entering the tree. Standalone add-on use stays unchanged.
+var overlay_mode := "full"
 
 ## Debug menu display style.
 enum Style {
@@ -49,17 +53,19 @@ var style := Style.HIDDEN:
 				visible = false
 			Style.VISIBLE_COMPACT, Style.VISIBLE_DETAILED:
 				visible = true
+				frame_time.visible = overlay_mode == "full"
 				frame_number.visible = style == Style.VISIBLE_DETAILED
 				$DebugMenu/VBoxContainer/FrameTimeHistory.visible = style == Style.VISIBLE_DETAILED
-				$DebugMenu/VBoxContainer/FPSGraph.visible = style == Style.VISIBLE_DETAILED
+				$DebugMenu/VBoxContainer/FPSGraph.visible = style == Style.VISIBLE_DETAILED or overlay_mode == "compact"
 				$DebugMenu/VBoxContainer/TotalGraph.visible = style == Style.VISIBLE_DETAILED
 				$DebugMenu/VBoxContainer/CPUGraph.visible = style == Style.VISIBLE_DETAILED
 				$DebugMenu/VBoxContainer/GPUGraph.visible = style == Style.VISIBLE_DETAILED
 				information.visible = style == Style.VISIBLE_DETAILED
 				settings.visible = style == Style.VISIBLE_DETAILED
 
-# Value of `Time.get_ticks_usec()` on the previous frame.
+# Previous frame time in full mode, or start of the sampling window in lightweight modes.
 var last_tick := 0
+var lightweight_frame_count := 0
 
 var thread := Thread.new()
 
@@ -82,6 +88,28 @@ func _init() -> void:
 	# This must be done here instead of `_ready()` to avoid having `visibility_changed` be emitted immediately.
 	visible = false
 
+
+func _ready() -> void:
+	# NOTE: Both FPS and frametimes are colored following FPS logic
+	# (red = 10 FPS, yellow = 60 FPS, green = 110 FPS, cyan = 160 FPS).
+	# This makes the color gradient non-linear.
+	# Colors are taken from <https://tailwindcolor.com/>.
+	frame_time_gradient.set_color(0, Color.from_rgba8(239, 68, 68))   # red-500
+	frame_time_gradient.set_color(1, Color.from_rgba8(56, 189, 248))  # light-blue-400
+	frame_time_gradient.add_point(0.3333, Color.from_rgba8(250, 204, 21))  # yellow-400
+	frame_time_gradient.add_point(0.6667, Color.from_rgba8(128, 226, 95))  # 50-50 mix of lime-400 and green-400
+
+	if overlay_mode != "full":
+		_update_lightweight_fps(float(Engine.get_frames_per_second()))
+		if overlay_mode == "compact":
+			fps_history.resize(HISTORY_NUM_FRAMES)
+			fps_history.fill(frames_per_second)
+			fps_graph.draw.connect(_fps_graph_draw)
+		last_tick = Time.get_ticks_usec()
+		style = Style.VISIBLE_COMPACT
+		set_process_input(false)
+		return
+
 	if not InputMap.has_action("cycle_debug_menu"):
 		# Create default input action if no user-defined override exists.
 		# We can't do it in the editor plugin's activation code as it doesn't seem to work there.
@@ -90,8 +118,6 @@ func _init() -> void:
 		event.keycode = KEY_F3
 		InputMap.action_add_event("cycle_debug_menu", event)
 
-
-func _ready() -> void:
 	fps_graph.draw.connect(_fps_graph_draw)
 	total_graph.draw.connect(_total_graph_draw)
 	cpu_graph.draw.connect(_cpu_graph_draw)
@@ -101,15 +127,6 @@ func _ready() -> void:
 	frame_history_total.resize(HISTORY_NUM_FRAMES)
 	frame_history_cpu.resize(HISTORY_NUM_FRAMES)
 	frame_history_gpu.resize(HISTORY_NUM_FRAMES)
-
-	# NOTE: Both FPS and frametimes are colored following FPS logic
-	# (red = 10 FPS, yellow = 60 FPS, green = 110 FPS, cyan = 160 FPS).
-	# This makes the color gradient non-linear.
-	# Colors are taken from <https://tailwindcolor.com/>.
-	frame_time_gradient.set_color(0, Color.from_rgba8(239, 68, 68))   # red-500
-	frame_time_gradient.set_color(1, Color.from_rgba8(56, 189, 248))  # light-blue-400
-	frame_time_gradient.add_point(0.3333, Color.from_rgba8(250, 204, 21))  # yellow-400
-	frame_time_gradient.add_point(0.6667, Color.from_rgba8(128, 226, 95))  # 50-50 mix of lime-400 and green-400
 
 	get_viewport().size_changed.connect(update_settings_label)
 
@@ -350,6 +367,10 @@ func _gpu_graph_draw() -> void:
 
 
 func _process(_delta: float) -> void:
+	if overlay_mode != "full":
+		_process_lightweight()
+		return
+
 	if visible:
 		fps_graph.queue_redraw()
 		total_graph.queue_redraw()
@@ -464,8 +485,33 @@ func _process(_delta: float) -> void:
 	last_tick = Time.get_ticks_usec()
 
 
+func _process_lightweight() -> void:
+	var now := Time.get_ticks_usec()
+	var elapsed := now - last_tick
+	if overlay_mode == "compact":
+		lightweight_frame_count += 1
+	if elapsed < LIGHTWEIGHT_UPDATE_INTERVAL_USEC:
+		return
+
+	if overlay_mode == "compact":
+		_update_lightweight_fps(lightweight_frame_count * 1000000.0 / elapsed)
+		fps_history.pop_front()
+		fps_history.push_back(frames_per_second)
+		fps_graph.queue_redraw()
+		lightweight_frame_count = 0
+	else:
+		_update_lightweight_fps(float(Engine.get_frames_per_second()))
+	last_tick = now
+
+
+func _update_lightweight_fps(value: float) -> void:
+	frames_per_second = value
+	fps.text = "%d FPS" % floori(value)
+	fps.modulate = frame_time_gradient.sample(remap(value, GRAPH_MIN_FPS, GRAPH_MAX_FPS, 0.0, 1.0))
+
+
 func _on_visibility_changed() -> void:
-	if visible:
+	if visible and overlay_mode == "full":
 		# Reset graphs to prevent them from looking strange before `HISTORY_NUM_FRAMES` frames
 		# have been drawn.
 		var frametime_last := (Time.get_ticks_usec() - last_tick) * 0.001

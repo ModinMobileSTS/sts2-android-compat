@@ -56,7 +56,8 @@ public static class AndroidSettingsMerge
         "android_screen_rotation_mode",
         "fullscreen_render_size",
         "audio_compatibility_mode",
-        "android_performance_overlay_enabled",
+        "android_performance_overlay_enabled", // Keep settings from older launchers.
+        "android_performance_overlay_mode",
         "android_display_refresh_rate_mode",
         "lan_player_id",
         "lan_multiplayer_save_player_id",

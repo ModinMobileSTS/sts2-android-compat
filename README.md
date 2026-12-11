@@ -58,6 +58,9 @@ Current implementation (`STS2AndroidPortCompat`):
   animation without a stale absolute Y target pushing the bottom row offscreen.
   Item sizes, purchase behavior, and the original easing remain unchanged; this
   does not shrink oversized content to fit arbitrarily high zoom levels.
+  With the v0.113+ payloads, closing or reopening the shop cancels the opening
+  animation through the original tween waiter. Touch confirmation waits for
+  the original purchase task before accepting another selection in that shop.
 - `MobileHandLayoutPatches` applies the companion `show_more_hand_card_text` /
   `show_more_hand_card_text_lift_height_percent` hand lift as a Harmony
   post-layout offset without rebuilding the game body.
@@ -77,11 +80,12 @@ Current implementation (`STS2AndroidPortCompat`):
 - `ExternalSettingsPatches` adds a fallback in-game settings row that opens the
   Java companion settings shell, redirects game Quit back to the settings shell,
   and applies the companion `pending_unlock_all.flag` command.
-- `ModLoaderPatches` redirects local mods to `OS.GetDataDir()/mods` and skips
-  Steam mod enumeration.
-  Runtime manifest aliases accept only file basenames and never follow symlink files or directories.
+- `ModLoaderPatches` uses the selected profile's local MOD directory and skips
+  Steam mod enumeration. It honors the game's startup skip gates and, in
+  v0.115.0, preserves its startup log path and once-only initialization guard.
+  Runtime manifest aliases accept only file basenames and never follow symlinks.
   Run `dotnet run --project tests/ModManifestAlias.Tests/ModManifestAlias.Tests.csproj`
-  for isolated traversal, Unicode-name and symlink regressions (no game assemblies required).
+  for isolated path and startup regressions (no game assemblies required).
 - `ModelDbInitPatch` keeps early vanilla models in a shadow registry until
   phase 1. Canonical-dictionary keyed reads cover generic, Type, ID and
   category lookups without patching shared generic method bodies. Existing
@@ -285,18 +289,24 @@ export STS2_ORIGINAL_V1110_REFERENCE_DIR=/path/to/original-v0.111.0/bin/Debug
 export STS2_ORIGINAL_V1130_REFERENCE_DIR=/path/to/original-v0.113.1/data_sts2_windows_x86_64
 ./tools/build-compat-matrix.sh --target v0.113.0
 
-# Current v0.114.0 public-beta target, using the same patch paths but its own reference.
+# Retained v0.114.0 public-beta target.
 export STS2_ORIGINAL_V1140_REFERENCE_DIR=/path/to/original-v0.114.0/data_sts2_windows_x86_64
 ./tools/build-compat-matrix.sh --target v0.114.0
+
+# Current v0.115.0 public-beta target.
+export STS2_ORIGINAL_V1150_REFERENCE_DIR=/path/to/original-v0.115.0/data_sts2_windows_x86_64
+./tools/build-compat-matrix.sh --target v0.115.0
 ```
 
-The full family uses `compat_version=0.7.3-dev` and contains 11 active targets. The `v0.111.1` target declares `versions=["v0.111.1"]`, `channel=stable`, `steam_branch=public`, `source=original_pc_reference_v0.111.1`, and original `sts2.dll` SHA-256 `3fb1fa1bf0249087b706a5d0f062a60579e2f5b08df4ee477ddd6f2607f654d5`. The existing `v0.111.0` beta/`public-beta` record stays unchanged. Both targets reuse the existing v0.111.0 V1110 references, `reference_flavor=original-v0.111.0` and `compile_constants=["STS2_TARGET_1110"]`; no new flavor, V1111 environment variable or runtime branch is needed.
+The local family uses `compat_version=0.8.1-dev.1` and contains 12 active targets. It replaces the older v0.8.0 family during a local test install without claiming an official revision. The `v0.111.1` and `v0.111.0` targets keep their separate `public` and `public-beta` metadata while sharing the V1110 reference, `original-v0.111.0`, and `STS2_TARGET_1110`.
 
 The v0.111.0/v0.111.1 managed API, runtime IL and dependencies are equivalent; build identities, release metadata and one patch-notes PCK resource differ. Separate metadata is still required: Workshop `auto` prefers a recorded Steam payload branch, then falls back to the selected target's `steam_branch` when an archive import has no such source. Keeping v0.111.1/`public` separate avoids incorrectly falling back to v0.111.0's `public-beta`. Desktop audit and native/headless ModelDb initialization do not certify Android UI/gameplay, ordinary MODs or LAN, nor establish v0.111.0/v0.111.1 cross-version LAN support. Each target continues using its actual payload's original handshake and message tables.
 
 The stable `v0.113.0` target id displays as `STS2 v0.113.x` and supports both v0.113.0 and v0.113.1 by version and exact DLL SHA. v0.113.1 changes gameplay, saves and tooltip APIs, but retains the contracts used by this variant and the same scene/material/shader entries. Shared Android compatibility does not imply ordinary MOD API equivalence or cross-version LAN support.
 
 Steam `public-beta` build `26909018` identifies itself as **v0.114.0**, not v0.113.2. It has a separate target and `original-v0.114.0` compile gate in the same family pack; the v0.113.x target is unchanged. It reuses `STS2_TARGET_1130` without additional patches: the original game still handles hotkey ownership, relic voting rounds, and LAN handshake/messages. Use a v0.114.0 payload and version-matched mods.
+
+Steam `public-beta` build `27301894` uses a separate **v0.115.0** target and exact original DLL SHA. It retains the `STS2_TARGET_1130` implementations of atlas-aware blur, treasure layout and LAN routing. The original game owns unlock-state serialization and network messages; use the same game version on both peers.
 
 `tools/build-compat-pack.sh` is the legacy schema-1 path; use it only when also providing a matching `COMPAT_MANIFEST`.
 

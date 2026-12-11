@@ -1,14 +1,14 @@
 using System;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.ControllerInput;
-using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using STS2Mobile.Android;
 
@@ -24,8 +24,6 @@ public static class MerchantSelectionConfirmationPatches
 {
     private const string ConfirmButtonName = "AndroidMerchantConfirmButton";
     private static readonly ConditionalWeakTable<NMerchantInventory, MerchantConfirmState> States = new();
-    private static readonly HashSet<NMerchantSlot> AllowedPurchases = new();
-    private static readonly object AllowedPurchasesLock = new();
     private static readonly BindingFlags InstanceFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly MethodInfo SlotSelectedMethod = typeof(NMerchantSlot).GetMethod("OnSelected", InstanceFlags, null, Type.EmptyTypes, null)
         ?? throw new MissingMethodException(typeof(NMerchantSlot).FullName, "OnSelected");
@@ -33,6 +31,7 @@ public static class MerchantSelectionConfirmationPatches
     public static void Apply(Harmony harmony)
     {
         PatchHelper.Patch(harmony, typeof(NMerchantInventory), "_Ready", postfix: PatchHelper.Method(typeof(MerchantSelectionConfirmationPatches), nameof(InventoryReadyPostfix)));
+        PatchHelper.Patch(harmony, typeof(NMerchantInventory), "_ExitTree", prefix: PatchHelper.Method(typeof(MerchantSelectionConfirmationPatches), nameof(ClearInventorySelectionPrefix)));
         PatchHelper.Patch(harmony, typeof(NMerchantInventory), "Open", prefix: PatchHelper.Method(typeof(MerchantSelectionConfirmationPatches), nameof(ClearInventorySelectionPrefix)));
         PatchHelper.Patch(harmony, typeof(NMerchantInventory), "Close", prefix: PatchHelper.Method(typeof(MerchantSelectionConfirmationPatches), nameof(ClearInventorySelectionPrefix)));
         PatchHelper.Patch(harmony, typeof(NMerchantInventory), "OnPurchaseCompleted", prefix: PatchHelper.Method(typeof(MerchantSelectionConfirmationPatches), nameof(ClearInventorySelectionPrefix)));
@@ -48,14 +47,14 @@ public static class MerchantSelectionConfirmationPatches
     {
         foreach (var entry in States)
         {
-            if (GodotObject.IsInstanceValid(entry.Value.PendingPurchaseSlot))
-                entry.Value.PendingPurchaseSlot.ReleaseFocus();
-            entry.Value.PendingPurchaseSlot = null;
-            if (GodotObject.IsInstanceValid(entry.Value.ConfirmButton))
-                entry.Value.ConfirmButton.Disable();
+            var state = entry.Value;
+            var pendingSlot = state.PendingPurchaseSlot;
+            state.PendingPurchaseSlot = null;
+            if (IsInTree(pendingSlot))
+                pendingSlot.ReleaseFocus();
+            if (IsInTree(state.ConfirmButton))
+                state.ConfirmButton.Disable();
         }
-        lock (AllowedPurchasesLock)
-            AllowedPurchases.Clear();
     }
 
     public static void InventoryReadyPostfix(NMerchantInventory __instance)
@@ -80,11 +79,8 @@ public static class MerchantSelectionConfirmationPatches
             if (inputEvent is InputEventMouseButton or InputEventMouseMotion or InputEventScreenTouch or InputEventScreenDrag
                 && !MobileInputPolicyPatches.IsTouchPointerEvent(inputEvent))
                 return true;
-            if (!ShouldConfirmSlotSelection(__instance, out var inventory))
+            if (!inputEvent.IsActionPressed(MegaInput.select) || !TryHandleSlotSelection(__instance))
                 return true;
-            if (!inputEvent.IsActionPressed(MegaInput.select))
-                return true;
-            SelectSlotForConfirmation(inventory, __instance);
             __instance.GetViewport()?.SetInputAsHandled();
             return false;
         }
@@ -99,15 +95,12 @@ public static class MerchantSelectionConfirmationPatches
     {
         try
         {
-            if (!MobileInputPolicyPatches.IsTouchPointerEvent(inputEvent))
+            if (inputEvent is not InputEventMouseButton { ButtonIndex: MouseButton.Left }
+                || !MobileInputPolicyPatches.IsTouchPointerEvent(inputEvent)
+                || GetField(__instance, "_isHovered") is not true
+                || GetField(__instance, "_ignoreMouseRelease") is true
+                || !TryHandleSlotSelection(__instance))
                 return true;
-            if (!ShouldConfirmSlotSelection(__instance, out var inventory))
-                return true;
-            if (GetField(__instance, "_isHovered") is not true || GetField(__instance, "_ignoreMouseRelease") is true)
-                return true;
-            if (inputEvent is not InputEventMouseButton { ButtonIndex: MouseButton.Left })
-                return true;
-            SelectSlotForConfirmation(inventory, __instance);
             __instance.GetViewport()?.SetInputAsHandled();
             return false;
         }
@@ -122,12 +115,16 @@ public static class MerchantSelectionConfirmationPatches
     {
         try
         {
-            if (!ShouldConfirmSlotSelection(__instance, out var inventory))
+            var inventory = GetMerchantInventory(__instance);
+            var state = GetState(inventory);
+            if (ReferenceEquals(state?.PurchaseAllowance, __instance))
+            {
+                state.PurchaseAllowance = null;
                 return true;
-            if (ConsumePurchaseAllowance(__instance))
+            }
+            if (!TryHandleSlotSelection(inventory, __instance, state))
                 return true;
 
-            SelectSlotForConfirmation(inventory, __instance);
             __result = Task.CompletedTask;
             return false;
         }
@@ -158,9 +155,10 @@ public static class MerchantSelectionConfirmationPatches
             if (button.GetParent() == null)
                 inventory.AddChild(button);
             button.Name = ConfirmButtonName;
-            button.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => OnConfirmButtonReleased(inventory)));
-            button.Disable();
+            button.Connect(NClickableControl.SignalName.Released,
+                Callable.From<NButton>(released => _ = TaskHelper.RunSafely(OnConfirmButtonReleased(inventory, released))));
             state.ConfirmButton = button;
+            button.Disable();
             PatchHelper.Log("Merchant mobile selection confirmation button ready.");
         }
         catch (Exception exception)
@@ -175,46 +173,63 @@ public static class MerchantSelectionConfirmationPatches
         return packed?.Instantiate<NConfirmButton>();
     }
 
-    private static void SelectSlotForConfirmation(NMerchantInventory inventory, NMerchantSlot slot)
+    private static bool TryHandleSlotSelection(NMerchantSlot slot)
     {
-        if (!IsEnabled() || inventory == null || slot == null || IsInputBlocked(inventory) || !inventory.IsOpen || slot.Entry == null || !slot.Entry.IsStocked)
-            return;
-        EnsureConfirmButton(inventory);
-        var state = States.GetOrCreateValue(inventory);
-        state.PendingPurchaseSlot = slot;
-        slot.TryGrabFocus();
-        RefreshConfirmButtonState(inventory);
-        // Match the reference fix 004b63f3: do not force ActiveScreenContext.Update()
-        // here, because it can move the virtual finger/focus away from the slot.
+        var inventory = GetMerchantInventory(slot);
+        return TryHandleSlotSelection(inventory, slot, GetState(inventory));
     }
 
-    private static async void OnConfirmButtonReleased(NMerchantInventory inventory)
+    private static bool TryHandleSlotSelection(NMerchantInventory inventory, NMerchantSlot slot, MerchantConfirmState state)
     {
-        if (!IsEnabled())
-            return;
+        if (state?.PurchaseInProgress == true)
+            return true;
+        if (!IsEnabled() || inventory == null)
+            return false;
+        if (CanConfirm(inventory, slot))
+        {
+            EnsureConfirmButton(inventory);
+            state ??= GetState(inventory);
+            state.PendingPurchaseSlot = slot;
+            // Keep the chosen slot focused without refreshing the entire screen context.
+            slot.TryGrabFocus();
+            RefreshConfirmButtonState(inventory);
+        }
+        return true;
+    }
+
+    private static async Task OnConfirmButtonReleased(NMerchantInventory inventory, NButton button)
+    {
         var state = GetState(inventory);
-        var pendingPurchaseSlot = state?.PendingPurchaseSlot;
-        ClearPendingSelection(inventory);
-        if (pendingPurchaseSlot == null || !GodotObject.IsInstanceValid(pendingPurchaseSlot) || !pendingPurchaseSlot.IsInsideTree())
+        var slot = state?.PendingPurchaseSlot;
+        if (slot == null || state.PurchaseInProgress || !ReferenceEquals(state.ConfirmButton, button) || !IsInTree(button))
             return;
-        var entry = pendingPurchaseSlot.Entry;
-        if (entry == null || !entry.IsStocked)
-            return;
-        await TryPurchaseNow(pendingPurchaseSlot);
-    }
 
-    private static async Task TryPurchaseNow(NMerchantSlot slot)
-    {
-        // OnSelected owns the legacy dispatch and v0.113.0's synchronized
-        // Task<bool> purchase, including its original arguments and failure handling.
-        AllowNextPurchase(slot);
+        // Disabling the button can emit focus signals, so publish the guard first.
+        state.PurchaseInProgress = true;
         try
         {
-            await (Task)SlotSelectedMethod.Invoke(slot, null);
+            ClearPendingSelection(inventory);
+            if (IsEnabled() && CanConfirm(inventory, slot))
+                await InvokeOriginalSelection(slot, state);
         }
         finally
         {
-            ClearPurchaseAllowance(slot);
+            state.PurchaseInProgress = false;
+        }
+    }
+
+    private static Task InvokeOriginalSelection(NMerchantSlot slot, MerchantConfirmState state)
+    {
+        // OnSelected owns the legacy purchase, synchronized vote hold and map travel restore.
+        // Allow only the synchronous entry into it, not another selection during its await.
+        state.PurchaseAllowance = slot;
+        try
+        {
+            return (Task)SlotSelectedMethod.Invoke(slot, null);
+        }
+        finally
+        {
+            state.PurchaseAllowance = null;
         }
     }
 
@@ -230,30 +245,26 @@ public static class MerchantSelectionConfirmationPatches
     {
         var state = GetState(inventory);
         var button = state?.ConfirmButton;
-        if (button == null || !GodotObject.IsInstanceValid(button))
+        if (!IsInTree(button))
             return;
-        if (IsEnabled()
-            && !IsInputBlocked(inventory)
-            && inventory.IsOpen
-            && state.PendingPurchaseSlot != null
-            && GodotObject.IsInstanceValid(state.PendingPurchaseSlot)
-            && state.PendingPurchaseSlot.Entry?.IsStocked == true)
+        if (state.PendingPurchaseSlot != null && !state.PurchaseInProgress
+            && IsEnabled() && CanConfirm(inventory, state.PendingPurchaseSlot))
             button.Enable();
         else
             button.Disable();
     }
 
-    private static bool ShouldConfirmSlotSelection(NMerchantSlot slot, out NMerchantInventory inventory)
+    private static bool CanConfirm(NMerchantInventory inventory, NMerchantSlot slot)
     {
-        inventory = GetMerchantInventory(slot);
-        var entry = slot?.Entry;
-        return IsEnabled()
-            && inventory != null
-            && entry != null
-            && entry.IsStocked
+        return IsInTree(inventory)
+            && inventory.IsOpen
             && !IsInputBlocked(inventory)
-            && inventory.IsOpen;
+            && ActiveScreenContext.Instance.IsCurrent(inventory)
+            && IsInTree(slot)
+            && slot.Entry?.IsStocked == true;
     }
+
+    private static bool IsInTree(Node node) => GodotObject.IsInstanceValid(node) && node.IsInsideTree();
 
     private static bool IsEnabled()
     {
@@ -264,34 +275,6 @@ public static class MerchantSelectionConfirmationPatches
     private static bool IsInputBlocked(NMerchantInventory inventory)
     {
         return GetField(inventory, "_isInputBlocked") is true;
-    }
-
-    private static void AllowNextPurchase(NMerchantSlot slot)
-    {
-        if (slot == null)
-            return;
-        lock (AllowedPurchasesLock)
-            AllowedPurchases.Add(slot);
-    }
-
-    private static bool ConsumePurchaseAllowance(NMerchantSlot slot)
-    {
-        if (slot == null)
-            return false;
-        lock (AllowedPurchasesLock)
-        {
-            if (!AllowedPurchases.Remove(slot))
-                return false;
-            return true;
-        }
-    }
-
-    private static void ClearPurchaseAllowance(NMerchantSlot slot)
-    {
-        if (slot == null)
-            return;
-        lock (AllowedPurchasesLock)
-            AllowedPurchases.Remove(slot);
     }
 
     private static NMerchantInventory GetMerchantInventory(NMerchantSlot slot)
@@ -319,5 +302,7 @@ public static class MerchantSelectionConfirmationPatches
     {
         public NMerchantSlot PendingPurchaseSlot;
         public NConfirmButton ConfirmButton;
+        public NMerchantSlot PurchaseAllowance;
+        public bool PurchaseInProgress;
     }
 }

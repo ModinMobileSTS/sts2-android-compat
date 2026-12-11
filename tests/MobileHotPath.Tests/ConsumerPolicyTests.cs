@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
@@ -32,13 +33,18 @@ internal static class ConsumerPolicyTests
         RejectedPreviewPlayZoneTap();
         RejectedPreviewRetap();
         RewardConfirmationAndReset();
+        RunMerchantCases();
+        TooltipPointerOwnershipAndReset();
+        TouchReleaseOwnershipAndReset();
+    }
+
+    public static void RunMerchantCases()
+    {
         MerchantConfirmationAndReset();
         MerchantProductPurchases();
         MerchantSelectionLifecycle();
         MerchantRejectedPurchases();
         MerchantCancellationAndExceptions();
-        TooltipPointerOwnershipAndReset();
-        TouchReleaseOwnershipAndReset();
     }
 
     private static void HardwareAndDesktopBypass(bool mobile)
@@ -548,6 +554,30 @@ internal static class ConsumerPolicyTests
         potion.Entry.IsStocked = false;
         button.Release();
         Require(potion.Purchases == 0 && !button.Enabled, "a pending item that went out of stock cannot be bought");
+
+        potion.Entry.IsStocked = true;
+        var select = new InputEventScreenTouch { Pressed = true, SelectPressed = true };
+        potion._GuiInput(select);
+        inventory.Covered = true;
+        inventory.OnActiveScreenUpdated();
+        Require(!button.Enabled, "the covered merchant cannot own confirmation hotkeys");
+        button.Release();
+        inventory.Covered = false;
+        inventory.OnActiveScreenUpdated();
+        button.Release();
+        Require(potion.Purchases == 0 && !button.Enabled, "a release while covered cannot spend gold or survive into the uncovered shop");
+
+        potion._GuiInput(select);
+        inventory.BlockInput();
+        button.Release();
+        inventory.UnblockInput();
+        Require(potion.Purchases == 0 && !button.Enabled, "a queued release while input is blocked cannot buy an item");
+
+        potion._GuiInput(select);
+        inventory.Reparent(new Node());
+        inventory.OnActiveScreenUpdated();
+        button.Release();
+        Require(potion.Purchases == 0 && !button.Enabled, "leaving the tree invalidates pending confirmation even if the shop re-enters");
     }
 
     private static void MerchantRejectedPurchases()
@@ -589,6 +619,8 @@ internal static class ConsumerPolicyTests
     {
         var previousContext = SynchronizationContext.Current;
         var context = new MerchantCallbackContext();
+        var purchaseFailures = new List<Exception>();
+        TaskHelper.UnobservedFault += purchaseFailures.Add;
         SynchronizationContext.SetSynchronizationContext(context);
         try
         {
@@ -601,6 +633,22 @@ internal static class ConsumerPolicyTests
             button.Release();
             Require(removal.Purchases == 0 && inventory.Inventory.Gold == 100 && !button.Enabled,
                 "confirmed card removal awaits the original card choice before charging or removing");
+
+            var relic = new NMerchantRelic(inventory);
+            var select = new InputEventScreenTouch { Pressed = true, SelectPressed = true };
+            relic._GuiInput(select);
+            button.Release();
+            Require(!button.Enabled && relic.Purchases == 0 && relic.ShowsHoverTip,
+                "a second slot cannot start a selection while the original purchase is awaiting input");
+            SetTouchControls(false);
+            relic.OnMouseReleased(new InputEventMouseButton { ButtonIndex = MouseButton.Left });
+            Require(relic.ShowsHoverTip && relic.Purchases == 0,
+                "switching to hardware cannot start another native selection during a touch purchase");
+            SetTouchControls(true);
+            inventory.Close();
+            inventory.Open();
+            relic._GuiInput(select);
+            Require(!button.Enabled, "closing and reopening cannot re-arm confirmation while a purchase is in flight");
             SetTouchControls(false);
             removal.Entry.PurchaseDecision.SetResult(false);
             context.Drain();
@@ -626,18 +674,25 @@ internal static class ConsumerPolicyTests
             card._GuiInput(new InputEventScreenTouch { Pressed = true, SelectPressed = true });
             button.Release();
             context.Drain();
-            Require(context.Errors.Count == 1 && ReferenceEquals(context.Errors[0], failure) && card.Purchases == 0
-                && inventory.Inventory.Gold == 100 - removal.Entry.Cost && !button.Enabled,
-                "the actual purchase exception reaches the caller instead of being swallowed or reported as success");
+            Require(purchaseFailures.Count == 1 && ReferenceEquals(purchaseFailures[0], failure) && card.Purchases == 0
+                && inventory.Inventory.Gold == 100 - removal.Entry.Cost && !button.Enabled && context.Errors.Count == 0,
+                "the native task observer receives the original purchase fault instead of an unhandled UI callback exception");
             card.Entry.PurchaseException = null;
             card._GuiInput(new InputEventScreenTouch { Pressed = true, SelectPressed = true });
             Require(card.Purchases == 0 && button.Enabled, "failed confirmation leaves no allowance for a later first selection");
             button.Release();
             context.Drain();
-            Require(card.Purchases == 1 && context.Errors.Count == 1, "a fresh confirmation can buy normally after a purchase fault");
+            Require(card.Purchases == 1 && purchaseFailures.Count == 1, "a fresh confirmation can buy normally after a purchase fault");
+
+            SetTouchControls(false);
+            relic.OnMouseReleased(new InputEventMouseButton { ButtonIndex = MouseButton.Left });
+            Require(relic.Purchases == 1 && !relic.ShowsHoverTip,
+                "hardware selection returns to the original immediate purchase after the touch purchase settles");
+            SetTouchControls(true);
         }
         finally
         {
+            TaskHelper.UnobservedFault -= purchaseFailures.Add;
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }
     }

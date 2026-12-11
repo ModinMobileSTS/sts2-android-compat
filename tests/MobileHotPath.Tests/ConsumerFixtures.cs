@@ -122,6 +122,19 @@ namespace MegaCrit.Sts2.Core.Nodes.Vfx
 }
 namespace MegaCrit.Sts2.Core.Helpers
 {
+    public static class TaskHelper
+    {
+        public static event Action<Exception> UnobservedFault;
+        public static async Task RunSafely(Task task)
+        {
+            try { await task; }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                UnobservedFault?.Invoke(exception);
+                throw;
+            }
+        }
+    }
     public static class GodotTreeExtensions
     {
         public static void AddChildSafely(this Node parent, Node child) { if (child != null) parent.AddChild(child); }
@@ -343,15 +356,29 @@ namespace MegaCrit.Sts2.Core.Multiplayer.Game
     }
 }
 #endif
+namespace MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext
+{
+    public class ActiveScreenContext
+    {
+        public static readonly ActiveScreenContext Instance = new();
+        public bool IsCurrent(Shops.NMerchantInventory inventory) => !inventory.Covered;
+    }
+}
 namespace MegaCrit.Sts2.Core.Nodes.Screens.Shops
 {
     public class NMerchantInventory : Control
     {
         private bool _isInputBlocked;
         public bool IsOpen = true;
+        public bool Covered;
         public readonly MerchantInventory Inventory = new();
-        public NMerchantInventory() { Inventory.PurchaseCompleted += OnPurchaseCompleted; }
+        public NMerchantInventory()
+        {
+            Inventory.PurchaseCompleted += OnPurchaseCompleted;
+            TreeExiting += _ExitTree;
+        }
         [MethodImpl(MethodImplOptions.NoInlining)] public void _Ready() { }
+        [MethodImpl(MethodImplOptions.NoInlining)] public void _ExitTree() { }
         [MethodImpl(MethodImplOptions.NoInlining)] public void Open() { IsOpen = true; }
         [MethodImpl(MethodImplOptions.NoInlining)] public void Close() { IsOpen = false; }
         [MethodImpl(MethodImplOptions.NoInlining)] public void OnPurchaseCompleted() { }
@@ -365,6 +392,7 @@ namespace MegaCrit.Sts2.Core.Nodes.Screens.Shops
         private bool _isHovered = true;
         private bool _ignoreMouseRelease;
         public MerchantEntry Entry { get; }
+        public bool ShowsHoverTip = true;
         public int Purchases => Entry.Purchases;
         protected NMerchantSlot(NMerchantInventory inventory, MerchantItem item)
         {
@@ -392,7 +420,7 @@ namespace MegaCrit.Sts2.Core.Nodes.Screens.Shops
 #if !STS2_TARGET_1130
         protected abstract Task OnTryPurchase(MerchantInventory inventory);
 #endif
-        private void ClearHoverTip() { }
+        private void ClearHoverTip() { ShowsHoverTip = false; }
     }
     public class NMerchantCard : NMerchantSlot
     {

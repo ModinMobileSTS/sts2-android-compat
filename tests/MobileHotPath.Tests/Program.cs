@@ -23,6 +23,13 @@ internal static class Program
         OS.Platform = "Android";
         OS.MobileFeature = true;
         NGame.Instance._EnterTree();
+        if (args is ["--merchant-only"])
+        {
+            ConsumerPolicyTests.SetTouchControls(true);
+            ConsumerPolicyTests.RunMerchantCases();
+            Console.WriteLine("PASS: merchant confirmation and async purchase boundaries.");
+            return;
+        }
         TooltipTransitions();
         IntentTransitions();
         InputTransitions();

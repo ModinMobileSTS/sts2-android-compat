@@ -2,6 +2,9 @@ using System;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
+#if STS2_TARGET_1130
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+#endif
 
 namespace STS2Mobile.Patches;
 
@@ -69,7 +72,12 @@ public static class MerchantLayoutPatches
 
             PatchHelper.Log($"Merchant open: y={node.Size.Y * anchorTop + openOffset} (control height: {node.Size.Y})");
 
+#if STS2_TARGET_1130
+            __result = tween.AwaitFinished(node);
+#else
+            // Older owner-bound waiters do not complete when Close kills a tween on a live shop.
             __result = Task.CompletedTask;
+#endif
             return false;
         }
         catch (Exception ex)

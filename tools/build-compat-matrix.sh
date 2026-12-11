@@ -25,7 +25,8 @@ ARCHIVED_TARGET_ROOT="${COMPAT_ARCHIVED_TARGET_ROOT:-$ROOT/targets/archived}"
 OUT_ROOT="${COMPAT_MATRIX_OUT_ROOT:-$ROOT/dist/compat-matrix}"
 PACK_ID="${COMPAT_MATRIX_PACK_ID:-sts2-android-compat}"
 DISPLAY_NAME="${COMPAT_MATRIX_DISPLAY_NAME:-STS2 Android Compatibility}"
-COMPAT_VERSION="${COMPAT_MATRIX_VERSION:-0.7.3-dev}"
+# Local packages use SemVer ordering without claiming a signed release revision.
+COMPAT_VERSION="${COMPAT_MATRIX_VERSION:-0.8.1-dev.1}"
 COMPAT_REVISION="${COMPAT_MATRIX_REVISION:-}"
 MIN_LAUNCHER_VERSION_CODE="${COMPAT_MIN_LAUNCHER_VERSION_CODE:-115}"
 MIN_LAUNCHER_VERSION_NAME="${COMPAT_MIN_LAUNCHER_VERSION_NAME:-}"
@@ -58,11 +59,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# The bundled stage has no release arguments. Keep its revision in sync with
-# the default family version; custom versions may provide a release sequence.
-if [[ -z "$COMPAT_REVISION" && "$COMPAT_VERSION" == 0.7.3-dev ]]; then
-  COMPAT_REVISION=703
-fi
 python3 - "$COMPAT_REVISION" "$MIN_LAUNCHER_VERSION_CODE" <<'PY'
 import re, sys
 for label, value in zip(("compat revision", "minimum launcher version code"), sys.argv[1:]):
@@ -144,6 +140,13 @@ compat_reference_dir_for_flavor() {
         reference_dir="$STS2_ORIGINAL_V1140_ROOT/.godot/mono/temp/bin/Debug"
       fi
       resolve_path "${reference_dir:-$ROOT/refs/original-v0.114.0}"
+      ;;
+    original-v0.115.0)
+      local reference_dir="${STS2_ORIGINAL_V1150_REFERENCE_DIR:-}"
+      if [[ -z "$reference_dir" && -n "${STS2_ORIGINAL_V1150_ROOT:-}" ]]; then
+        reference_dir="$STS2_ORIGINAL_V1150_ROOT/.godot/mono/temp/bin/Debug"
+      fi
+      resolve_path "${reference_dir:-$ROOT/refs/original-v0.115.0}"
       ;;
     runtime|*)
       resolve_path "${STS2_RUNTIME_REFERENCE_DIR:-}"

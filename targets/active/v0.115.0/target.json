@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "target_id": "v0.115.0",
+  "status": "active",
+  "display_name": "STS2 v0.115.0",
+  "versions": [
+    "v0.115.0"
+  ],
+  "reference_flavor": "original-v0.115.0",
+  "channel": "beta",
+  "source": "original_pc_reference_v0.115.0",
+  "steam_branch": "public-beta",
+  "sts2_dll_sha256": "395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0",
+  "compile_constants": [
+    "STS2_TARGET_1130"
+  ],
+  "notes": [
+    "Built against the original v0.115.0 Windows public-beta depot (Steam build 27301894, manifest 2411481751389687372).",
+    "Preserves the original atlas-aware blur, LAN handshake, unlock-state serialization, and message tables."
+  ]
+}

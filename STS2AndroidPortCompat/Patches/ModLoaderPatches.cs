@@ -6,8 +6,9 @@ using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using HarmonyLib;
-using MegaCrit.Sts2.Core.Debug;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.TestSupport;
 using STS2Mobile.Android;
 
 namespace STS2Mobile.Patches;
@@ -19,6 +20,8 @@ namespace STS2Mobile.Patches;
 // dependency sorter and loader through reflection instead.
 public static class ModLoaderPatches
 {
+    private static readonly PropertyInfo StateProperty = typeof(ModManager).GetProperty("State", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+
     public static void Apply(Harmony harmony)
     {
         PatchInitialize(harmony);
@@ -74,23 +77,28 @@ public static class ModLoaderPatches
 
     public static bool InitializePrefix(IModManagerFileIo fileIo, ModSettings settings, object[] __args = null)
     {
-        RunAndroidModInitializationSafely(fileIo, settings, __args);
+        RunAndroidModInitializationSafely(fileIo, settings, __args, canYield: false).GetAwaiter().GetResult();
         return false;
     }
 
     public static bool InitializeAsyncPrefix(IModManagerFileIo fileIo, ModSettings settings, ref Task __result, object[] __args = null)
     {
-        RunAndroidModInitializationSafely(fileIo, settings, __args);
-        __result = Task.CompletedTask;
+        __result = RunAndroidModInitializationSafely(fileIo, settings, __args, canYield: true);
         return false;
     }
 
-    private static void RunAndroidModInitializationSafely(IModManagerFileIo fileIo, ModSettings settings, object[] args)
+    private static async Task RunAndroidModInitializationSafely(IModManagerFileIo fileIo, ModSettings settings, object[] args, bool canYield)
     {
         try
         {
-            var gameVersion = args != null && args.Length > 2 ? args[2] : null;
-            RunAndroidModInitialization(fileIo, settings, gameVersion);
+            if (!TryBeginAndroidModInitialization(fileIo, settings, args))
+                return;
+
+            // Earlier Task-based targets with _initialized did not yield here.
+            if (canYield && StateProperty != null && Godot.OS.IsDebugBuild())
+                await Task.Yield();
+
+            CompleteAndroidModInitialization(settings);
         }
         catch (Exception exception)
         {
@@ -98,11 +106,42 @@ public static class ModLoaderPatches
         }
     }
 
-    private static void RunAndroidModInitialization(IModManagerFileIo fileIo, ModSettings settings, object gameVersion)
+    private static bool TryBeginAndroidModInitialization(IModManagerFileIo fileIo, ModSettings settings, object[] args)
     {
+        // v0.115.0 records the original Godot log path before even a skipped startup.
+        // Share the game's guard so its ResetForTests also resets this replacement.
+        typeof(ModHelper).GetMethod("RecordLogPath", BindingFlags.NonPublic | BindingFlags.Static)?.Invoke(null, null);
+        var initializeCalled = typeof(ModManager).GetField("_initializeCalled", BindingFlags.NonPublic | BindingFlags.Static);
+        if (initializeCalled != null)
+        {
+            if (initializeCalled.GetValue(null) is true)
+            {
+                PatchHelper.Log("[Mods] ModManager.Initialize was called again; MODs are only read at startup.");
+                return false;
+            }
+            initializeCalled.SetValue(null, true);
+        }
+
         SetField("_settings", settings);
         SetField("_fileIo", fileIo);
-        SetField("_gameVersion", gameVersion);
+        if (args?.Length > 2)
+        {
+            SetField("_gameVersion", args[2]);
+            if (args[2] == null)
+                PatchHelper.Log("[Mods] No release version available; skipping MOD version compatibility checks.");
+        }
+        if (CommandLineHelper.HasArg("nomods"))
+        {
+            PatchHelper.Log("[Mods] 'nomods' passed as executable argument, skipping MOD initialization.");
+            TrySetModManagerState("Skipped");
+            return false;
+        }
+        if (TestMode.IsOn && GetField("_allowInitForTests") is not true)
+        {
+            TrySetModManagerState("Skipped");
+            return false;
+        }
+        SetField("_allowInitForTests", false);
         AppDomain.CurrentDomain.AssemblyResolve += InvokeAssemblyResolve;
 
         // Register VANILLA model placeholders in a shadow registry before any
@@ -133,11 +172,15 @@ public static class ModLoaderPatches
         {
             InvokeStatic("ReadModsInDirRecursive", path, ModSource.ModsDirectory, null);
         }
+        return true;
+    }
 
+    private static void CompleteAndroidModInitialization(ModSettings settings)
+    {
         var mods = GetMods();
         if (mods.Count == 0)
         {
-            SetModManagerInitializedState();
+            TrySetModManagerState("Initialized");
             PatchHelper.Log("[Mods] No Android mods detected.");
             return;
         }
@@ -211,14 +254,13 @@ public static class ModLoaderPatches
     {
         try
         {
-            var stateProperty = typeof(ModManager).GetProperty("State", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-            if (stateProperty?.PropertyType?.IsEnum != true)
+            if (StateProperty?.PropertyType.IsEnum != true)
                 return;
 
-            var enumValue = Enum.Parse(stateProperty.PropertyType, stateName);
-            if (stateProperty.SetMethod != null)
+            var enumValue = Enum.Parse(StateProperty.PropertyType, stateName);
+            if (StateProperty.SetMethod != null)
             {
-                stateProperty.SetValue(null, enumValue);
+                StateProperty.SetValue(null, enumValue);
                 return;
             }
 

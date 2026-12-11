@@ -1,6 +1,11 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.TestSupport;
 using STS2Mobile.Android;
 using STS2Mobile.Patches;
 
@@ -55,8 +60,87 @@ internal static class Program
             Require(!File.Exists(Path.Combine(externalDir, "External.json")), "Scanner followed a symlink directory");
             Directory.Delete(dirLink);
             Console.WriteLine("PASS: traversal, rooted paths, Unicode alias, symlink file and symlink directory boundaries");
+            VerifyModStartup(root);
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static void VerifyModStartup(string root)
+    {
+        AppPaths.ModsDir = Path.Combine(root, "startup-mods");
+        ModHelper.ConfiguredLogPath = Path.Combine(root, "startup.log");
+        File.WriteAllText(ModHelper.ConfiguredLogPath, "game startup");
+        var fileIo = new EmptyModDirectory();
+
+        TestMode.IsOn = true;
+        Initialize(fileIo, new ModSettings()).GetAwaiter().GetResult();
+        Require(ModManager.State == ModManagerState.Skipped && !Directory.Exists(AppPaths.ModsDir),
+            "Test mode without ResetForTests touched the Android mods directory");
+        Require(ModHelper.GetLogText() == "game startup", "The startup log was not available when MOD loading was skipped");
+
+        TestMode.IsOn = false;
+        var enabled = new ModSettings { PlayerAgreedToModLoading = true };
+        Initialize(fileIo, enabled).GetAwaiter().GetResult();
+        Require(ModManager.State == ModManagerState.Skipped && !Directory.Exists(AppPaths.ModsDir)
+            && !ModManager.PlayerAgreedToModLoading, "Repeated startup changed active MOD settings or scanned the directory");
+
+        TestMode.IsOn = true;
+        ModManager.ResetForTests();
+        CommandLineHelper.NoMods = true;
+        Initialize(fileIo, enabled).GetAwaiter().GetResult();
+        Require(ModManager.State == ModManagerState.Skipped && !Directory.Exists(AppPaths.ModsDir),
+            "nomods touched the Android mods directory even though the test gate was open");
+
+        CommandLineHelper.NoMods = false;
+        ModManager.ResetForTests();
+        Godot.OS.DebugBuild = true;
+        var previousContext = SynchronizationContext.Current;
+        var context = new StartupContext();
+        SynchronizationContext.SetSynchronizationContext(context);
+        try
+        {
+            var startup = Initialize(fileIo, enabled);
+            Require(fileIo.ScannedPath == AppPaths.ModsDir && ModManager.PlayerAgreedToModLoading,
+                "Reset did not allow the next startup to use the Android directory and settings");
+            Require(!startup.IsCompleted, "The public startup Task completed before the debug continuation");
+            context.Resume();
+            Require(startup.IsCompletedSuccessfully && ModManager.State == ModManagerState.Initialized,
+                "Awaiting startup did not reach Initialized with an empty Android mods directory");
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            TestMode.IsOn = false;
+            Godot.OS.DebugBuild = false;
+        }
+        Console.WriteLine("PASS: skipped MOD startup, v115 once-only guard, test reset, and debug Task completion");
+    }
+
+    private static Task Initialize(IModManagerFileIo fileIo, ModSettings settings)
+    {
+        Task startup = null;
+        ModLoaderPatches.InitializeAsyncPrefix(fileIo, settings, ref startup);
+        return startup;
+    }
+
+    private sealed class EmptyModDirectory : IModManagerFileIo
+    {
+        public string ScannedPath { get; private set; }
+
+        public bool DirectoryExists(string path)
+        {
+            ScannedPath = path;
+            return false;
+        }
+    }
+
+    private sealed class StartupContext : SynchronizationContext
+    {
+        private SendOrPostCallback _continuation;
+        private object _state;
+
+        public override void Post(SendOrPostCallback callback, object state) => (_continuation, _state) = (callback, state);
+        public void Resume() => _continuation(_state);
     }
 
     private static void WriteManifest(string path, string id) => File.WriteAllText(path, JsonSerializer.Serialize(new { id }));

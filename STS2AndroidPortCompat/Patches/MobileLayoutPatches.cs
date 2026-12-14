@@ -2,14 +2,11 @@ using System;
 using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
-using MegaCrit.Sts2.Core.Saves;
-using MegaCrit.Sts2.Core.Settings;
 
 namespace STS2Mobile.Patches;
 
-// Repositions main menu elements for mobile viewports. Scales the background
-// image to fill taller screens and adjusts button/logo placement when UI scale
-// is above 100%.
+// UI scale changes the menu controls. Backgrounds respond separately to the
+// actual canvas geometry, including Game Scale and native resize callbacks.
 public static class MobileLayoutPatches
 {
     private static readonly ConditionalWeakTable<Control, ButtonLayout> ButtonLayouts = new();
@@ -100,10 +97,6 @@ public static class MobileLayoutPatches
         var window = menu.GetTree().Root;
         var vpSize = window.ContentScaleSize;
 
-        // Scale background to fill the viewport on taller screens.
-        if (SaveManager.Instance.SettingsSave.AspectRatioSetting == AspectRatioSetting.Auto)
-            ScaleMainMenuBg(menu, window.GetVisibleRect().Size);
-
         UiScalePatches.EnsureUiScaleLoaded();
         var buttons = menu.GetNodeOrNull<Control>("%MainMenuTextButtons");
         var logo = menu.GetNodeOrNull<Node>("%MainMenuBg")?.GetNodeOrNull<Node2D>("%Logo");
@@ -147,37 +140,5 @@ public static class MobileLayoutPatches
         }
 
         PatchHelper.Log("Main menu: repositioned buttons left, logo right");
-    }
-
-    private static void ScaleMainMenuBg(Node menu, Vector2 vpSize)
-    {
-        try
-        {
-            var bg = menu.GetNodeOrNull<Control>("%MainMenuBg");
-            if (bg == null)
-                return;
-
-            var bgContainer = bg.GetNodeOrNull<Control>("BgContainer");
-            if (bgContainer == null)
-                return;
-
-            // BgContainer is 2560x1200. On taller screens it doesn't fill vertically.
-            const float bgHeight = 1200f;
-            float vpHeight = vpSize.Y;
-
-            if (vpHeight <= bgHeight)
-            {
-                bgContainer.Scale = Vector2.One;
-                return;
-            }
-
-            float scale = vpHeight / bgHeight;
-            bgContainer.Scale = new Vector2(scale, scale);
-            PatchHelper.Log($"Main menu bg: scaled by {scale:F3} for viewport height {vpHeight}");
-        }
-        catch (Exception ex)
-        {
-            PatchHelper.Log($"ScaleMainMenuBg failed: {ex.Message}");
-        }
     }
 }

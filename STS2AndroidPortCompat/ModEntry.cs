@@ -108,6 +108,8 @@ public static class ModEntry
         ApplyPatchGroup("Mobile layout/input patches", () =>
         {
             MobileLayoutPatches.Apply(_harmony);
+            BackdropLayoutPatches.Apply(_harmony);
+            CardViewLayoutPatches.Apply(_harmony);
             EventLayoutPatches.Apply(_harmony);
             MerchantLayoutPatches.Apply(_harmony);
             MobileInputPolicyPatches.Apply(_harmony);

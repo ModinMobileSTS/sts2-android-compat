@@ -32,6 +32,7 @@ public partial class Main : Node
             await CheckExpandedVfxReuse();
             await CheckRuntimeBudgets();
             await CheckMenuLayoutRoundTrip();
+            await CheckReducedGameScale(harmony);
             await CheckFontScaling();
             ExtendedMultiplayerRoomPatches.Apply(harmony);
             Program.RunTreasureScenarios();

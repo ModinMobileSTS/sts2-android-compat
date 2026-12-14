@@ -87,24 +87,6 @@ public partial class Main
     }
 }
 
-namespace MegaCrit.Sts2.Core.Settings
-{
-    public enum AspectRatioSetting { Auto, Fixed }
-}
-
-namespace MegaCrit.Sts2.Core.Saves
-{
-    public sealed class SaveManager
-    {
-        public static SaveManager Instance = new();
-        public Settings SettingsSave = new();
-    }
-    public sealed class Settings
-    {
-        public MegaCrit.Sts2.Core.Settings.AspectRatioSetting AspectRatioSetting;
-    }
-}
-
 namespace STS2Mobile.Patches
 {
     // The smoke configures the viewport explicitly; it does not replace the global display owner.

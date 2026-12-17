@@ -362,7 +362,7 @@ public static class LanMultiplayerPatches
             SaveLanSetting(LanMultiplayerSavePlayerIdSettingKey, playerId);
     }
 
-    private static bool IsSts2GameLobbyModLoaded()
+    internal static bool IsSts2GameLobbyModLoaded()
     {
         try
         {
@@ -534,7 +534,7 @@ public static class LanMultiplayerPatches
 
     private static string NormalizeText(string raw) => (raw ?? string.Empty).Trim().Normalize(NormalizationForm.FormKC);
 
-    private static string T(string zh, string en) => IsZh() ? zh : en;
+    internal static string T(string zh, string en) => IsZh() ? zh : en;
 
     private static bool IsZh()
     {
@@ -1001,7 +1001,7 @@ public static class LanMultiplayerPatches
         SetPlayerNameOverride(platformType, PlatformUtil.GetLocalPlayerId(platformType), GetConfiguredPlayerDisplayName());
     }
 
-    private static void ShowInfoPopup(string title, string body)
+    internal static void ShowInfoPopup(string title, string body)
     {
         AddModal(NErrorPopup.Create(title, body, showReportBugButton: false));
     }

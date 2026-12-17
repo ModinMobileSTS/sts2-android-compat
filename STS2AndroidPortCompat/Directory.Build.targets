@@ -9,6 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- NetErrorInfo embeds Steam enums. Roslyn needs their layout for the
+         async Steam host result, including in shared legacy worktrees. -->
+    <Reference Include="Steamworks.NET" HintPath="$(CompatReferenceDir)/Steamworks.NET.dll" Private="false"
+               Condition="Exists('$(CompatReferenceDir)/Steamworks.NET.dll')" />
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>GitBranch</_Parameter1>
       <_Parameter2>$(_CompatGitBranch)</_Parameter2>

@@ -61,7 +61,7 @@ public static class RunHistoryPatches
         if (platformType != PlatformType.Steam)
             return PlatformUtil.GetLocalPlayerId(platformType);
 
-        if (SteamInitializer.Initialized)
+        if (SteamInitializer.Initialized || BionicSteamMultiplayer.HasSteamIdentity)
         {
             try
             {
@@ -85,7 +85,7 @@ public static class RunHistoryPatches
         if (platformType != PlatformType.Steam)
             return PlatformUtil.GetPlayerName(platformType, playerId);
 
-        if (SteamInitializer.Initialized)
+        if (SteamInitializer.Initialized || BionicSteamMultiplayer.HasSteamIdentity)
         {
             try
             {

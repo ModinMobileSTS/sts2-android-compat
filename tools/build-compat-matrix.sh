@@ -289,6 +289,7 @@ import json, sys
 targets = [json.loads(line) for line in open(targets_path, encoding="utf-8") if line.strip()]
 data = {
     "schema": 2,
+    "bionic_steam_api": 1,
     "pack_id": pack_id,
     "display_name": display_name,
     "compat_version": compat_version,

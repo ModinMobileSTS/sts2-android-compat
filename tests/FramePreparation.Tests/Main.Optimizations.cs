@@ -205,6 +205,22 @@ public partial class Main
         Require(!room.IsCompleted, "Room setup must not run inline with the loader's full GC.");
         await ((SceneTree)Engine.GetMainLoop()).ToSignal(Engine.GetMainLoop(), SceneTree.SignalName.ProcessFrame);
         Require(room.IsCompletedSuccessfully, "The next frame must allow room setup.");
+
+        // Godot drains Task.Yield continuations after rendering, unlike
+        // the loader completing inline in a node's Process notification.
+        await Task.Yield();
+        var tree = (SceneTree)Engine.GetMainLoop();
+        var drawn = Engine.GetFramesDrawn();
+        pending = new TaskCompletionSource();
+        room = EntryAssets.LoadRoomAssets(pending.Task);
+        pending.SetResult();
+        await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        Require(Engine.GetFramesDrawn() == drawn && !room.IsCompleted,
+            "A post-draw GC must not start room setup before the next draw.");
+        await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        Require(Engine.GetFramesDrawn() != drawn && room.IsCompletedSuccessfully,
+            "Room setup must resume after the intervening draw.");
+
         pending = new TaskCompletionSource();
         room = EntryAssets.LoadRoomAssets(pending.Task);
         var error = new InvalidOperationException("asset failed");
@@ -235,7 +251,7 @@ public partial class Main
         using var small = Image.CreateEmpty(128, 128, false, Image.Format.Rgba8);
         using var buffer = small.Call(Image.MethodName.GetData);
         Require(StartupMemory.TrimChunk(in buffer, 0) == 0, "Small dynamic glyph buffers must stay out of the pageout path.");
-        GD.Print("PASS: adjacent and independent collections, post-GC frame yield, loader failure, font data and MSDF updates.");
+        GD.Print("PASS: adjacent and independent collections, early and late GC draw boundaries, loader failure, font data and MSDF updates.");
     }
 
     private async Task CheckFontScaling()

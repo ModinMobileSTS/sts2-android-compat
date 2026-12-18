@@ -243,6 +243,9 @@ Current implementation (`STS2AndroidPortCompat`):
   also prepares built-in 2D particle materials from cached combat, card and VFX
   scenes. No scene is instantiated for this or retained after normal eviction.
   This trades additional startup work for less shader parsing on first use.
+  On v0.115.0, asynchronous act and room loads that finish a full collection
+  allow a draw before scene construction, including when the loader finishes
+  after rendering. Waiting is bounded to two process frames.
 - Only the idle main menu and an interactive map may temporarily use 24 FPS.
   Wake on input, transitions, combat, loss of focus or a screen change. Honor
   lower caps and concurrent changes; never save the temporary limit. Test the

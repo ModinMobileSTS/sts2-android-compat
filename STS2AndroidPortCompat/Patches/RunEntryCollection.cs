@@ -50,7 +50,15 @@ internal static class RunEntryCollection
     private static async Task FinishAfterCollection(Task loading, int before)
     {
         await loading;
-        if (before != GC.CollectionCount(GC.MaxGeneration) && Engine.GetMainLoop() is SceneTree tree)
+        if (before == GC.CollectionCount(GC.MaxGeneration) || Engine.GetMainLoop() is not SceneTree tree)
+            return;
+
+        // Mono's dispatcher can resume a loader *after* draw. In that case
+        // the next ProcessFrame still precedes the first draw since GC.
+        // Bound the extra yield so suppressed rendering cannot stall a load.
+        var drawn = Engine.GetFramesDrawn();
+        await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        if (drawn == Engine.GetFramesDrawn())
             await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
     }
 

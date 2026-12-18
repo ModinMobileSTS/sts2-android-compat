@@ -239,8 +239,11 @@ Current implementation (`STS2AndroidPortCompat`):
   during runs. Shared, explicit gameplay,
   learned and runtime pins remain protected. `preload_combat_code_enabled` now
   defaults on, requesting entry points for frequent map/card/combat dispatchers
-  after menu initialization, on the Godot thread. This can add startup cost.
-- Only the idle main menu and an interactive map may temporarily use 30 FPS.
+  after menu initialization, on the Godot thread. With Common preload on, GLES
+  also prepares built-in 2D particle materials from cached combat, card and VFX
+  scenes. No scene is instantiated for this or retained after normal eviction.
+  This trades additional startup work for less shader parsing on first use.
+- Only the idle main menu and an interactive map may temporarily use 24 FPS.
   Wake on input, transitions, combat, loss of focus or a screen change. Honor
   lower caps and concurrent changes; never save the temporary limit. Test the
   ownership rules with `dotnet run --project tests/IdleFramePacing.Tests`.

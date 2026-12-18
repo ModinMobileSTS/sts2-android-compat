@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
@@ -95,6 +96,77 @@ internal static class FirstRunCodeWarmup
         // RuntimeHelpers.PrepareMethod on .NET 9 Mono validates the handle but
         // doesn't compile it. Request the managed entry point, never invoke it.
         _ = method.MethodHandle.GetFunctionPointer();
+    }
+
+    // Getting the RID generates the particles shader for this exact material key.
+    // Keep ownership with the loaded scene; never instantiate it or touch a live emitter.
+    internal static async Task PrepareParticleShadersAsync()
+    {
+        if (RenderingServer.GetCurrentRenderingMethod() != "gl_compatibility")
+            return;
+        var tree = (SceneTree)Engine.GetMainLoop();
+        using var emitter = new StringName("GPUParticles2D");
+        using var property = new StringName("process_material");
+        var seen = new HashSet<ulong>();
+        var scenes = new Queue<PackedScene>();
+        foreach (string path in AssetSets.CommonAssets)
+        {
+            if (IsCombatScene(path) && ResourceLoader.GetCachedRef(path) is PackedScene scene)
+                scenes.Enqueue(scene);
+        }
+
+        int prepared = 0;
+        ulong started = Time.GetTicksUsec(), slice = started;
+        while (scenes.TryDequeue(out var scene))
+        {
+            if (!seen.Add(scene.GetInstanceId()))
+                continue;
+            var state = scene.GetState();
+            int count = state.GetNodeCount();
+            for (int node = 0; node < count; node++)
+            {
+                using var type = state.GetNodeType(node);
+                if (type == emitter)
+                {
+                    int properties = state.GetNodePropertyCount(node);
+                    for (int p = 0; p < properties; p++)
+                    {
+                        using var name = state.GetNodePropertyName(node, p);
+                        if (name != property)
+                            continue;
+                        using var value = state.GetNodePropertyValue(node, p);
+                        // A default 3D material can be normalized by set_process_material.
+                        // Do not compile the wrong variant or invoke a script override.
+                        if (value.AsGodotObject() is ParticleProcessMaterial material && material.ParticleFlagDisableZ
+                            && seen.Add(material.GetInstanceId()))
+                        {
+                            using var script = material.GetScript();
+                            if (script.VariantType == Variant.Type.Nil)
+                            {
+                                _ = material.GetRid();
+                                prepared++;
+                            }
+                        }
+                        break;
+                    }
+                }
+                else if (type.IsEmpty && state.GetNodeInstance(node) is { } nested && IsCombatScene(nested.ResourcePath))
+                {
+                    scenes.Enqueue(nested);
+                }
+                if (Time.GetTicksUsec() - slice >= 4000)
+                {
+                    await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+                    slice = Time.GetTicksUsec();
+                }
+            }
+        }
+        PatchHelper.Log($"Cached GLES particle materials prepared={prepared} elapsed={(Time.GetTicksUsec() - started) / 1000}ms.");
+
+        static bool IsCombatScene(string path) => path.EndsWith(".tscn", StringComparison.Ordinal) &&
+            (path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal) ||
+             path.StartsWith("res://scenes/combat/", StringComparison.Ordinal) ||
+             path.StartsWith("res://scenes/cards/", StringComparison.Ordinal));
     }
 
     internal static async Task RunAsync(AndroidStartupLoadingScreen screen)

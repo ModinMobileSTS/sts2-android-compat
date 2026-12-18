@@ -164,6 +164,8 @@ public static class LifecycleAndPerformancePatches
             if (ShouldRunCommonMainMenuResourcePreload())
             {
                 await (_serializedStartup ??= RunSerializedAndroidPreloadAsync(loadingScreen));
+                if (IsStartupCommonPreloadEnabled() && IsCombatCodeWarmupEnabled())
+                    await FirstRunCodeWarmup.PrepareParticleShadersAsync();
             }
 #if STS2_TARGET_1130
             if (IsStartupCommonPreloadEnabled())

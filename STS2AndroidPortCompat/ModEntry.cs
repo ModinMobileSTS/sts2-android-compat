@@ -145,6 +145,12 @@ public static class ModEntry
             LifecycleAndPerformancePatches.Apply(_harmony);
         });
 
+        ApplyPatchGroup("Android idle frame pacing", () => IdleFramePacingPatches.Apply(_harmony));
+#if STS2_TARGET_1130
+        ApplyPatchGroup("Android map segment indexing", () => MapSegmentPatches.Apply(_harmony));
+        ApplyPatchGroup("Android GLES floor particles", () => FloorParticlePatches.Apply(_harmony));
+#endif
+
         ApplyPatchGroup("LAN/mod-loader diagnostic patches", () =>
         {
             LanMultiplayerBootstrapPatches.Apply(_harmony);

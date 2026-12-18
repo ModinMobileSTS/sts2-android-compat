@@ -21,17 +21,16 @@ namespace STS2Mobile.Patches;
 
 public static class LifecycleAndPerformancePatches
 {
-    private static bool _safePreloadStarted;
-    private static bool _startupResourcePreloadStarted;
-    private static bool _startupPreloadCompleted;
+    private enum Startup { NotStarted, Scheduled, CommonSetPrepared, Complete }
+    private static Startup _startup;
+    private static Task _serializedStartup;
     private static string _preloadPhase = "startup";
     private static readonly object PostPreloadMissLock = new object();
     private static readonly Dictionary<string, int> PostPreloadMissCategoryCounts = new Dictionary<string, int>(StringComparer.Ordinal);
     private static readonly HashSet<string> PostPreloadMissLoggedPaths = new HashSet<string>(StringComparer.Ordinal);
     private static readonly HashSet<string> LearnedWarmAssetPaths = new HashSet<string>(StringComparer.Ordinal);
     private static readonly object ProtectedWarmCacheLock = new object();
-    private static readonly HashSet<string> ProtectedWarmAssetPaths = new HashSet<string>(StringComparer.Ordinal);
-    private static readonly string[] AndroidRuntimePinnedAssetPaths =
+    private static readonly HashSet<string> AndroidRuntimePinnedAssetPaths = new(StringComparer.Ordinal)
     {
         "res://images/packed/combat_ui/end_turn_button.png",
         "res://images/packed/combat_ui/end_turn_button_glow.png",
@@ -64,6 +63,8 @@ public static class LifecycleAndPerformancePatches
         "res://scenes/vfx/vfx_attack_slash.tscn",
         "res://scenes/vfx/vfx_attack_blunt.tscn",
     };
+    // Publish a new snapshot only when pinning new resources, not on every room change.
+    private static volatile HashSet<string> _protectedPaths = AndroidRuntimePinnedAssetPaths;
     private static int _postPreloadMissCount;
     private static bool _learnedWarmAssetsLoaded;
     private static bool _learnedWarmAssetSaveScheduled;
@@ -123,7 +124,7 @@ public static class LifecycleAndPerformancePatches
 
     public static void StartSafeDeferredPreload(string reason, Node owner = null)
     {
-        if (_safePreloadStarted)
+        if (_startup != Startup.NotStarted)
             return;
         if (!OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase))
             return;
@@ -134,7 +135,7 @@ public static class LifecycleAndPerformancePatches
             PatchHelper.Log($"Android safe preload not started ({reason}): startup preload settings disabled.");
             return;
         }
-        _safePreloadStarted = true;
+        _startup = Startup.Scheduled;
         PatchHelper.Log($"Android safe preload scheduled ({reason}).");
         // Godot Callable cannot marshal Task return values to Variant. Fire the
         // async preload from a statement-bodied void callable instead of passing
@@ -153,15 +154,21 @@ public static class LifecycleAndPerformancePatches
             await Task.Yield();
             await WaitForFramesAsync(2);
             loadingScreen = await ShowDeferredPreloadScreenAsync(owner);
-            if (ShouldRunCommonMainMenuResourcePreload() && TryMarkStartupResourcePreloadStarted())
-                await RunSerializedAndroidPreloadAsync(loadingScreen);
             if (IsCombatCodeWarmupEnabled())
             {
-                loadingScreen?.SetStatus("Optimizing combat code...", "Preparing first attack hot paths", 0.9f);
                 using var phase = EnterPreloadPhase("combat-code-warmup");
+                await FirstRunCodeWarmup.RunAsync(loadingScreen);
                 AndroidStartupLoadingScreen.PrewarmCombatHotPaths();
                 await WaitForFramesAsync(1);
             }
+            if (ShouldRunCommonMainMenuResourcePreload())
+            {
+                await (_serializedStartup ??= RunSerializedAndroidPreloadAsync(loadingScreen));
+            }
+#if STS2_TARGET_1130
+            if (IsStartupCommonPreloadEnabled())
+                await FloorParticlePatches.WarmAsync();
+#endif
             var vfxMode = GetVfxWarmupMode();
             if (!string.Equals(vfxMode, "off", StringComparison.OrdinalIgnoreCase))
                 await AndroidStartupLoadingScreen.WarmupCriticalScenesAsync(loadingScreen, vfxMode, IsVfxTreeWarmupEnabled(), GetVfxTreeWarmupFrames(), IsVfxWarmupRetainCacheEnabled(), GetVfxTreeWarmupScope());
@@ -187,6 +194,9 @@ public static class LifecycleAndPerformancePatches
         }
         finally
         {
+            if (_startup != Startup.Complete)
+                _startup = Startup.NotStarted;
+            _serializedStartup = null;
             if (loadingScreen != null && GodotObject.IsInstanceValid(loadingScreen))
                 loadingScreen.QueueFree();
         }
@@ -234,7 +244,8 @@ public static class LifecycleAndPerformancePatches
 
     public static bool LoadCommonAndMainMenuAssetsPrefix(ref Task __result)
     {
-        if (!OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase) || !ShouldRunAnyStartupPreload() || ShouldUseOriginalCommonMainMenuPreload())
+        if (!OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase) || !ShouldRunAnyStartupPreload()
+            || (_startup != Startup.NotStarted && ShouldUseOriginalCommonMainMenuPreload()))
         {
             if (IsPreloadDebugEnabled())
                 PatchHelper.Log($"[PreloadDiag] LoadCommonAndMainMenuAssets using original flow; settings={GetPreloadSettingsSummary()}");
@@ -246,10 +257,22 @@ public static class LifecycleAndPerformancePatches
 
     public static bool LoadAssetsPrefix(ref AssetLoadingSession __result, string name)
     {
+        if (!OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase))
+            return true;
+        // The first Common call only enqueues work; it does not wait for a session.
+        // Keep the game's atlas setup and set eviction, but let the scheduled screen
+        // load on the Godot thread. A worker entering Mono during script loading
+        // can block the render thread on a Godot lock, even with a single session.
+        if (name == "Common" && _startup is Startup.Scheduled or Startup.CommonSetPrepared)
+        {
+            _startup = Startup.CommonSetPrepared;
+            __result = AssetLoadingSession.Empty();
+            return false;
+        }
         bool allow = ShouldAllowAssetSetPreload(name);
         if (IsPreloadDebugEnabled())
             PatchHelper.Log($"[PreloadDiag] LoadAssets name={name ?? "<null>"} allow={allow} phase={_preloadPhase} settings={GetPreloadSettingsSummary()}");
-        if (!OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase) || allow)
+        if (allow)
             return true;
         __result = AssetLoadingSession.Empty();
         PatchHelper.Log($"Android preload skipped by preload settings: {name}");
@@ -264,7 +287,7 @@ public static class LifecycleAndPerformancePatches
             return;
         try
         {
-            bool postStartupPreload = _startupPreloadCompleted;
+            bool postStartupPreload = _startup == Startup.Complete;
             string category = CategorizeAssetPath(path);
             int postMissCount = 0;
             if (postStartupPreload && debugEnabled)
@@ -286,13 +309,8 @@ public static class LifecycleAndPerformancePatches
             return;
         try
         {
-            var filtered = FilterAndroidProtectedAssets(__0, out int skipped);
-            if (skipped > 0)
-            {
-                __0 = filtered;
-                if (IsPreloadDebugEnabled())
-                    PatchHelper.Log($"[PreloadDiag] protected Android runtime cache skipped {skipped:N0} unload candidate(s).");
-            }
+            var protectedPaths = GetAndroidProtectedAssetPaths();
+            __0 = __0.Where(path => !protectedPaths.Contains(path));
         }
         catch (Exception exception)
         {
@@ -306,18 +324,10 @@ public static class LifecycleAndPerformancePatches
             return;
         try
         {
-            string[] protectedPaths = GetAndroidProtectedAssetPaths();
-            if (protectedPaths.Length == 0)
-                return;
             var field = AccessTools.Field(typeof(AssetCache), "_missedCacheAssets");
             if (field?.GetValue(__instance) is not HashSet<string> missedAssets || missedAssets.Count == 0)
                 return;
-            int removed = 0;
-            foreach (string path in protectedPaths)
-            {
-                if (missedAssets.Remove(path))
-                    removed++;
-            }
+            int removed = missedAssets.RemoveWhere(GetAndroidProtectedAssetPaths().Contains);
             if (removed > 0 && IsPreloadDebugEnabled())
                 PatchHelper.Log($"[PreloadDiag] protected Android runtime cache kept {removed:N0} missed cache asset(s).");
         }
@@ -385,12 +395,10 @@ public static class LifecycleAndPerformancePatches
 
         try
         {
-            if (!TryMarkStartupResourcePreloadStarted())
-            {
-                PatchHelper.Log("Android common/main-menu preload already handled by another startup path.");
-                return;
-            }
-            await RunSerializedAndroidPreloadAsync();
+            if (_startup == Startup.Complete)
+                await RunSerializedAndroidPreloadAsync(null);
+            else
+                await (_serializedStartup ??= RunSerializedAndroidPreloadAsync(null));
             LogResourceStats("android common/main-menu preload complete");
         }
         catch (Exception exception)
@@ -400,15 +408,11 @@ public static class LifecycleAndPerformancePatches
         }
     }
 
-    private static Task RunSerializedAndroidPreloadAsync()
-    {
-        return RunSerializedAndroidPreloadAsync(null);
-    }
-
     private static async Task RunSerializedAndroidPreloadAsync(AndroidStartupLoadingScreen loadingScreen)
     {
         using var phase = EnterPreloadPhase("startup-common-main-menu");
-        PreloadManager.Cache.UnloadMissedCacheAssets();
+        if (_startup != Startup.CommonSetPrepared)
+            PreloadManager.Cache.UnloadMissedCacheAssets();
         var assetPaths = CollectCommonAndMainMenuAssetPaths();
         PatchHelper.Log($"Android common/main-menu preload begin: {assetPaths.Count:N0} resources.");
         if (IsPreloadDebugEnabled())
@@ -707,8 +711,13 @@ public static class LifecycleAndPerformancePatches
             return;
         try
         {
+            // The game's RunSet retains what it still needs. Keeping the entire
+            // character selector / compendium alive in addition defeats eviction.
+            // Explicit gameplay, learned and runtime pins remain independent.
             var loaded = PreloadManager.Cache.GetLoadedCacheAssets();
-            PinWarmAssets(loaded, "loaded startup cache");
+            var common = AssetSets.CommonAssets;
+            var menu = AssetSets.MainMenuSet;
+            PinWarmAssets(loaded.Where(path => !menu.Contains(path) || common.Contains(path)), "shared startup cache");
         }
         catch (Exception exception)
         {
@@ -725,8 +734,9 @@ public static class LifecycleAndPerformancePatches
                 return;
             lock (ProtectedWarmCacheLock)
             {
-                foreach (string path in pathList)
-                    ProtectedWarmAssetPaths.Add(path);
+                var pathsWithPins = new HashSet<string>(_protectedPaths, StringComparer.Ordinal);
+                pathsWithPins.UnionWith(pathList);
+                _protectedPaths = pathsWithPins;
             }
             TryCallNativePinAssets(pathList);
             PatchHelper.Log($"Android warm cache protected {pathList.Length:N0} asset(s): {reason}.");
@@ -737,38 +747,8 @@ public static class LifecycleAndPerformancePatches
         }
     }
 
-    private static IEnumerable<string> FilterAndroidProtectedAssets(IEnumerable<string> paths, out int skipped)
-    {
-        string[] protectedPaths = GetAndroidProtectedAssetPaths();
-        if (protectedPaths.Length == 0)
-        {
-            skipped = 0;
-            return paths;
-        }
-        var protectedSet = new HashSet<string>(protectedPaths, StringComparer.Ordinal);
-        var result = new List<string>();
-        skipped = 0;
-        foreach (string path in paths)
-        {
-            if (protectedSet.Contains(path))
-            {
-                skipped++;
-                continue;
-            }
-            result.Add(path);
-        }
-        return result;
-    }
-
-    private static string[] GetAndroidProtectedAssetPaths()
-    {
-        if (IsProtectWarmCacheEnabled())
-        {
-            lock (ProtectedWarmCacheLock)
-                return AndroidRuntimePinnedAssetPaths.Concat(ProtectedWarmAssetPaths).Distinct(StringComparer.Ordinal).ToArray();
-        }
-        return AndroidRuntimePinnedAssetPaths;
-    }
+    private static HashSet<string> GetAndroidProtectedAssetPaths() =>
+        IsProtectWarmCacheEnabled() ? _protectedPaths : AndroidRuntimePinnedAssetPaths;
 
     private static void TryCallNativePinAssets(string[] pathList)
     {
@@ -1081,7 +1061,7 @@ public static class LifecycleAndPerformancePatches
 
     private static void MarkStartupPreloadCompleted(string reason)
     {
-        _startupPreloadCompleted = true;
+        _startup = Startup.Complete;
         if (IsPreloadDebugEnabled())
             PatchHelper.Log($"[PreloadDiag] startup preload completed reason={reason}; subsequent cache misses are post-startup-preload misses.");
     }
@@ -1228,7 +1208,7 @@ public static class LifecycleAndPerformancePatches
 
     private static bool IsMenuHotspotPreloadEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_menu_hotspots_enabled", false);
 
-    private static bool IsCombatCodeWarmupEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_combat_code_enabled", false);
+    private static bool IsCombatCodeWarmupEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_combat_code_enabled", true);
 
     private static bool IsRuntimePreloadEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_runtime_enabled", true);
 
@@ -1280,14 +1260,6 @@ public static class LifecycleAndPerformancePatches
     private static bool IsShaderResourcePreloadEnabled() => GetShaderWarmupMode() == "load_resources";
 
     private static bool ShouldRunCommonMainMenuResourcePreload() => IsStartupCommonPreloadEnabled() || IsStartupMainMenuPreloadEnabled() || IsShaderResourcePreloadEnabled();
-
-    private static bool TryMarkStartupResourcePreloadStarted()
-    {
-        if (_startupResourcePreloadStarted)
-            return false;
-        _startupResourcePreloadStarted = true;
-        return true;
-    }
 
     private static bool ShouldUseOriginalCommonMainMenuPreload()
     {

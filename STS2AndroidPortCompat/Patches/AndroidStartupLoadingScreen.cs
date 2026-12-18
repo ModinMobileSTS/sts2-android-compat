@@ -746,6 +746,13 @@ public partial class AndroidStartupLoadingScreen : Control
                 return;
             }
 
+            PrepareMethods("MegaCrit.Sts2.Core.Runs.RunManager", "InitializeShared", "GenerateMap", "EnterMapPointInternal");
+            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen", "SetMap", "LayOutPoints");
+            PrepareMethods("MegaCrit.Sts2.Core.Combat.CombatManager", "StartCombatInternal", "StartTurn", "SetupPlayerTurn", "AfterAllPlayersReadyToEndTurn", "EndPlayerTurnPhaseOneInternal");
+            PrepareMethods("MegaCrit.Sts2.Core.GameActions.ActionExecutor", "ExecuteActions");
+            PrepareMethods("MegaCrit.Sts2.Core.GameActions.PlayCardAction", "ExecuteAction");
+            PrepareMethods("MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionQueueSet", "GetReadyAction", "EnqueueWithoutSynchronizing");
+            PrepareMethods("MegaCrit.Sts2.Core.Models.CardModel", "TryManualPlay", "OnPlayWrapper", "SpendResources");
             PrepareMethods("MegaCrit.Sts2.Core.Commands.Builders.AttackCommand", "Execute");
             PrepareMethods("MegaCrit.Sts2.Core.Commands.CreatureCmd", "Damage", "TriggerAnim");
             PrepareMethods("MegaCrit.Sts2.Core.Hooks.Hook", "BeforeAttack", "AfterAttack", "BeforeDamageReceived", "AfterDamageReceived", "ModifyDamage");
@@ -785,7 +792,7 @@ public partial class AndroidStartupLoadingScreen : Control
     {
         try
         {
-            RuntimeHelpers.PrepareMethod(method.MethodHandle);
+            FirstRunCodeWarmup.Compile(method);
         }
         catch
         {
@@ -803,7 +810,7 @@ public partial class AndroidStartupLoadingScreen : Control
             return;
         try
         {
-            RuntimeHelpers.PrepareMethod(moveNext.MethodHandle);
+            FirstRunCodeWarmup.Compile(moveNext);
         }
         catch
         {

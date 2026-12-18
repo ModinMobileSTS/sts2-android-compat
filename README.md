@@ -231,7 +231,27 @@ Current implementation (`STS2AndroidPortCompat`):
   by their original caller; font fallback selection is unchanged.
 - Disabling preload gates only `PreloadManager.LoadAssets`; the outer asset-set
   operation still performs cache and missed-set eviction. The resource disposal
-  guard and protected warm-cache scope remain unchanged; no forced GC is added.
+  guard stays active; no forced GC is added. On this performance branch the
+  startup screen loads Common resources once on the Godot thread. The first
+  default menu call still prepares atlases and evicts obsolete assets, but
+  does not enqueue a threaded Common session. Later menu returns and gameplay
+  keep the game's normal loading policy. Menu-only assets can be reclaimed
+  during runs. Shared, explicit gameplay,
+  learned and runtime pins remain protected. `preload_combat_code_enabled` now
+  defaults on, requesting entry points for frequent map/card/combat dispatchers
+  after menu initialization, on the Godot thread. This can add startup cost.
+- Only the idle main menu and an interactive map may temporarily use 30 FPS.
+  Wake on input, transitions, combat, loss of focus or a screen change. Honor
+  lower caps and concurrent changes; never save the temporary limit. Test the
+  ownership rules with `dotnet run --project tests/IdleFramePacing.Tests`.
+- On audited v0.113.1/v0.114.0/v0.115.0 assemblies, index map segments without
+  constructing keys for every occurrence. Retain the game's path traversal,
+  final ordinal ordering and RNG, and opt out when other mods patch pruning.
+  Compare with the original using `LD_PRELOAD=libgcc_s.so.1 dotnet run -c Release --project tests/MapSegment.Tests -p:CompatReferenceDir="$STS2_ORIGINAL_V1150_REFERENCE_DIR" -p:HarmonyReferenceDir="$PWD/../android/assets/dotnet_bcl"`.
+- On Android GLES, avoid a driver sampler-limit link failure on a verified
+  floor-particle scene. Only inactive samplers are folded on per-emitter copies;
+  the shared shader, active curves and emission are unchanged. Common startup
+  preload submits a single off-screen particle for this program, not a scene.
 - Learned warm assets use one atomic schema-2 snapshot capped at 512 paths and
   scoped to the launch profile, payload/compat assemblies, and ordered loaded-MOD
   identities/file metadata. Unscoped legacy lists or mismatched contexts are relearned.

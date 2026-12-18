@@ -39,6 +39,14 @@ public static class AndroidFontCoveragePatches
     private static Font _themeFallbackBase;
     private static Font _installedThemeFallback;
 
+    // Do not create StringNames during early Harmony registration, before Godot is ready.
+    private static class FontKeys
+    {
+        internal static readonly StringName Font = "font", Separator = "font_separator";
+        internal static readonly StringName Normal = "normal_font", Bold = "bold_font", Italic = "italics_font";
+        internal static readonly StringName BoldItalic = "bold_italics_font", Mono = "mono_font";
+    }
+
     public static void Apply(Harmony harmony)
     {
         PatchHelper.Patch(harmony, typeof(NGame), "_Ready", postfix: PatchHelper.Method(typeof(AndroidFontCoveragePatches), nameof(GameReadyPostfix)));
@@ -218,19 +226,19 @@ public static class AndroidFontCoveragePatches
         if (node is RichTextLabel richTextLabel)
         {
             int changed = 0;
-            changed += ApplyControlFontFallback(richTextLabel, "normal_font", _localeRegularFont);
-            changed += ApplyControlFontFallback(richTextLabel, "bold_font", _localeBoldFont);
-            changed += ApplyControlFontFallback(richTextLabel, "italics_font", _localeItalicFont);
-            changed += ApplyControlFontFallback(richTextLabel, "bold_italics_font", _localeBoldFont);
-            changed += ApplyControlFontFallback(richTextLabel, "mono_font", _localeRegularFont);
+            changed += ApplyControlFontFallback(richTextLabel, FontKeys.Normal, _localeRegularFont);
+            changed += ApplyControlFontFallback(richTextLabel, FontKeys.Bold, _localeBoldFont);
+            changed += ApplyControlFontFallback(richTextLabel, FontKeys.Italic, _localeItalicFont);
+            changed += ApplyControlFontFallback(richTextLabel, FontKeys.BoldItalic, _localeBoldFont);
+            changed += ApplyControlFontFallback(richTextLabel, FontKeys.Mono, _localeRegularFont);
             return changed;
         }
 
         if (node is Label label)
-            return ApplyControlFontFallback(label, "font", _localeRegularFont);
+            return ApplyControlFontFallback(label, FontKeys.Font, _localeRegularFont);
 
         if (node is Button || node is LineEdit || node is TextEdit || node is ItemList || node is Tree || node is TabBar)
-            return ApplyControlFontFallback((Control)node, "font", _localeRegularFont);
+            return ApplyControlFontFallback((Control)node, FontKeys.Font, _localeRegularFont);
 
         if (node is Label3D label3D)
         {
@@ -262,8 +270,8 @@ public static class AndroidFontCoveragePatches
     {
         if (popupMenu == null || !GodotObject.IsInstanceValid(popupMenu))
             return 0;
-        int changed = ApplyWindowFontFallback(popupMenu, "font", _localeRegularFont);
-        changed += ApplyWindowFontFallback(popupMenu, "font_separator", _localeRegularFont);
+        int changed = ApplyWindowFontFallback(popupMenu, FontKeys.Font, _localeRegularFont);
+        changed += ApplyWindowFontFallback(popupMenu, FontKeys.Separator, _localeRegularFont);
         return changed;
     }
 
@@ -290,12 +298,13 @@ public static class AndroidFontCoveragePatches
         baseFont = UnwrapManagedFallback(baseFont);
         ulong baseId = baseFont.GetInstanceId();
         ulong localeId = localeFont.GetInstanceId();
-        if (baseId == localeId || FontHasLocaleCoverage(baseFont))
+        if (baseId == localeId)
             return baseFont;
-
         var key = (baseId, localeId);
         if (LocaleFallbackCache.TryGetValue(key, out Font cached) && IsUsableFont(cached))
             return cached;
+        if (FontHasLocaleCoverage(baseFont))
+            return baseFont;
 
         var fallbacks = new Godot.Collections.Array<Font>();
         AppendExistingFallbacks(baseFont, fallbacks);
@@ -385,6 +394,8 @@ public static class AndroidFontCoveragePatches
 
     private static void OnSceneTreeNodeAdded(Node node)
     {
+        if (node is not Control and not PopupMenu and not Label3D)
+            return;
         try
         {
             ApplyLocaleFallbackToNode(node);
@@ -395,7 +406,8 @@ public static class AndroidFontCoveragePatches
         }
         try
         {
-            DisplaySettingsPatches.ApplyFontSizeOverridesToAddedNode(node);
+            if (node is Control)
+                DisplaySettingsPatches.ApplyFontSizeOverridesToAddedNode(node);
         }
         catch (Exception exception)
         {

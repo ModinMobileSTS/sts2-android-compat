@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);STS2_TARGET_1130</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/PatchHelper.cs" Link="PatchHelper.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/MapSegmentPatches.cs" Link="MapSegmentPatches.cs" />
+    <Reference Include="sts2" HintPath="$(CompatReferenceDir)/sts2.dll" />
+    <Reference Include="GodotSharp" HintPath="$(CompatReferenceDir)/GodotSharp.dll" />
+    <Reference Include="0Harmony" HintPath="$(HarmonyReferenceDir)/0Harmony.dll" />
+    <Reference Include="$(HarmonyReferenceDir)/MonoMod.*.dll;$(HarmonyReferenceDir)/Mono.Cecil*.dll" />
+  </ItemGroup>
+</Project>

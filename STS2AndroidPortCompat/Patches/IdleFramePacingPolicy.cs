@@ -3,7 +3,7 @@ namespace STS2Mobile.Patches;
 internal sealed class IdleFramePacingPolicy
 {
     internal const int DelayMs = 5000;
-    internal const int IdleCap = 30;
+    internal const int IdleCap = 24;
 
     private long _deadline;
     private int _activeCap;

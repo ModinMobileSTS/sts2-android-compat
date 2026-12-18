@@ -747,14 +747,20 @@ public partial class AndroidStartupLoadingScreen : Control
             }
 
             PrepareMethods("MegaCrit.Sts2.Core.Runs.RunManager", "InitializeShared", "GenerateMap", "EnterMapPointInternal");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen", "SetMap", "LayOutPoints");
-            PrepareMethods("MegaCrit.Sts2.Core.Combat.CombatManager", "StartCombatInternal", "StartTurn", "SetupPlayerTurn", "AfterAllPlayersReadyToEndTurn", "EndPlayerTurnPhaseOneInternal");
+            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen", "SetMap", "LayOutPoints", "RecalculateTravelability", "Open");
+            PrepareMethods("MegaCrit.Sts2.Core.Combat.CombatManager", "StartCombatInternal", "StartTurn", "SetupPlayerTurn", "AfterAllPlayersReadyToEndTurn", "EndPlayerTurnPhaseOneInternal", "EndCombatInternal");
+            PrepareMethods("MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionQueueSynchronizer", "SetCombatState");
+            PrepareMethods("MegaCrit.Sts2.Core.Multiplayer.Game.RunLocationTargetedMessageBuffer", "OnLocationChanged");
+            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen", "_Ready");
+            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Cards.Holders.NGridCardHolder", "SetIsPreviewingUpgrade");
+            PrepareMethods("MegaCrit.Sts2.Core.Saves.Managers.ProgressSaveManager", "UpdateAfterCombatWon");
             PrepareMethods("MegaCrit.Sts2.Core.GameActions.ActionExecutor", "ExecuteActions");
             PrepareMethods("MegaCrit.Sts2.Core.GameActions.PlayCardAction", "ExecuteAction");
             PrepareMethods("MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionQueueSet", "GetReadyAction", "EnqueueWithoutSynchronizing");
             PrepareMethods("MegaCrit.Sts2.Core.Models.CardModel", "TryManualPlay", "OnPlayWrapper", "SpendResources");
-            PrepareMethods("MegaCrit.Sts2.Core.Commands.Builders.AttackCommand", "Execute");
-            PrepareMethods("MegaCrit.Sts2.Core.Commands.CreatureCmd", "Damage", "TriggerAnim");
+            PrepareMethods("MegaCrit.Sts2.Core.Commands.Builders.AttackCommand", "Execute", "ExecuteInternal");
+            PrepareMethods("MegaCrit.Sts2.Core.Commands.CreatureCmd", "Damage", "TriggerAnim", "GetDamageResults", "Kill", "KillWithoutCheckingWinCondition");
+            PrepareMethods("MegaCrit.Sts2.Core.Combat.CombatState", "GetCreatureAsync");
             PrepareMethods("MegaCrit.Sts2.Core.Hooks.Hook", "BeforeAttack", "AfterAttack", "BeforeDamageReceived", "AfterDamageReceived", "ModifyDamage");
             PrepareMethods("MegaCrit.Sts2.Core.Commands.SfxCmd", "Play");
             PrepareMethods("MegaCrit.Sts2.Core.Commands.VfxCmd", "PlayOnCreatureCenter", "PlayOnCreature", "PlayOnSide", "PlayVfx");

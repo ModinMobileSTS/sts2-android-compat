@@ -179,6 +179,7 @@ public static class LifecycleAndPerformancePatches
             if (IsMenuHotspotPreloadEnabled())
                 await WarmMainMenuHotspotsAsync(FindGameNode(owner), loadingScreen);
             ProtectWarmCacheIfEnabled();
+            await StartupMemory.TrimAsync();
             if (loadingScreen != null)
             {
                 loadingScreen.SetStatus("Startup optimization complete", "Ready", 1f);

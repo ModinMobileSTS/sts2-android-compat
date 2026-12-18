@@ -20,7 +20,7 @@ internal static class FirstRunCodeWarmup
 
     private const Glue Bind = Glue.Invoke | Glue.Set;
     private const Glue ReadWrite = Bind | Glue.Get;
-    private static readonly (string Path, Glue Operations)[] Nodes =
+    private static readonly (string Path, Glue Operations)[] Scripts =
     {
         ("NRun", ReadWrite), ("NActBanner", Glue.Get), ("Audio.NRunMusicController", Glue.Invoke),
         ("CommonUi.NGlobalUi", Bind), ("CommonUi.NTopBar", Bind), ("CommonUi.NCommonBanner", ReadWrite),
@@ -29,6 +29,11 @@ internal static class FirstRunCodeWarmup
         ("Screens.Map.NMapDrawings", Glue.Invoke), ("Screens.Map.NMapMarker", ReadWrite),
         ("Screens.Map.NNormalMapPoint", Bind), ("Screens.Map.NMapPoint", Bind),
         ("Screens.Map.NBossMapPoint", Glue.Set), ("Screens.Map.NMapShareButton", Bind),
+        ("Screens.Map.NMapLegendItem", Glue.Invoke), ("Screens.Map.NMapDrawButton", Glue.Invoke),
+        ("Screens.Map.NMapEraseButton", Glue.Invoke), ("Screens.CharacterSelect.NRegentCharacterSelectBg", Bind),
+        ("CommonUi.NMultiplayerVoteContainer", Glue.Invoke), ("CommonUi.NBlitzTopBarMap", Glue.Invoke),
+        ("Multiplayer.NMultiplayerPlayerStateContainer", Glue.Invoke), ("Debug.NParticleCounter", Bind),
+        ("MegaCrit.Sts2.Core.Debug.NBgLayerDebug", Bind),
         ("Rooms.NCombatRoom", Bind), ("Rooms.NCombatBackground", Glue.Invoke),
         ("Combat.NTargetingArrow", Glue.Invoke), ("Combat.NTargetManager", Glue.Invoke),
         ("Combat.NCombatUi", Bind), ("Combat.NCombatCardPile", ReadWrite),
@@ -38,8 +43,11 @@ internal static class FirstRunCodeWarmup
         ("Combat.NCreatureStateDisplay", ReadWrite), ("Combat.NHealthBar", Bind),
         ("Combat.NEnergyCounter", ReadWrite), ("Combat.NStarCounter", Bind),
         ("Combat.NPlayerTurnBanner", ReadWrite), ("Combat.NEnemyTurnBanner", ReadWrite),
+        ("Combat.NCombatStartBanner", Bind), ("Combat.NEndTurnLongPressBar", Glue.Invoke),
+        ("Combat.NPowerContainer", Glue.Invoke), ("Cards.NUpgradePreview", Bind),
+        ("HoverTips.NHoverTipSet", Glue.Invoke), ("HoverTips.NHoverTipCardContainer", Glue.Invoke),
         ("Combat.NIntent", Bind), ("Combat.NPower", ReadWrite), ("Combat.NExhaustPileButton", ReadWrite),
-        ("Cards.NCard", Glue.Get), ("Cards.Holders.NHandCardHolder", Glue.Invoke),
+        ("Cards.NCard", Glue.Get), ("Cards.Holders.NHandCardHolder", Glue.Invoke | Glue.Signal),
         ("Cards.Holders.NCardHolder", Glue.Set | Glue.Get | Glue.Signal),
         ("Cards.Holders.NGridCardHolder", Glue.Set | Glue.Get),
         ("Potions.NPotion", ReadWrite), ("Potions.NPotionHolder", Glue.Invoke),
@@ -50,18 +58,28 @@ internal static class FirstRunCodeWarmup
         ("Vfx.Cards.NCardExhaustVfx", Bind), ("Rewards.NRewardButton", Bind | Glue.Signal),
         ("Screens.NRewardsScreen", Bind), ("Screens.CardSelection.NCardRewardSelectionScreen", Bind),
         ("Screens.CardSelection.NCardRewardAlternativeButton", Glue.Invoke),
-        ("Screens.NCapstoneSubmenuStack", Glue.Invoke), ("TopBar.NTopBarDeckButton", Bind),
-        ("Relics.NRelicInventory", Glue.Invoke), ("Relics.NRelicInventoryHolder", Glue.Set),
+        ("Screens.NCapstoneSubmenuStack", Bind), ("TopBar.NTopBarDeckButton", Bind),
+        ("TopBar.NTopBarButton", Bind), ("TopBar.NTopBarMapButton", Bind),
+        ("TopBar.NRunTimer", Glue.Invoke), ("TopBar.NTopBarPauseButton", Glue.Invoke),
+        // These classes use a different namespace casing in the shipped assembly.
+        ("MegaCrit.sts2.Core.Nodes.TopBar.NTopBarHp", Glue.Invoke), ("MegaCrit.sts2.Core.Nodes.TopBar.NTopBarGold", Glue.Invoke),
+        ("MegaCrit.sts2.Core.Nodes.TopBar.NTopBarRoomIcon", Glue.Invoke), ("MegaCrit.sts2.Core.Nodes.TopBar.NTopBarFloorIcon", Glue.Invoke),
+        ("MegaCrit.sts2.Core.Nodes.TopBar.NTopBarBossIcon", Glue.Invoke),
+        ("Relics.NRelicInventory", Glue.Invoke), ("Relics.NRelicInventoryHolder", Bind), ("Relics.NRelic", Glue.Set),
         ("Potions.NPotionContainer", Glue.Invoke), ("CommonUi.NSaveIndicator", Glue.Get),
         ("CommonUi.NGridCardPreviewContainer", Glue.Invoke), ("Orbs.NOrbManager", Glue.Invoke),
-        ("Combat.NFoolCombatUi", Bind), ("Combat.NPeekButton", Glue.Set),
+        ("Combat.NFoolCombatUi", Bind), ("Combat.NPeekButton", Bind),
         ("Combat.NSelectedHandCardContainer", Glue.Invoke), ("Combat.NCombatPilesContainer", Glue.Set),
         ("Combat.NDrawPileButton", Glue.Get), ("Combat.NDiscardPileButton", Glue.Get),
         ("Vfx.NRegentVfx", Bind), ("Vfx.NGoopyImpactVfx", Glue.Invoke), ("Vfx.NPotionFlashVfx", Glue.Invoke),
-        ("Vfx.NStarryImpactVfx", Glue.Invoke), ("Vfx.NDamageBlockedVfx", Glue.Get), ("Vfx.NHitSparkVfx", Glue.Get),
+        ("Vfx.NStarryImpactVfx", Glue.Invoke), ("Vfx.NDamageBlockedVfx", ReadWrite), ("Vfx.NHitSparkVfx", ReadWrite),
+        ("Vfx.Cards.NCardUncommonGlow", ReadWrite), ("Vfx.Utilities.NParticlesContainer", Glue.Invoke),
         ("Vfx.NCardTrail", Glue.Invoke), ("Vfx.NBlockBrokenVfx", Glue.Invoke), ("Vfx.NPowerRemovedVfx", Glue.Set),
         ("Vfx.Ui.NPowerAppliedBuffVfx", Glue.Invoke), ("Vfx.Ui.NPowerAppliedDebuffVfx", Glue.Invoke),
-        ("Vfx.Utilities.NVfxParticleSystem", Bind), ("Vfx.NMapNodeSelectVfx", Glue.Invoke),
+        ("Vfx.Utilities.NVfxParticleSystem", Bind), ("Vfx.NMapNodeSelectVfx", Bind),
+        ("MegaCrit.Sts2.Core.RichTextTags.AbstractMegaRichTextEffect", Glue.Invoke),
+        ("MegaCrit.Sts2.Core.RichTextTags.RichTextGreen", Glue.Invoke), ("MegaCrit.Sts2.Core.RichTextTags.RichTextBlue", Glue.Invoke),
+        ("MegaCrit.Sts2.Core.RichTextTags.RichTextGold", Glue.Invoke), ("MegaCrit.Sts2.Core.RichTextTags.RichTextSine", Glue.Invoke),
     };
 
     private static readonly (Glue Operation, string Method)[] Dispatch =
@@ -88,14 +106,14 @@ internal static class FirstRunCodeWarmup
         ulong started = Time.GetTicksUsec(), slice = started;
         // GetFunctionPointer can trigger type initialization on Mono. Stay on
         // the Godot thread, after ModelDb and the main menu have initialized.
-        for (int index = 0; index < Nodes.Length; index++)
+        for (int index = 0; index < Scripts.Length; index++)
         {
-            var (path, operations) = Nodes[index];
-            var type = assembly.GetType("MegaCrit.Sts2.Core.Nodes." + path);
-            if (type == null || !typeof(Node).IsAssignableFrom(type))
+            var (path, operations) = Scripts[index];
+            var type = assembly.GetType(path.StartsWith("MegaCrit.", StringComparison.Ordinal) ? path : "MegaCrit.Sts2.Core.Nodes." + path);
+            if (type == null || (!typeof(Node).IsAssignableFrom(type) && !typeof(RichTextEffect).IsAssignableFrom(type)))
                 continue;
             if (index % 4 == 0)
-                screen?.SetStatus("Preparing map and combat...", $"{index + 1}/{Nodes.Length}", 0.3f * index / Nodes.Length);
+                screen?.SetStatus("Preparing map and combat...", $"{index + 1}/{Scripts.Length}", 0.3f * index / Scripts.Length);
             foreach (var (operation, name) in Dispatch)
             {
                 if ((operations & operation) == 0)

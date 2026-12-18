@@ -31,6 +31,7 @@ public partial class Main : Node
             await CheckVfxReuse();
             await CheckExpandedVfxReuse();
             await CheckRuntimeBudgets();
+            await CheckRuntimeResidency(harmony);
             await CheckMenuLayoutRoundTrip();
             await CheckReducedGameScale(harmony);
             await CheckFontScaling();

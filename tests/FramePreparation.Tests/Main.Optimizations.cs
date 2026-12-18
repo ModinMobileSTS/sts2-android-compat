@@ -176,6 +176,68 @@ public partial class Main
         }
     }
 
+    private static class EntryAssets
+    {
+        public static async Task LoadRunAssets() { await Task.CompletedTask; GC.Collect(); }
+        public static async Task LoadActAssets() { await Task.CompletedTask; GC.Collect(); }
+        public static async Task LoadRoomAssets(Task loading) { await loading; GC.Collect(); }
+    }
+
+    private static async Task CheckRuntimeResidency(Harmony harmony)
+    {
+        RunEntryCollection.Install(harmony, typeof(EntryAssets));
+        await EntryAssets.LoadActAssets(); // Compile before measuring the short pair.
+        int start = GC.CollectionCount(GC.MaxGeneration);
+        await EntryAssets.LoadRunAssets();
+        await EntryAssets.LoadActAssets();
+        Require(GC.CollectionCount(GC.MaxGeneration) == start + 1, "Run/act should share exactly one full collection.");
+        await EntryAssets.LoadActAssets();
+        Require(GC.CollectionCount(GC.MaxGeneration) == start + 2, "A standalone act must keep its collection.");
+        await EntryAssets.LoadRunAssets();
+        GC.Collect(0);
+        start = GC.CollectionCount(GC.MaxGeneration);
+        await EntryAssets.LoadActAssets();
+        Require(GC.CollectionCount(GC.MaxGeneration) > start, "A nursery collection invalidates the adjacency window.");
+
+        var pending = new TaskCompletionSource();
+        var room = EntryAssets.LoadRoomAssets(pending.Task);
+        pending.SetResult();
+        Require(!room.IsCompleted, "Room setup must not run inline with the loader's full GC.");
+        await ((SceneTree)Engine.GetMainLoop()).ToSignal(Engine.GetMainLoop(), SceneTree.SignalName.ProcessFrame);
+        Require(room.IsCompletedSuccessfully, "The next frame must allow room setup.");
+        pending = new TaskCompletionSource();
+        room = EntryAssets.LoadRoomAssets(pending.Task);
+        var error = new InvalidOperationException("asset failed");
+        pending.SetException(error);
+        try { await room; throw new Exception("Room setup must propagate preload failures."); }
+        catch (InvalidOperationException ex) when (ex == error) { }
+
+        using var image = Image.CreateEmpty(512, 512, false, Image.Format.Rgba8);
+        image.Fill(Colors.OrangeRed);
+        image.SetPixel(511, 511, Colors.Blue);
+        using var font = new FontFile { MultichannelSignedDistanceField = true, MsdfSize = 48 };
+        font.TakeOverPath("res://fonts/zhs/NotoSansMonoCJKsc-Regular.otf");
+        var size = new Vector2I(48, 0);
+        font.SetTextureImage(0, size, 0, image);
+        var before = image.GetData();
+        // A raster import retains the source instead of baked distance fields.
+        using var raster = new FontFile();
+        raster.TakeOverPath("res://fonts/zhs/SourceHanSerifSC-Bold.otf");
+        var bytes = new byte[3 * 1024 * 1024 + 83];
+        new System.Random(123).NextBytes(bytes);
+        raster.Data = bytes;
+        await StartupMemory.TrimAsync();
+        Require(bytes.SequenceEqual(raster.Data), "Source data must survive multiple chunks and an unaligned end.");
+        var after = font.GetTextureImage(0, size, 0);
+        Require(after == image && before.SequenceEqual(after.GetData()), "CPU atlas content must survive paging intact.");
+        after.SetPixel(128, 128, Colors.White);
+        Require(image.GetPixel(128, 128) == Colors.White, "New glyph writes must still use the same image.");
+        using var small = Image.CreateEmpty(128, 128, false, Image.Format.Rgba8);
+        using var buffer = small.Call(Image.MethodName.GetData);
+        Require(StartupMemory.TrimChunk(in buffer, 0) == 0, "Small dynamic glyph buffers must stay out of the pageout path.");
+        GD.Print("PASS: adjacent and independent collections, post-GC frame yield, loader failure, font data and MSDF updates.");
+    }
+
     private async Task CheckFontScaling()
     {
         var root = new Control();

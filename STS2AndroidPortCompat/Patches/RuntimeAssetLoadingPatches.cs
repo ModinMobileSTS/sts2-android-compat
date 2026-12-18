@@ -39,6 +39,11 @@ internal static class RuntimeAssetLoadingPatches
                 _harmony.Patch(method, transpiler: new HarmonyMethod(typeof(RuntimeAssetLoadingPatches), nameof(Transpiler)));
             _harmony.Patch(methods[3], prefix: new HarmonyMethod(typeof(RuntimeAssetLoadingPatches), nameof(VfxPrefix)));
             PatchHelper.Log("Runtime resource sessions budgeted: 2ms cooperative frame budget, at most 8 items per phase; original completion and failures retained.");
+#if STS2_TARGET_1130
+            var loader = typeof(AssetLoadingSession).Assembly;
+            if (loader.ManifestModule.ModuleVersionId == new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd")) // 0.115.0
+                RunEntryCollection.Install(_harmony, loader.GetType("MegaCrit.Sts2.Core.Assets.PreloadManager"));
+#endif
         }
         catch (Exception exception)
         {

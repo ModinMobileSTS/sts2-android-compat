@@ -6,6 +6,7 @@
     <_CompatGitDirty Condition="'$(_CompatGitDirty)' == ''">unknown</_CompatGitDirty>
     <_CompatBuildTimestampUtc Condition="'$(_CompatBuildTimestampUtc)' == ''">unknown</_CompatBuildTimestampUtc>
     <InformationalVersion>1.0.0+$(_CompatGitCommit)</InformationalVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

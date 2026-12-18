@@ -15,6 +15,17 @@ public partial class Main
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             var types = assembly.MainModule.Types;
+            if (assembly.MainModule.Mvid == new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd"))
+            {
+                var loader = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Assets.PreloadManager");
+                foreach (string method in new[] { "LoadRunAssets", "LoadActAssets", "LoadRoomAssets" })
+                {
+                    var state = loader.NestedTypes.Single(type => type.Name.StartsWith($"<{method}>d__", StringComparison.Ordinal));
+                    var body = state.Methods.Single(m => m.Name == "MoveNext").Body;
+                    Require(body.Instructions.Count(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference call &&
+                        call.FullName == "System.Void System.GC::Collect()") == 1, $"Unknown collection boundary: {path}: {method}");
+                }
+            }
             var session = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Assets.AssetLoadingSession");
             foreach (string name in new[] { "FinalizeLoading", "ProcessLoadingQueue", "CheckLoadingStatus", "ProcessVfxQueue" })
             {

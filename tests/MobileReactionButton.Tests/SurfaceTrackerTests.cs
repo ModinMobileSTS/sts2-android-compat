@@ -71,6 +71,10 @@ internal static class SurfaceTrackerTests
         var scene = new CanvasItem { Name = "WaitingForOtherPlayers" };
         tree.Root.AddChild(scene);
         Check(tracker.HasVisibleSurface(scene, null), "candidate scene root was not recognized");
+        scene.Name = "Recycled";
+        tree.Root.RemoveChild(scene);
+        tree.Root.AddChild(scene);
+        Check(!tracker.HasVisibleSurface(scene, null), "recycled scene inherited stale lobby membership");
         tree.Root.RemoveChild(scene);
         return new WeakReference(scene);
     }

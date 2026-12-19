@@ -55,6 +55,7 @@ public static class AndroidSettingsMerge
         "android_flip_screen_180",
         "android_screen_rotation_mode",
         "fullscreen_render_size",
+        "android_combat_render_scale_enabled",
         "audio_compatibility_mode",
         "android_performance_overlay_enabled", // Keep settings from older launchers.
         "android_performance_overlay_mode",

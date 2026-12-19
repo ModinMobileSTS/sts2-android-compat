@@ -119,7 +119,44 @@ public static class LifecycleAndPerformancePatches
 
     public static void MainMenuReadyPostfix(NMainMenu __instance)
     {
+        if (__instance.GetTree().HasSignal("_sts2_text_node_added_v1"))
+        {
+            try { RegisterStaticInk(); }
+            catch (Exception exception) { PatchHelper.Log($"Static rich text registration failed: {exception.Message}"); }
+        }
         StartSafeDeferredPreload("MainMenuReady", __instance);
+    }
+
+    // The menu's labels have installed the shared game effects. Mark actual
+    // instances, not tag strings: a mod can also provide a [gold] effect.
+    private static void RegisterStaticInk()
+    {
+        var game = typeof(NGame).Assembly;
+        if (!FirstRunJitProfile.IsCompatible(game)) return;
+        var label = typeof(MegaCrit.Sts2.addons.mega_text.MegaRichTextLabel);
+        if (label.GetField("_textEffects", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null)
+            is not RichTextEffect[] effects) return;
+
+        using var key = new StringName("_sts2_static_ink");
+        var patched = Harmony.GetAllPatchedMethods().Select(method => method.DeclaringType).ToHashSet();
+        int count = 0;
+        foreach (var effect in effects)
+        {
+            if (!GodotObject.IsInstanceValid(effect)) continue;
+            var type = effect.GetType();
+            if (type.Assembly != game || type.Namespace != "MegaCrit.Sts2.Core.RichTextTags" ||
+                type.Name is not ("RichTextAqua" or "RichTextBlue" or "RichTextGold" or "RichTextGreen" or
+                    "RichTextOrange" or "RichTextPink" or "RichTextPurple" or "RichTextRed" or "RichTextYellow")) continue;
+
+            if (patched.Contains(type) || patched.Contains(type.BaseType) || patched.Contains(typeof(RichTextEffect)))
+            {
+                if (effect.HasMeta(key)) effect.RemoveMeta(key);
+                continue;
+            }
+            effect.SetMeta(key, unchecked((long)effect.GetInstanceId()));
+            count++;
+        }
+        PatchHelper.Log($"Static rich text effects: {count} color effects; animated effects unchanged.");
     }
 
     public static void StartSafeDeferredPreload(string reason, Node owner = null)

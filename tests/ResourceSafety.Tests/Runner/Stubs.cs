@@ -111,6 +111,50 @@ namespace HarmonyLib
     }
 }
 namespace MegaCrit.Sts2.Core.Nodes { public class NGame { } }
+namespace MegaCrit.Sts2.Core.Nodes.Rooms
+{
+    public class NCombatRoom : Godot.Control { public static NCombatRoom Instance; }
+}
+namespace MegaCrit.Sts2.Core.Rooms
+{
+    public class CombatRoom { public readonly MegaCrit.Sts2.Core.Combat.CombatState CombatState = new(); }
+}
+namespace MegaCrit.Sts2.Core.Combat
+{
+    using MegaCrit.Sts2.Core.Rooms;
+    public class CombatState { }
+    public class CombatManager
+    {
+        public static CombatManager Instance { get; } = new();
+        public bool IsInProgress { get; private set; }
+#if STS2_TARGET_1130
+        public event Action<CombatState> CombatBegan;
+#else
+        public event Action<CombatState> TurnStarted;
+#endif
+        public event Action<CombatRoom> CombatEnded;
+        private CombatState _current;
+        public void Begin(CombatRoom room)
+        {
+            _current = room.CombatState;
+            IsInProgress = true;
+#if STS2_TARGET_1130
+            CombatBegan?.Invoke(_current);
+#else
+            TurnStarted?.Invoke(_current);
+#endif
+        }
+        public void End(CombatRoom room)
+        {
+            if (_current == room.CombatState)
+            {
+                _current = null;
+                IsInProgress = false;
+            }
+            CombatEnded?.Invoke(room);
+        }
+    }
+}
 namespace MegaCrit.Sts2.Core.Settings { public enum AspectRatioSetting { Auto, Fixed } }
 namespace MegaCrit.Sts2.Core.Saves
 {
@@ -134,5 +178,8 @@ namespace STS2Mobile.Patches
         public static string CurrentContentScaleOwner => "test";
         public static void ApplyUiScaleContentScaleSettings() { }
         public static void RequestDeferredContentScaleApply(string reason) { }
+        public static bool CombatTargetRequested;
+        public static void RequestDeferredRenderTargetApply(string reason) =>
+            CombatTargetRequested = CombatBackgroundPatches.IsCombatActive;
     }
 }

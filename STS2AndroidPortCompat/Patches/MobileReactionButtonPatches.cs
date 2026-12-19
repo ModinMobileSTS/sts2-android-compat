@@ -167,7 +167,7 @@ public partial class AndroidMobileReactionButton : Control
 
 
     private readonly MobileReactionPointerState _pointerState = new();
-    private readonly MobileReactionSurfaceTracker _reactionSurfaces = new();
+    private readonly MobileReactionSurfaceTracker _reactionSurfaces = new(SubscribeLobbyCandidates);
     private bool _runtimeInitialized;
     private bool _hasReportedVisibility;
     private bool _lastReportedVisibility;
@@ -184,6 +184,15 @@ public partial class AndroidMobileReactionButton : Control
 
 
     private bool HasActivePointer => _pointerState.HasActivePointer;
+
+    private static Action SubscribeLobbyCandidates(SceneTree tree, Action<Node> added)
+    {
+        const string signal = "_sts2_lobby_node_added_v1";
+        if (!tree.HasSignal(signal)) return null;
+        var callback = Callable.From(added);
+        if (tree.Connect(signal, callback) != Error.Ok) return null;
+        return () => tree.Disconnect(signal, callback);
+    }
 
 
     internal void InitializeRuntime()

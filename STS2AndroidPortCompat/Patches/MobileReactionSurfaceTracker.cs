@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using Godot;
 
@@ -16,8 +17,15 @@ internal sealed class MobileReactionSurfaceTracker
     private static readonly StringName WaitingPlayers = new("WaitingForPlayers");
     private static readonly StringName WaitingReady = new("WaitingForReady");
 
-    private readonly List<(CanvasItem Node, bool Waiting)> _surfaces = new();
+    private readonly List<(CanvasItem Node, bool Waiting, Action Exited)> _surfaces = new();
+    private readonly Func<SceneTree, Action<Node>, Action?>? _subscribeFiltered;
+    private Action? _disconnect;
     private SceneTree? _tree;
+
+    internal MobileReactionSurfaceTracker(Func<SceneTree, Action<Node>, Action?>? subscribeFiltered = null)
+    {
+        _subscribeFiltered = subscribeFiltered;
+    }
 
     internal void Start(SceneTree? tree)
     {
@@ -27,8 +35,9 @@ internal sealed class MobileReactionSurfaceTracker
         if (tree == null)
             return;
         _tree = tree;
-        tree.NodeAdded += OnNodeAdded;
-        tree.NodeRemoved += OnNodeRemoved;
+        _disconnect = _subscribeFiltered?.Invoke(tree, OnNodeAdded);
+        if (_disconnect == null)
+            tree.NodeAdded += OnNodeAdded;
         Seed(tree.Root);
     }
 
@@ -36,9 +45,15 @@ internal sealed class MobileReactionSurfaceTracker
     {
         if (_tree != null && GodotObject.IsInstanceValid(_tree))
         {
-            _tree.NodeAdded -= OnNodeAdded;
-            _tree.NodeRemoved -= OnNodeRemoved;
+            if (_disconnect != null)
+                _disconnect();
+            else
+                _tree.NodeAdded -= OnNodeAdded;
         }
+        _disconnect = null;
+        foreach (var surface in _surfaces)
+            if (GodotObject.IsInstanceValid(surface.Node))
+                surface.Node.TreeExited -= surface.Exited;
         _tree = null;
         _surfaces.Clear();
     }
@@ -89,7 +104,16 @@ internal sealed class MobileReactionSurfaceTracker
             if (ReferenceEquals(surface.Node, node))
                 return;
         }
-        _surfaces.Add((canvasItem, waiting));
+        TrackExit(canvasItem, waiting);
+    }
+
+    private void TrackExit(CanvasItem canvasItem, bool waiting)
+    {
+        // Only a handful of candidates need exit notifications. Track identity
+        // even if the game renames a panel before removing it.
+        void Exited() => OnNodeRemoved(canvasItem);
+        canvasItem.TreeExited += Exited;
+        _surfaces.Add((canvasItem, waiting, Exited));
     }
 
     private void OnNodeRemoved(Node node)
@@ -97,7 +121,11 @@ internal sealed class MobileReactionSurfaceTracker
         for (int i = _surfaces.Count - 1; i >= 0; i--)
         {
             if (ReferenceEquals(_surfaces[i].Node, node))
+            {
+                node.TreeExited -= _surfaces[i].Exited;
                 _surfaces.RemoveAt(i);
+                return;
+            }
         }
     }
 }

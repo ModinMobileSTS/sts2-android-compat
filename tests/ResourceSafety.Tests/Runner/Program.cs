@@ -3,6 +3,9 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using Godot;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Rooms;
 using STS2Mobile.Patches;
 
 internal static class Program
@@ -21,6 +24,8 @@ internal static class Program
             Check(!owner.IsAlive, ready.Method.Name + " retains a departed scene without another scale change");
             CheckReentryAndRepeatedReady(ready);
         }
+        CheckCombatTargetLifecycle();
+        CheckCombatTargetSizes();
         CheckMainMenuRoundTrip();
         CheckParticleBounds();
         CheckLearnedSnapshot();
@@ -122,6 +127,60 @@ internal static class Program
                 Check(neutralButtons.Equals(ButtonGeometry(buttons)), "menu did not restore anchors/offsets/grow/size flags");
         }
         menu.Exit();
+    }
+
+    private static void CheckCombatTargetLifecycle()
+    {
+        var first = new NCombatRoom();
+        var second = new NCombatRoom();
+        var fight = new CombatRoom();
+        var next = new CombatRoom();
+        var manager = CombatManager.Instance;
+        NCombatRoom.Instance = first;
+        first.Enter();
+        CombatBackgroundPatches.CombatRoomReadyPostfix(first);
+        Check(!DisplaySettingsPatches.CombatTargetRequested, "visual-only room activated combat scaling");
+        manager.Begin(fight);
+        Check(DisplaySettingsPatches.CombatTargetRequested, "event transitioning to combat kept native target");
+        NCombatRoom.Instance = second;
+        second.Enter();
+        CombatBackgroundPatches.CombatRoomReadyPostfix(second);
+        manager.Begin(next);
+        first.Exit();
+        manager.End(fight);
+        Check(DisplaySettingsPatches.CombatTargetRequested && CombatBackgroundPatches.IsCombatActive,
+            "late room exit or combat end restored the target over a newer combat");
+        manager.End(next);
+        Check(!DisplaySettingsPatches.CombatTargetRequested, "rewards retained the combat target");
+        manager.Begin(next);
+        second.Exit();
+        Check(!DisplaySettingsPatches.CombatTargetRequested && !CombatBackgroundPatches.IsCombatActive,
+            "room teardown without combat end retained the combat target");
+        manager.End(next);
+        NCombatRoom.Instance = null;
+    }
+
+    private static void CheckCombatTargetSizes()
+    {
+        var landscape = new Vector2I(2400, 1080);
+        var portrait = new Vector2I(1080, 2400);
+        static void Expect(Vector2I native, int width, int height, Vector2I request = default,
+            bool portraitMode = false, bool enabled = true, Vector2I? window = null)
+        {
+            var target = CombatBackgroundPatches.GetCombatRenderTarget(native, request, window ?? native, portraitMode, enabled).Size;
+            Check(target.X == width && target.Y == height, $"unexpected combat target: {target.X}x{target.Y} instead of {width}x{height}");
+        }
+        Expect(landscape, 2000, 900);
+        Expect(new Vector2I(2560, 1600), 1440, 900);
+        Expect(new Vector2I(2341, 1080), 1951, 900);
+        Expect(new Vector2I(1600, 900), 1600, 900);
+        Expect(new Vector2I(1280, 720), 1280, 720);
+        Expect(landscape, 2400, 1080, enabled: false);
+        Expect(landscape, 2400, 1080, request: new Vector2I(1920, 1080));
+        Expect(landscape, 2400, 1080, request: new Vector2I(0, 720));
+        Expect(landscape, 2400, 1080, portraitMode: true);
+        Expect(landscape, 2400, 1080, window: portrait);
+        Expect(portrait, 1080, 2400, window: landscape);
     }
 
     private static void CheckParticleBounds()

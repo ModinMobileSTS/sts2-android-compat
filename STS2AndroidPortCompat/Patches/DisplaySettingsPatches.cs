@@ -25,6 +25,7 @@ public static class DisplaySettingsPatches
     private enum DeferredDisplayApplyKind
     {
         None,
+        RenderTarget,
         ContentScale,
         DisplaySettings,
         RuntimeSettings,
@@ -92,6 +93,7 @@ public static class DisplaySettingsPatches
     private static Vector2I _lastNativeRenderTargetSize = new(-1, -1);
     private static Vector2I _lastEffectiveRenderTargetSize = new(-1, -1);
     private static bool? _lastRenderTargetWasCustom;
+    private static string _lastCombatScaleStatus;
     private static Vector2I _lastContentScaleSize = new(-1, -1);
     private static float _lastScaleFactor = -1f;
     private static Window.ContentScaleAspectEnum? _lastScaleAspect;
@@ -187,6 +189,9 @@ public static class DisplaySettingsPatches
         ApplyDisplaySettings(DeferredDisplayApplyKind.ContentScale, "ui-scale-changed");
     }
 
+    internal static void RequestDeferredRenderTargetApply(string reason) =>
+        RequestDeferredDisplayApply(DeferredDisplayApplyKind.RenderTarget, reason);
+
     internal static void RequestDeferredContentScaleApply(string reason)
     {
         // ContentScale setters synchronously emit window-change callbacks. Ignore those
@@ -209,6 +214,15 @@ public static class DisplaySettingsPatches
         _isApplyingDisplaySettings = true;
         try
         {
+            // Combat transitions must never run Window setters or reapply sync,
+            // input or save preferences. Higher-priority requests already include RT.
+            if (applyKind == DeferredDisplayApplyKind.RenderTarget)
+            {
+                var window = GetRootWindow();
+                if (window != null)
+                    ApplyDynamicRenderTarget(window, GetFullscreenRenderSize(), reason);
+                return;
+            }
             if (applyKind is DeferredDisplayApplyKind.DisplaySettings or DeferredDisplayApplyKind.RuntimeSettings)
             {
                 AndroidSettingsPatches.ApplyCompanionSettingsToRuntimeSave();
@@ -371,7 +385,18 @@ public static class DisplaySettingsPatches
             return;
         }
 
-        var plan = BuildRenderTargetPlan(nativeSize, renderRequest);
+        // Resolve against the current attachment and owner even on a queued resize
+        // or resume repair. Never persist the transient combat size as a preset.
+        var (combatSize, combatScale) = CombatBackgroundPatches.IsCombatActive
+            ? CombatBackgroundPatches.GetCombatRenderTarget(nativeSize, renderRequest, window.Size,
+                _contentScaleOwner == ContentScaleOwner.PortraitCompat,
+                AndroidSettingsBridge.GetBool("android_combat_render_scale_enabled", true))
+            : (nativeSize, "inactive");
+        var plan = combatSize == nativeSize
+            ? BuildRenderTargetPlan(nativeSize, renderRequest)
+            : new RenderTargetPlan(nativeSize, combatSize,
+                new Vector2((float)combatSize.X / nativeSize.X, (float)combatSize.Y / nativeSize.Y),
+                isCustom: false, wasClamped: false);
         var baseCanvasTransform = stretchTransform * window.GlobalCanvasTransform;
         var rendererCanvasTransform = baseCanvasTransform.Scaled(plan.Scale);
         var viewportRid = window.GetViewportRid();
@@ -392,10 +417,11 @@ public static class DisplaySettingsPatches
             {
                 RenderingServer.ViewportSetSize(viewportRid, nativeSize.X, nativeSize.Y);
                 RenderingServer.ViewportSetGlobalCanvasTransform(viewportRid, baseCanvasTransform);
+                PatchHelper.Log($"[Display] RenderTarget reason={reason}, combatScale={combatScale}, attempted={plan.EffectiveSize}, fallback=native, effective={nativeSize}");
             }
             catch (Exception restoreException)
             {
-                PatchHelper.Log($"[Display] WARNING: Failed to restore native render target after dynamic apply failure ({reason}): {restoreException.Message}");
+                PatchHelper.Log($"[Display] WARNING: RenderTarget reason={reason}, combatScale={combatScale}, attempted={plan.EffectiveSize}, fallback=failed, effective=unknown: {restoreException.Message}");
             }
             PatchHelper.Log($"[Display] Dynamic render target failed ({reason}): {exception}");
             return;
@@ -403,7 +429,9 @@ public static class DisplaySettingsPatches
 
         bool stateChanged = _lastNativeRenderTargetSize != plan.NativeSize
             || _lastEffectiveRenderTargetSize != plan.EffectiveSize
-            || _lastRenderTargetWasCustom != plan.IsCustom;
+            || _lastRenderTargetWasCustom != plan.IsCustom
+            || _lastCombatScaleStatus != combatScale;
+        _lastCombatScaleStatus = combatScale;
         _lastNativeRenderTargetSize = plan.NativeSize;
         _lastEffectiveRenderTargetSize = plan.EffectiveSize;
         _lastRenderTargetWasCustom = plan.IsCustom;
@@ -412,7 +440,7 @@ public static class DisplaySettingsPatches
             || reason.Contains("root-window-size-changed", StringComparison.Ordinal);
         if (stateChanged || lifecycleReapply)
         {
-            PatchHelper.Log($"[Display] RenderTarget reason={reason}, request={renderRequest}, native={plan.NativeSize}, effective={plan.EffectiveSize}, custom={plan.IsCustom}, clamped={plan.WasClamped}, serverScale={plan.Scale}, logicalVisible={visibleSize}, stretchScale={stretchScale}, surface={DisplayServer.WindowGetSize()}");
+            PatchHelper.Log($"[Display] RenderTarget reason={reason}, request={renderRequest}, native={plan.NativeSize}, effective={plan.EffectiveSize}, custom={plan.IsCustom}, combatScale={combatScale}, clamped={plan.WasClamped}, serverScale={plan.Scale}, logicalVisible={visibleSize}, stretchScale={stretchScale}, surface={DisplayServer.WindowGetSize()}");
         }
     }
 

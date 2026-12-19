@@ -17,6 +17,7 @@ internal static class Program
             AndroidSettingsBridge.SettingsPath = Path.Combine(directory, "settings.save");
             File.WriteAllText(AndroidSettingsBridge.SettingsPath,
                 "{\"volume_master\":0.75,\"android_compat_pack_enabled\":false,\"android_builtin_full_keyboard\":false,\"android_floating_keyboard_enabled\":true,"
+                + "\"android_combat_render_scale_enabled\":false,\"fullscreen_render_size\":{\"X\":1920,\"Y\":1080},"
                 + "\"preload_enabled\":false,\"preload_render_warmup_enabled\":true,\"preload_runtime_enabled\":false,"
                 + "\"preload_vfx_tree_warmup_enabled\":false,\"preload_combat_animation_warmup_mode\":\"safe\"}");
             string beforeSave = File.ReadAllText(AndroidSettingsBridge.SettingsPath);
@@ -33,6 +34,10 @@ internal static class Program
             if (saved["android_floating_keyboard_enabled"]?.GetValue<bool>() != true
                 || saved["android_builtin_full_keyboard"]?.GetValue<bool>() != false)
                 throw new InvalidOperationException("Saving in-game settings lost independent floating/full keyboard preferences.");
+            if (saved["android_combat_render_scale_enabled"]?.GetValue<bool>() != false
+                || saved["fullscreen_render_size"]?["X"]?.GetValue<int>() != 1920
+                || saved["fullscreen_render_size"]?["Y"]?.GetValue<int>() != 1080)
+                throw new InvalidOperationException("Saving in-game settings lost the combat scale opt-out or explicit resolution.");
             if (saved["preload_render_warmup_enabled"]?.GetValue<bool>() != true)
                 throw new InvalidOperationException("Saving in-game settings lost the launcher's enabled render-replica warmup choice.");
             if (saved["preload_enabled"]?.GetValue<bool>() != false

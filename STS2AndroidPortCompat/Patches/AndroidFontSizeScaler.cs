@@ -61,9 +61,10 @@ internal static class AndroidFontSizeScaler
         for (int i = 0; i < Names.Length; i++)
         {
             var name = Names[i];
-            bool explicitSize = control.HasThemeFontSizeOverride(name);
             bool hasBaseline = control.HasMeta(BaseKeys[i]);
-            if (!hasBaseline && !explicitSize && (scale == 1f || !ShouldSeed(control, i))) continue;
+            if (!hasBaseline && scale == 1f) continue;
+            bool explicitSize = control.HasThemeFontSizeOverride(name);
+            if (!hasBaseline && !explicitSize && !ShouldSeed(control, i)) continue;
             int current = control.GetThemeFontSize(name);
             if (hasBaseline && (!explicitSize || current != ReadInt(control.GetMeta(AppliedKeys[i]))))
             {
@@ -103,7 +104,8 @@ internal static class AndroidFontSizeScaler
                 control.SetMeta(OverrideKeys[i], explicitSize);
             }
             if (current != scaled) control.AddThemeFontSizeOverride(name, scaled);
-            if (!control.HasMeta(AppliedKeys[i]) || ReadInt(control.GetMeta(AppliedKeys[i])) != scaled)
+            // A surviving baseline already matched AppliedKeys[i] above.
+            if (!hasBaseline || current != scaled)
                 control.SetMeta(AppliedKeys[i], scaled);
             tracked = true;
         }
@@ -127,7 +129,7 @@ internal static class AndroidFontSizeScaler
 
     private static void ApplyAutoSize(MegaLabel label, float scale)
     {
-        if (!label.HasThemeFontOverride(FontKey) || scale == 1f && !label.HasMeta(MinKey)) return;
+        if (scale == 1f && !label.HasMeta(MinKey) || !label.HasThemeFontOverride(FontKey)) return;
         int min = Mathf.Max(1, Mathf.RoundToInt(GetOrStore(label, MinKey, label.MinFontSize) * scale));
         int max = Mathf.Max(min, Mathf.RoundToInt(GetOrStore(label, MaxKey, label.MaxFontSize) * scale));
         if (label.MinFontSize != min || label.MaxFontSize != max)
@@ -145,7 +147,7 @@ internal static class AndroidFontSizeScaler
 
     private static void ApplyAutoSize(MegaRichTextLabel label, float scale)
     {
-        if (!label.HasThemeFontOverride(NormalFontKey) || scale == 1f && !label.HasMeta(MinKey)) return;
+        if (scale == 1f && !label.HasMeta(MinKey) || !label.HasThemeFontOverride(NormalFontKey)) return;
         int min = Mathf.Max(1, Mathf.RoundToInt(GetOrStore(label, MinKey, label.MinFontSize) * scale));
         int max = Mathf.Max(min, Mathf.RoundToInt(GetOrStore(label, MaxKey, label.MaxFontSize) * scale));
         if (label.MinFontSize != min || label.MaxFontSize != max)

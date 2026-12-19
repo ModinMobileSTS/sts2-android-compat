@@ -5,6 +5,9 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Localization.Fonts;
 using MegaCrit.Sts2.Core.Nodes;
+#if STS2_TARGET_1130
+using MegaCrit.Sts2.addons.mega_text;
+#endif
 
 namespace STS2Mobile.Patches;
 
@@ -20,8 +23,8 @@ namespace STS2Mobile.Patches;
 /// The previous font-size implementation Harmony-patched Node.AddChild and
 /// recursively rescanned every added Control tree. Deck/compendium/combat
 /// screens create many UI nodes, so rapid toggles could build up large deferred
-/// font work and stall the game. Subscribe to SceneTree.NodeAdded once from
-/// NGame._Ready and process only the reported node. Full recursive passes remain
+/// font work and stall the game. Subscribe once to the engine's filtered text
+/// signal or stock NodeAdded at NGame._Ready. Full recursive passes remain
 /// limited to initial installation or explicit settings refreshes.
 /// </summary>
 public static class AndroidFontCoveragePatches
@@ -30,7 +33,10 @@ public static class AndroidFontCoveragePatches
     private static readonly Dictionary<ulong, Font> WrappedBaseFonts = new();
     private static readonly HashSet<ulong> FontsWithLocaleCoverage = new();
 
+    private const string TextNodeAdded = "_sts2_text_node_added_v1";
     private static SceneTree _subscribedTree;
+    private static Callable _textNodeCallback;
+    private static bool _filtered;
     private static string _locale = string.Empty;
     private static long _localeProbe;
     private static Font _localeRegularFont;
@@ -38,6 +44,9 @@ public static class AndroidFontCoveragePatches
     private static Font _localeItalicFont;
     private static Font _themeFallbackBase;
     private static Font _installedThemeFallback;
+#if STS2_TARGET_1130
+    private static Harmony _sizePatch;
+#endif
 
     // Do not create StringNames during early Harmony registration, before Godot is ready.
     private static class FontKeys
@@ -49,8 +58,33 @@ public static class AndroidFontCoveragePatches
 
     public static void Apply(Harmony harmony)
     {
+#if STS2_TARGET_1130
+        if (FirstRunJitProfile.IsCompatible(typeof(NGame).Assembly)) _sizePatch = harmony;
+#endif
         PatchHelper.Patch(harmony, typeof(NGame), "_Ready", postfix: PatchHelper.Method(typeof(AndroidFontCoveragePatches), nameof(GameReadyPostfix)));
     }
+
+#if STS2_TARGET_1130
+    // MegaRichTextLabel's initializer creates Godot resources. Wait until the
+    // game is ready and mods have installed their own sizing hooks.
+    private static void InstallSizeBatch()
+    {
+        var harmony = _sizePatch;
+        _sizePatch = null;
+        if (harmony == null || OS.GetName() != "Android") return;
+        var type = typeof(MegaRichTextLabel);
+        foreach (var name in new[] { "SetFontSize", "AdjustFontSize", "_Notification" })
+        {
+            var method = AccessTools.DeclaredMethod(type, name);
+            if (method == null || Harmony.GetPatchInfo(method)?.Owners.Count > 0) return;
+        }
+        PatchHelper.Patch(harmony, type, "SetFontSize", prefix: PatchHelper.Method(typeof(AndroidFontCoveragePatches), nameof(SetFontSizePrefix)));
+    }
+
+    private static bool SetFontSizePrefix(MegaRichTextLabel __instance, int __0, ref int ____lastSetSize, bool ____isAutoSizing) =>
+        !____isAutoSizing || __instance.GetType() != typeof(MegaRichTextLabel) ||
+        !RichTextFontSizeBatch.TryApply(__instance, __0, ref ____lastSetSize);
+#endif
 
     public static void GameReadyPostfix(NGame __instance)
     {
@@ -66,14 +100,25 @@ public static class AndroidFontCoveragePatches
                 {
                     try
                     {
-                        _subscribedTree.NodeAdded -= OnSceneTreeNodeAdded;
+                        if (_filtered)
+                        {
+                            if (_subscribedTree.IsConnected(TextNodeAdded, _textNodeCallback))
+                                _subscribedTree.Disconnect(TextNodeAdded, _textNodeCallback);
+                        }
+                        else _subscribedTree.NodeAdded -= OnSceneTreeNodeAdded;
                     }
                     catch
                     {
                     }
                 }
+                _filtered = false;
+                if (tree.HasSignal(TextNodeAdded))
+                {
+                    _textNodeCallback = Callable.From<Node>(OnSceneTreeNodeAdded);
+                    _filtered = tree.Connect(TextNodeAdded, _textNodeCallback) == Error.Ok;
+                }
+                if (!_filtered) tree.NodeAdded += OnSceneTreeNodeAdded;
                 _subscribedTree = tree;
-                _subscribedTree.NodeAdded += OnSceneTreeNodeAdded;
             }
 
             bool localeFallbackActive = false;
@@ -89,12 +134,22 @@ public static class AndroidFontCoveragePatches
             }
 
             PatchHelper.Log(
-                $"Android font coverage installed via SceneTree.NodeAdded; locale={(_locale.Length == 0 ? "none" : _locale)}; explicit_fallback={localeFallbackActive}; existing_overrides={localeOverrides}.");
+                $"Android font coverage installed via SceneTree.{(_filtered ? TextNodeAdded : "NodeAdded")}; locale={(_locale.Length == 0 ? "none" : _locale)}; explicit_fallback={localeFallbackActive}; existing_overrides={localeOverrides}.");
         }
         catch (Exception exception)
         {
             PatchHelper.Log($"Android font coverage subscription failed: {exception.Message}");
         }
+#if STS2_TARGET_1130
+        try
+        {
+            InstallSizeBatch();
+        }
+        catch (Exception exception)
+        {
+            PatchHelper.Log($"Android rich text size batching unavailable: {exception.Message}");
+        }
+#endif
     }
 
     public static void RegisterTreePostfix(Node node)
@@ -200,7 +255,7 @@ public static class AndroidFontCoveragePatches
 
     private static int ApplyLocaleFallbackRecursive(Node node)
     {
-        if (node == null || !IsUsableFont(_localeRegularFont))
+        if (node == null || _localeRegularFont == null)
             return 0;
         int changed = ApplyLocaleFallbackToNode(node);
         foreach (Node child in node.GetChildren())
@@ -210,7 +265,8 @@ public static class AndroidFontCoveragePatches
 
     private static int ApplyLocaleFallbackToNode(Node node)
     {
-        if (!IsUsableFont(_localeRegularFont))
+        if (_localeRegularFont == null || node is not (Label or RichTextLabel or Button or LineEdit or TextEdit or ItemList or Tree or TabBar or PopupMenu or Label3D)
+            || !IsUsableFont(_localeRegularFont))
             return 0;
 
         if (node is OptionButton optionButton)
@@ -234,17 +290,14 @@ public static class AndroidFontCoveragePatches
             return changed;
         }
 
-        if (node is Label label)
-            return ApplyControlFontFallback(label, FontKeys.Font, _localeRegularFont);
-
-        if (node is Button || node is LineEdit || node is TextEdit || node is ItemList || node is Tree || node is TabBar)
-            return ApplyControlFontFallback((Control)node, FontKeys.Font, _localeRegularFont);
+        if (node is Control control)
+            return ApplyControlFontFallback(control, FontKeys.Font, _localeRegularFont);
 
         if (node is Label3D label3D)
         {
-            Font baseFont = UnwrapManagedFallback(label3D.Font ?? ThemeDB.FallbackFont);
-            Font fallbackFont = CreateLocaleFallback(baseFont, _localeRegularFont);
-            if (!IsUsableFont(fallbackFont) || IsSameFont(label3D.Font, fallbackFont))
+            Font currentFont = label3D.Font;
+            Font fallbackFont = CreateLocaleFallback(currentFont ?? ThemeDB.FallbackFont, _localeRegularFont);
+            if (!IsUsableFont(fallbackFont) || IsSameFont(currentFont, fallbackFont))
                 return 0;
             label3D.Font = fallbackFont;
             return 1;
@@ -257,10 +310,8 @@ public static class AndroidFontCoveragePatches
     {
         if (control == null || !IsUsableFont(localeFont))
             return 0;
-        Font currentFont = control.GetThemeFont(themeName);
-        Font baseFont = UnwrapManagedFallback(currentFont);
-        Font fallbackFont = CreateLocaleFallback(baseFont, localeFont);
-        if (!IsUsableFont(fallbackFont) || IsSameFont(currentFont, fallbackFont))
+        Font fallbackFont = GetLocaleOverride(control.GetThemeFont(themeName), localeFont);
+        if (fallbackFont == null)
             return 0;
         control.AddThemeFontOverride(themeName, fallbackFont);
         return 1;
@@ -279,13 +330,21 @@ public static class AndroidFontCoveragePatches
     {
         if (window == null || !IsUsableFont(localeFont))
             return 0;
-        Font currentFont = window.GetThemeFont(themeName);
-        Font baseFont = UnwrapManagedFallback(currentFont);
-        Font fallbackFont = CreateLocaleFallback(baseFont, localeFont);
-        if (!IsUsableFont(fallbackFont) || IsSameFont(currentFont, fallbackFont))
+        Font fallbackFont = GetLocaleOverride(window.GetThemeFont(themeName), localeFont);
+        if (fallbackFont == null)
             return 0;
         window.AddThemeFontOverride(themeName, fallbackFont);
         return 1;
+    }
+
+    private static Font GetLocaleOverride(Font current, Font localeFont)
+    {
+        // The installed theme already wraps its base with the regular face.
+        // Bold/italic substitution may still require a different wrapper.
+        if (current != null && ReferenceEquals(current, _installedThemeFallback) && ReferenceEquals(localeFont, _localeRegularFont))
+            return null;
+        Font fallback = CreateLocaleFallback(current, localeFont);
+        return ReferenceEquals(current, fallback) || !IsUsableFont(fallback) || IsSameFont(current, fallback) ? null : fallback;
     }
 
     private static Font CreateLocaleFallback(Font baseFont, Font localeFont)
@@ -295,16 +354,27 @@ public static class AndroidFontCoveragePatches
         if (!IsUsableFont(baseFont))
             return localeFont;
 
-        baseFont = UnwrapManagedFallback(baseFont);
+        // A font with its own locale glyph needs neither an unwrap nor a locale ID lookup.
+        if (ReferenceEquals(baseFont, localeFont)) return baseFont;
         ulong baseId = baseFont.GetInstanceId();
+        if (FontsWithLocaleCoverage.Contains(baseId)) return baseFont;
+        if (WrappedBaseFonts.TryGetValue(baseId, out Font original) && IsUsableFont(original))
+        {
+            baseFont = original;
+            baseId = baseFont.GetInstanceId();
+            if (FontsWithLocaleCoverage.Contains(baseId)) return baseFont;
+        }
         ulong localeId = localeFont.GetInstanceId();
         if (baseId == localeId)
             return baseFont;
         var key = (baseId, localeId);
         if (LocaleFallbackCache.TryGetValue(key, out Font cached) && IsUsableFont(cached))
             return cached;
-        if (FontHasLocaleCoverage(baseFont))
+        if (_localeProbe != 0 && HasGlyph(baseFont, _localeProbe))
+        {
+            FontsWithLocaleCoverage.Add(baseId);
             return baseFont;
+        }
 
         var fallbacks = new Godot.Collections.Array<Font>();
         AppendExistingFallbacks(baseFont, fallbacks);
@@ -338,28 +408,6 @@ public static class AndroidFontCoveragePatches
             AppendExistingFallbacks(variation.BaseFont, destination);
     }
 
-    private static Font UnwrapManagedFallback(Font font)
-    {
-        if (!IsUsableFont(font))
-            return font;
-        return WrappedBaseFonts.TryGetValue(font.GetInstanceId(), out Font baseFont) && IsUsableFont(baseFont)
-            ? baseFont
-            : font;
-    }
-
-    private static bool FontHasLocaleCoverage(Font font)
-    {
-        if (!IsUsableFont(font) || _localeProbe == 0)
-            return false;
-        ulong id = font.GetInstanceId();
-        if (FontsWithLocaleCoverage.Contains(id))
-            return true;
-        if (!HasGlyph(font, _localeProbe))
-            return false;
-        FontsWithLocaleCoverage.Add(id);
-        return true;
-    }
-
     private static bool ContainsFont(Godot.Collections.Array<Font> fonts, Font expected)
     {
         foreach (Font font in fonts)
@@ -384,7 +432,7 @@ public static class AndroidFontCoveragePatches
 
     private static bool IsSameFont(Font left, Font right)
     {
-        return IsUsableFont(left) && IsUsableFont(right) && left.GetInstanceId() == right.GetInstanceId();
+        return IsUsableFont(left) && (ReferenceEquals(left, right) || IsUsableFont(right) && left.GetInstanceId() == right.GetInstanceId());
     }
 
     private static bool IsUsableFont(Font font)

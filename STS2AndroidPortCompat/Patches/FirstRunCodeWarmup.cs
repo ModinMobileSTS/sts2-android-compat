@@ -193,7 +193,7 @@ internal static class FirstRunCodeWarmup
 
         int index = 0, prepared = 0, submitted = 0;
         ulong started = Time.GetTicksUsec();
-        bool Pending() => index < FirstRunJitProfile.MethodTokens.Length && prepared < 72 && Time.GetTicksUsec() - started < 750_000;
+        bool Pending() => index < FirstRunJitProfile.MethodTokens.Length && prepared < 160 && Time.GetTicksUsec() - started < 1_250_000;
         void Slice(long budget)
         {
             ulong slice = Time.GetTicksUsec();

@@ -18,6 +18,7 @@ public class Node : GodotObject
     private SceneTree? _tree;
     private Node? _parent;
     public StringName Name { get; set; } = new("");
+    public event Action? TreeExited;
 
     public bool IsInsideTree() => _tree != null;
     public Node? GetParent() => _parent;
@@ -55,9 +56,9 @@ public class Node : GodotObject
     private void Exit()
     {
         foreach (var child in _children) child.Exit();
-        var tree = _tree;
+        if (_tree == null) return;
         _tree = null;
-        tree?.Removed(this);
+        TreeExited?.Invoke();
     }
 }
 
@@ -77,8 +78,6 @@ public class SceneTree : GodotObject
 {
     public Node Root { get; } = new();
     public event Action<Node>? NodeAdded;
-    public event Action<Node>? NodeRemoved;
     public SceneTree() => Root.Enter(this);
     internal void Added(Node node) => NodeAdded?.Invoke(node);
-    internal void Removed(Node node) => NodeRemoved?.Invoke(node);
 }

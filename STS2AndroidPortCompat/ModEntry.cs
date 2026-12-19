@@ -148,6 +148,7 @@ public static class ModEntry
         ApplyPatchGroup("Android idle frame pacing", () => IdleFramePacingPatches.Apply(_harmony));
 #if STS2_TARGET_1130
         ApplyPatchGroup("Android map segment indexing", () => MapSegmentPatches.Apply(_harmony));
+        ApplyPatchGroup("Android run scene scheduling", () => RunScenePatches.Apply(_harmony));
         ApplyPatchGroup("Android GLES floor particles", () => FloorParticlePatches.Apply(_harmony));
         ApplyPatchGroup("Android card pool connections", () => PoolSignalPatches.Apply(_harmony));
         ApplyPatchGroup("Android replay buffer", () => ReplayBufferPatches.Apply(_harmony));

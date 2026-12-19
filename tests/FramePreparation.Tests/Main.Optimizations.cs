@@ -230,9 +230,13 @@ public partial class Main
 
     private static class EntryAssets
     {
-        public static async Task LoadRunAssets() { await Task.CompletedTask; GC.Collect(); }
-        public static async Task LoadActAssets() { await Task.CompletedTask; GC.Collect(); }
-        public static async Task LoadRoomAssets(Task loading) { await loading; GC.Collect(); }
+        private sealed class Session(Task loading)
+        {
+            public Task WaitForCompletion() => loading;
+        }
+        public static async Task LoadRunAssets() { await new Session(Task.CompletedTask).WaitForCompletion(); GC.Collect(); }
+        public static async Task LoadActAssets() { await new Session(Task.CompletedTask).WaitForCompletion(); GC.Collect(); }
+        public static async Task LoadRoomAssets(Task loading) { await new Session(loading).WaitForCompletion(); GC.Collect(); }
     }
 
     private static async Task CheckRuntimeResidency(Harmony harmony)
@@ -278,6 +282,7 @@ public partial class Main
             "Room setup must resume after the intervening draw.");
 
         pending = new TaskCompletionSource();
+        start = GC.CollectionCount(GC.MaxGeneration);
         room = EntryAssets.LoadRoomAssets(pending.Task);
         var error = new InvalidOperationException("asset failed");
         pending.SetException(error);
@@ -295,6 +300,9 @@ public partial class Main
         Require(canceledSync.IsCanceled, "A synchronously canceled preload must retain cancellation semantics.");
         try { await canceledSync; throw new Exception("Synchronous room cancellation must propagate."); }
         catch (TaskCanceledException) { }
+        Require(GC.CollectionCount(GC.MaxGeneration) == start, "Failed or cancelled sessions must not collect.");
+        await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        Require(GC.CollectionCount(GC.MaxGeneration) == start + 1, "A successful room must still finish a full GC.");
 
         using var image = Image.CreateEmpty(512, 512, false, Image.Format.Rgba8);
         image.Fill(Colors.OrangeRed);

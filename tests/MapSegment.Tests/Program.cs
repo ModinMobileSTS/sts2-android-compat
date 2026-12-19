@@ -6,7 +6,7 @@ using STS2Mobile.Patches;
 
 // Compare exactly the segment groups fed to vanilla's RNG, including ordering
 // inside each group and point identity. No game assemblies are redistributed.
-var roots = Enumerable.Range(0, 64).Select(Graph).ToArray();
+var roots = Enumerable.Range(0, 64).Select(Graph).Append(DeepFork()).ToArray();
 var expected = roots.Select(Find).ToArray();
 if (!expected.Any(groups => groups.Count > 1)) throw new Exception("No groups to order");
 var before = Measure();
@@ -45,6 +45,30 @@ Console.WriteLine($"{roots.Length} map comparisons and mod opt-out passed. Vanil
 
 [MethodImpl(MethodImplOptions.NoInlining)]
 static List<List<MapPoint[]>> Find(MapPoint root) => MapPathPruning.FindMatchingSegments(root);
+
+// Cross the traversal buffer boundary. The first branch doesn't reach a boss;
+// the two complete paths must still register their shared prefix exactly once.
+static MapPoint DeepFork()
+{
+    var root = new MapPoint(0, -1) { PointType = MapPointType.Ancient };
+    var fork = root;
+    for (int row = 0; row < 34; row++)
+    {
+        var next = new MapPoint(1, row) { PointType = MapPointType.Monster };
+        fork.AddChildPoint(next);
+        fork = next;
+    }
+    var boss = new MapPoint(2, 36) { PointType = MapPointType.Boss };
+    var join = new MapPoint(2, 35) { PointType = MapPointType.Unknown };
+    join.AddChildPoint(boss);
+    for (int col = 0; col < 3; col++)
+    {
+        var point = new MapPoint(col, 34) { PointType = MapPointType.Monster };
+        fork.AddChildPoint(point);
+        if (col != 0) point.AddChildPoint(join);
+    }
+    return root;
+}
 
 static MapPoint Graph(int seed)
 {

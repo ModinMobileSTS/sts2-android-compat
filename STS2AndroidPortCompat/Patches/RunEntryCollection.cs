@@ -2,104 +2,137 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
 
 namespace STS2Mobile.Patches;
 
-// Both StartRun and LoadRun immediately await LoadActAssets after LoadRunAssets.
-// Coalesce only the first adjacent pair of explicit collections, never room GC.
 internal static class RunEntryCollection
 {
+    private enum Stage { Run, Act, Room }
     [ThreadStatic] private static long _expiry;
     [ThreadStatic] private static int _young;
     [ThreadStatic] private static int _old;
+    private static bool _useConcurrent;
+
+    // Zero starts an opt-in collection. Positive tickets identify that exact
+    // major cycle; a later, unrelated GC must never be driven by a stale poll.
+    [DllImport("libmonosgen-2.0.so", EntryPoint = "mono_sts2_collect_step_v1")]
+    private static extern int CollectStep(int ticket, int finish);
 
     internal static void Install(Harmony harmony, Type preloadManager)
     {
-        MethodInfo run = StateMachine("LoadRunAssets"), act = StateMachine("LoadActAssets");
-        if (run == null || act == null || Harmony.GetPatchInfo(run)?.Owners.Count > 0 || Harmony.GetPatchInfo(act)?.Owners.Count > 0)
-            return;
-        harmony.Patch(run, transpiler: new HarmonyMethod(typeof(RunEntryCollection), nameof(ReplaceRun)));
-        harmony.Patch(act, transpiler: new HarmonyMethod(typeof(RunEntryCollection), nameof(ReplaceAct)));
-        // AssetLoadingSession can complete inline in NAssetLoader._Process, and
-        // cache hits can complete the async method synchronously. Keep every
-        // successful preload boundary ahead of map/room scene construction.
-        foreach (string name in new[] { "LoadRunAssets", "LoadActAssets", "LoadRoomAssets" })
+        _useConcurrent = OS.GetName() == "Android";
+        foreach (var (name, replacement) in new[]
         {
-            var method = AccessTools.DeclaredMethod(preloadManager, name);
-            if (method?.ReturnType == typeof(Task) && Harmony.GetPatchInfo(method)?.Owners.Count is not > 0)
-                harmony.Patch(method, postfix: new HarmonyMethod(typeof(RunEntryCollection), nameof(AfterLoad)));
-        }
-
-        MethodInfo StateMachine(string name)
+            ("LoadRunAssets", nameof(ReplaceRun)), ("LoadActAssets", nameof(ReplaceAct)), ("LoadRoomAssets", nameof(ReplaceRoom))
+        })
         {
-            var loader = preloadManager.GetMethod(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            var loader = AccessTools.DeclaredMethod(preloadManager, name);
             var state = loader?.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType;
-            return state == null ? null : AccessTools.DeclaredMethod(state, nameof(IAsyncStateMachine.MoveNext));
+            if (state == null || loader.ReturnType != typeof(Task) || Harmony.GetPatchInfo(loader)?.Owners.Count > 0) continue;
+            var move = AccessTools.DeclaredMethod(state, nameof(IAsyncStateMachine.MoveNext));
+            if (move == null || Harmony.GetPatchInfo(move)?.Owners.Count > 0) continue;
+            harmony.Patch(move, transpiler: new HarmonyMethod(typeof(RunEntryCollection), replacement));
+            harmony.Patch(loader, postfix: new HarmonyMethod(typeof(RunEntryCollection), nameof(AfterLoad)));
         }
     }
 
     private static void AfterLoad(ref Task __result)
     {
-        if (OS.GetThreadCallerId() != OS.GetMainThreadId() || __result.IsFaulted || __result.IsCanceled)
-            return;
-        // Do not special-case an already completed task: cache hits otherwise let
-        // synchronous room setup share the frame with the final preload/GC.
-        __result = FinishAfterCollection(__result);
+        if (OS.GetThreadCallerId() == OS.GetMainThreadId() && !__result.IsFaulted && !__result.IsCanceled)
+            __result = FinishAfterCollection(__result);
     }
 
     private static async Task FinishAfterCollection(Task loading)
     {
         await loading;
-        if (Engine.GetMainLoop() is not SceneTree tree)
-            return;
+        await WaitForDraw();
+    }
 
-        // Mono's dispatcher can resume a loader *after* draw. The first
-        // ProcessFrame then precedes the first visible draw, so retain the
-        // existing draw-boundary check while also covering synchronous cache hits.
+    internal static async Task WaitForDraw()
+    {
+        if (Engine.GetMainLoop() is not SceneTree tree) return;
+        // Mono may resume a continuation after draw. In that case the first
+        // ProcessFrame belongs to the same visible frame as the previous work.
         var drawn = Engine.GetFramesDrawn();
         await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
         if (drawn == Engine.GetFramesDrawn())
             await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
     }
 
-    private static IEnumerable<CodeInstruction> ReplaceRun(IEnumerable<CodeInstruction> instructions) =>
-        Replace(instructions, nameof(CollectRun));
+    private static IEnumerable<CodeInstruction> ReplaceRun(IEnumerable<CodeInstruction> instructions) => Replace(instructions, Stage.Run);
+    private static IEnumerable<CodeInstruction> ReplaceAct(IEnumerable<CodeInstruction> instructions) => Replace(instructions, Stage.Act);
+    private static IEnumerable<CodeInstruction> ReplaceRoom(IEnumerable<CodeInstruction> instructions) => Replace(instructions, Stage.Room);
 
-    private static IEnumerable<CodeInstruction> ReplaceAct(IEnumerable<CodeInstruction> instructions) =>
-        Replace(instructions, nameof(CollectAct));
-
-    private static IEnumerable<CodeInstruction> Replace(IEnumerable<CodeInstruction> instructions, string target)
+    // Replace exactly `await session.WaitForCompletion(); GC.Collect();` with
+    // one awaited operation. There is no global "pending GC" slot and no
+    // change to the test-mode early return or unsuccessful asset sessions.
+    private static IEnumerable<CodeInstruction> Replace(IEnumerable<CodeInstruction> instructions, Stage stage)
     {
         var code = instructions.ToList();
         var collect = typeof(GC).GetMethod(nameof(GC.Collect), Type.EmptyTypes);
-        int index = code.FindIndex(i => i.Calls(collect));
-        if (index >= 0 && code.FindLastIndex(i => i.Calls(collect)) == index)
-            code[index].operand = AccessTools.DeclaredMethod(typeof(RunEntryCollection), target);
+        int gc = code.FindIndex(i => i.Calls(collect));
+        int wait = code.FindIndex(IsWait);
+        if (gc <= 0 || wait < 0 || wait + 1 >= gc || code.FindLastIndex(IsWait) != wait ||
+            code.FindLastIndex(i => i.Calls(collect)) != gc || code[gc].labels.Count != 0 || code[gc].blocks.Count != 0 ||
+            !code[wait + 1].Calls(AccessTools.Method(typeof(Task), nameof(Task.GetAwaiter)))) return code;
+        int result = gc - 1;
+        while (result > wait && code[result].opcode == OpCodes.Nop) result--;
+        if (!code[result].Calls(AccessTools.Method(typeof(TaskAwaiter), nameof(TaskAwaiter.GetResult)))) return code;
+        code.RemoveAt(gc);
+        code.Insert(wait + 1, new CodeInstruction(OpCodes.Ldc_I4, (int)stage));
+        code.Insert(wait + 2, CodeInstruction.Call(typeof(RunEntryCollection), nameof(CollectAfter)));
         return code;
+
+        static bool IsWait(CodeInstruction instruction) => instruction.operand is MethodInfo method &&
+            method.Name == "WaitForCompletion" && method.ReturnType == typeof(Task) && method.GetParameters().Length == 0;
     }
 
-    private static void CollectRun()
+    private static async Task CollectAfter(Task loading, Stage stage)
     {
-        GC.Collect();
-        _young = GC.CollectionCount(0);
-        _old = GC.CollectionCount(GC.MaxGeneration);
-        _expiry = System.Environment.TickCount64 + 500;
-    }
-
-    private static void CollectAct()
-    {
+        await loading;
         long expiry = _expiry;
         _expiry = 0;
-        if (expiry != 0 && System.Environment.TickCount64 < expiry && GC.CollectionCount(0) == _young
-            && GC.CollectionCount(GC.MaxGeneration) == _old)
+        if (stage == Stage.Act && expiry != 0 && System.Environment.TickCount64 < expiry &&
+            GC.CollectionCount(0) == _young && GC.CollectionCount(GC.MaxGeneration) == _old)
         {
             PatchHelper.Log("Coalesced adjacent run/act collection.");
             return;
         }
-        GC.Collect();
+
+        int ticket = -1;
+        if (_useConcurrent && OS.GetThreadCallerId() == OS.GetMainThreadId() && Engine.GetMainLoop() is SceneTree tree)
+        {
+            try { ticket = CollectStep(0, 0); }
+            catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+            {
+                _useConcurrent = false; // Original template VM.
+            }
+            // Use SGen's own concurrent mark workers. A busy collector can be
+            // finished by allocation pressure before the next frame. Bound the
+            // number of polling frames, not the amount of reachable live data.
+            if (ticket > 0)
+            {
+                int frames = 0;
+                do
+                {
+                    await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+                    ticket = CollectStep(ticket, ++frames >= 8 ? 1 : 0);
+                } while (ticket > 0);
+                PatchHelper.Log($"SGen {stage} asset collection completed in {frames} frame(s).");
+            }
+        }
+        if (ticket < 0) GC.Collect();
+        if (stage == Stage.Run)
+        {
+            _young = GC.CollectionCount(0);
+            _old = GC.CollectionCount(GC.MaxGeneration);
+            _expiry = System.Environment.TickCount64 + 500;
+        }
     }
 }

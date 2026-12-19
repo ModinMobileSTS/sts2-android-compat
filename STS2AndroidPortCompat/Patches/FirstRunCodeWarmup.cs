@@ -19,7 +19,7 @@ namespace STS2Mobile.Patches;
 internal static class FirstRunCodeWarmup
 {
     [Flags]
-    private enum Glue { Invoke = 1, Set = 2, Get = 4, Signal = 8 }
+    private enum Glue { Invoke = 1, Set = 2, Get = 4, Signal = 8, Has = 16 }
 
     private const Glue Bind = Glue.Invoke | Glue.Set;
     private const Glue ReadWrite = Bind | Glue.Get;
@@ -28,10 +28,10 @@ internal static class FirstRunCodeWarmup
         ("NRun", ReadWrite), ("NActBanner", Glue.Get), ("Audio.NRunMusicController", Glue.Invoke),
         ("CommonUi.NGlobalUi", Bind), ("CommonUi.NTopBar", Bind), ("CommonUi.NCommonBanner", ReadWrite),
         ("CommonUi.NProceedButton", ReadWrite), ("GodotExtensions.NClickableControl", Glue.Signal),
-        ("Screens.NRunSubmenuStack", Glue.Set), ("Screens.Map.NMapScreen", Bind),
-        ("Screens.Map.NMapDrawings", Glue.Invoke), ("Screens.Map.NMapMarker", ReadWrite),
+        ("Screens.NRunSubmenuStack", Glue.Set), ("Screens.Map.NMapScreen", Bind | Glue.Has),
+        ("Screens.Map.NMapDrawings", Glue.Invoke), ("Screens.Map.NMapMarker", ReadWrite | Glue.Has),
         ("Screens.Map.NNormalMapPoint", Bind), ("Screens.Map.NMapPoint", Bind),
-        ("Screens.Map.NBossMapPoint", Glue.Set), ("Screens.Map.NMapShareButton", Bind),
+        ("Screens.Map.NBossMapPoint", Glue.Set), ("Screens.Map.NMapShareButton", Bind | Glue.Has),
         ("Screens.Map.NMapLegendItem", Glue.Invoke), ("Screens.Map.NMapDrawButton", Glue.Invoke),
         ("Screens.Map.NMapEraseButton", Glue.Invoke), ("Screens.CharacterSelect.NRegentCharacterSelectBg", Bind),
         ("CommonUi.NMultiplayerVoteContainer", Glue.Invoke), ("CommonUi.NBlitzTopBarMap", Glue.Invoke),
@@ -42,7 +42,7 @@ internal static class FirstRunCodeWarmup
         ("Combat.NCombatUi", Bind), ("Combat.NCombatCardPile", ReadWrite),
         ("Combat.NPlayerHand", ReadWrite), ("Combat.NEndTurnButton", ReadWrite),
         ("Combat.NPingButton", ReadWrite), ("Combat.NCardPlayQueue", Glue.Invoke),
-        ("Combat.NCreature", Bind), ("Combat.NCreatureVisuals", Bind),
+        ("Combat.NCreature", Bind | Glue.Has), ("Combat.NCreatureVisuals", Bind),
         ("Combat.NCreatureStateDisplay", ReadWrite), ("Combat.NHealthBar", Bind),
         ("Combat.NEnergyCounter", ReadWrite), ("Combat.NStarCounter", Bind),
         ("Combat.NPlayerTurnBanner", ReadWrite), ("Combat.NEnemyTurnBanner", ReadWrite),
@@ -50,9 +50,11 @@ internal static class FirstRunCodeWarmup
         ("Combat.NPowerContainer", Glue.Invoke), ("Cards.NUpgradePreview", Bind),
         ("HoverTips.NHoverTipSet", Glue.Invoke), ("HoverTips.NHoverTipCardContainer", Glue.Invoke),
         ("Combat.NIntent", Bind), ("Combat.NPower", ReadWrite), ("Combat.NExhaustPileButton", ReadWrite),
-        ("Cards.NCard", Glue.Get), ("Cards.Holders.NHandCardHolder", Glue.Invoke | Glue.Signal),
-        ("Cards.Holders.NCardHolder", Glue.Set | Glue.Get | Glue.Signal),
-        ("Cards.Holders.NGridCardHolder", Glue.Set | Glue.Get),
+        ("Cards.NCard", Glue.Invoke | Glue.Get), ("Cards.NCardHighlight", Glue.Invoke),
+        ("Cards.Holders.NHandCardHolder", Glue.Invoke | Glue.Signal),
+        ("Cards.Holders.NCardHolder", ReadWrite | Glue.Signal), ("Cards.Holders.NGridCardHolder", ReadWrite),
+        ("CommonUi.NCardPreviewContainer", Glue.Invoke), ("CommonUi.NMessyCardPreviewContainer", Glue.Invoke),
+        ("Vfx.NRadialBlurVfx", Glue.Invoke),
         ("Potions.NPotion", ReadWrite), ("Potions.NPotionHolder", Glue.Invoke),
         ("Vfx.NDamageNumVfx", ReadWrite), ("Vfx.NCardFlyVfx", Glue.Invoke),
         ("Vfx.NCardTrailVfx", ReadWrite), ("Vfx.NCardFlyShuffleVfx", ReadWrite),
@@ -69,7 +71,7 @@ internal static class FirstRunCodeWarmup
         ("MegaCrit.sts2.Core.Nodes.TopBar.NTopBarRoomIcon", Glue.Invoke), ("MegaCrit.sts2.Core.Nodes.TopBar.NTopBarFloorIcon", Glue.Invoke),
         ("MegaCrit.sts2.Core.Nodes.TopBar.NTopBarBossIcon", Glue.Invoke),
         ("Relics.NRelicInventory", Glue.Invoke), ("Relics.NRelicInventoryHolder", Bind), ("Relics.NRelic", Glue.Set),
-        ("Potions.NPotionContainer", Glue.Invoke), ("CommonUi.NSaveIndicator", Glue.Get),
+        ("Potions.NPotionContainer", Glue.Invoke), ("CommonUi.NSaveIndicator", Glue.Set | Glue.Get),
         ("CommonUi.NGridCardPreviewContainer", Glue.Invoke), ("Orbs.NOrbManager", Glue.Invoke),
         ("Combat.NFoolCombatUi", Bind), ("Combat.NPeekButton", Bind),
         ("Combat.NSelectedHandCardContainer", Glue.Invoke), ("Combat.NCombatPilesContainer", Glue.Set),
@@ -89,6 +91,7 @@ internal static class FirstRunCodeWarmup
     {
         (Glue.Invoke, "InvokeGodotClassMethod"), (Glue.Set, "SetGodotClassPropertyValue"),
         (Glue.Get, "GetGodotClassPropertyValue"), (Glue.Signal, "RaiseGodotClassSignalCallbacks"),
+        (Glue.Has, "HasGodotClassMethod"),
     };
 
     internal static void Compile(MethodInfo method)

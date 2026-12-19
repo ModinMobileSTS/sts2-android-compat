@@ -8,9 +8,8 @@ using MegaCrit.Sts2.Core.Map;
 
 namespace STS2Mobile.Patches;
 
-// Keep the game's path traversal, pruning, repairs and RNG. Only the duplicate
-// search is expensive: each subpath used to allocate a slice and a textual key,
-// including all the overlapping occurrences that will be discarded.
+// Keep the game's traversal order, pruning, repairs and RNG. Walk one path at
+// a time instead of materializing every suffix of every complete path.
 internal static class MapSegmentPatches
 {
     private static string _owner;
@@ -45,44 +44,69 @@ internal static class MapSegmentPatches
                 return true;
 
         var groups = new Dictionary<Segment, List<MapPoint[]>>();
-        foreach (var path in MapPathPruning.FindAllPaths(__0))
-        {
-            for (int start = 0; start + 2 < path.Count; start++)
-            {
-                MapPoint first = path[start];
-                if (first.coord.row != 0 && first.Children.Count < 2)
-                    continue;
-                int hash = 0;
-                for (int end = start; end < path.Count; end++)
-                {
-                    MapPoint last = path[end];
-                    hash = unchecked(hash * 31 + (int)last.PointType);
-                    if (end - start < 2 || last.parents.Count < 2)
-                        continue;
-                    var key = new Segment(path, start, end, hash);
-                    if (!groups.TryGetValue(key, out var group))
-                        groups.Add(key, group = new List<MapPoint[]>(1));
-                    else if (key.Overlaps(group))
-                        continue;
-                    var copy = new MapPoint[end - start + 1];
-                    path.CopyTo(start, copy, 0, copy.Length);
-                    group.Add(copy);
-                }
-            }
-        }
+        var path = new MapPoint[32];
+        Visit(__0, 0, 0);
         // Only duplicate groups reach the shuffle. Use the original ordinal
         // key even for multi-digit coordinates; numeric order would change RNG.
         __result = groups.Values.Where(group => group.Count > 1)
             .OrderBy(group => _sortKey(group[0]), StringComparer.Ordinal).ToList();
         return false;
+
+        bool Visit(MapPoint point, int depth, int firstNew)
+        {
+            if (depth == path.Length) Array.Resize(ref path, path.Length * 2);
+            path[depth] = point;
+            if (point.PointType == MapPointType.Boss)
+            {
+                IndexPath(depth + 1, firstNew);
+                return true;
+            }
+            bool reachedBoss = false;
+            foreach (MapPoint child in point.Children)
+            {
+                if (!Visit(child, depth + 1, firstNew)) continue;
+                reachedBoss = true;
+                // Shared prefix segments have already been indexed or rejected
+                // for overlap. A dead end never marks its prefix as visited.
+                firstNew = depth + 1;
+            }
+            return reachedBoss;
+        }
+
+        void IndexPath(int length, int firstNew)
+        {
+            for (int start = 0; start + 2 < length; start++)
+            {
+                MapPoint first = path[start];
+                if (first.coord.row != 0 && first.Children.Count < 2)
+                    continue;
+                int hash = 0;
+                for (int end = start; end < length; end++)
+                {
+                    MapPoint last = path[end];
+                    hash = unchecked(hash * 31 + (int)last.PointType);
+                    if (end < firstNew || end - start < 2 || last.parents.Count < 2)
+                        continue;
+                    var key = new Segment(path, start, end, hash);
+                    if (groups.TryGetValue(key, out var group) && key.Overlaps(group))
+                        continue;
+                    var copy = new MapPoint[end - start + 1];
+                    Array.Copy(path, start, copy, 0, copy.Length);
+                    // Never put the mutable traversal buffer into a dictionary key.
+                    if (group == null)
+                        groups.Add(new Segment(copy, 0, copy.Length - 1, hash), group = new List<MapPoint[]>(1));
+                    group.Add(copy);
+                }
+            }
+        }
     }
 
     private readonly struct Segment : IEquatable<Segment>
     {
-        private readonly List<MapPoint> _path;
+        private readonly MapPoint[] _path;
         private readonly int _start, _end, _hash;
 
-        internal Segment(List<MapPoint> path, int start, int end, int typesHash)
+        internal Segment(MapPoint[] path, int start, int end, int typesHash)
         {
             _path = path;
             _start = start;

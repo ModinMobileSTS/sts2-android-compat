@@ -70,6 +70,9 @@ public static class LifecycleAndPerformancePatches
     private static bool _learnedWarmAssetSaveScheduled;
     private static bool _learnedWarmAssetSaveDirty;
     private const int MaxLearnedWarmAssetPaths = 512;
+#if STS2_TARGET_1130
+    private static Harmony _pendingListenerPatch;
+#endif
 
     public static void Apply(Harmony harmony)
     {
@@ -79,6 +82,10 @@ public static class LifecycleAndPerformancePatches
         // Godot 4.5 with StringName refcount errors (_recognize_path/_reset_state).
         // Start a visible, serialized preload later from NMainMenu._Ready instead.
         PatchHelper.Log("Android startup Harmony overrides disabled; safe deferred preload will run after scene startup.");
+#if STS2_TARGET_1130
+        // Wait for MOD initializers and deferred patch jobs before inspecting ownership.
+        _pendingListenerPatch = harmony;
+#endif
         PatchHelper.Patch(harmony, typeof(NMainMenu), "_Ready", postfix: PatchHelper.Method(typeof(LifecycleAndPerformancePatches), nameof(MainMenuReadyPostfix)));
         PatchHelper.Patch(harmony, typeof(PreloadManager), "LoadCommonAndMainMenuAssets", prefix: PatchHelper.Method(typeof(LifecycleAndPerformancePatches), nameof(LoadCommonAndMainMenuAssetsPrefix)));
         // Gate only the load operation, after the original LoadAssetSets eviction.
@@ -119,44 +126,22 @@ public static class LifecycleAndPerformancePatches
 
     public static void MainMenuReadyPostfix(NMainMenu __instance)
     {
-        if (__instance.GetTree().HasSignal("_sts2_text_node_added_v1"))
+#if STS2_TARGET_1130
+        if (_pendingListenerPatch is { } harmony)
         {
-            try { RegisterStaticInk(); }
-            catch (Exception exception) { PatchHelper.Log($"Static rich text registration failed: {exception.Message}"); }
-        }
-        StartSafeDeferredPreload("MainMenuReady", __instance);
-    }
-
-    // The menu's labels have installed the shared game effects. Mark actual
-    // instances, not tag strings: a mod can also provide a [gold] effect.
-    private static void RegisterStaticInk()
-    {
-        var game = typeof(NGame).Assembly;
-        if (!FirstRunJitProfile.IsCompatible(game)) return;
-        var label = typeof(MegaCrit.Sts2.addons.mega_text.MegaRichTextLabel);
-        if (label.GetField("_textEffects", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null)
-            is not RichTextEffect[] effects) return;
-
-        using var key = new StringName("_sts2_static_ink");
-        var patched = Harmony.GetAllPatchedMethods().Select(method => method.DeclaringType).ToHashSet();
-        int count = 0;
-        foreach (var effect in effects)
-        {
-            if (!GodotObject.IsInstanceValid(effect)) continue;
-            var type = effect.GetType();
-            if (type.Assembly != game || type.Namespace != "MegaCrit.Sts2.Core.RichTextTags" ||
-                type.Name is not ("RichTextAqua" or "RichTextBlue" or "RichTextGold" or "RichTextGreen" or
-                    "RichTextOrange" or "RichTextPink" or "RichTextPurple" or "RichTextRed" or "RichTextYellow")) continue;
-
-            if (patched.Contains(type) || patched.Contains(type.BaseType) || patched.Contains(typeof(RichTextEffect)))
+            _pendingListenerPatch = null;
+            try
             {
-                if (effect.HasMeta(key)) effect.RemoveMeta(key);
-                continue;
+                if (CombatListenerSnapshots.TryInstall(harmony))
+                    PatchHelper.Log("Combat listener snapshot reuse enabled.");
             }
-            effect.SetMeta(key, unchecked((long)effect.GetInstanceId()));
-            count++;
+            catch (Exception error)
+            {
+                PatchHelper.Log($"Combat listener snapshot reuse unavailable: {error.Message}");
+            }
         }
-        PatchHelper.Log($"Static rich text effects: {count} color effects; animated effects unchanged.");
+#endif
+        StartSafeDeferredPreload("MainMenuReady", __instance);
     }
 
     public static void StartSafeDeferredPreload(string reason, Node owner = null)

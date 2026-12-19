@@ -5,9 +5,6 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Localization.Fonts;
 using MegaCrit.Sts2.Core.Nodes;
-#if STS2_TARGET_1130
-using MegaCrit.Sts2.addons.mega_text;
-#endif
 
 namespace STS2Mobile.Patches;
 
@@ -44,9 +41,6 @@ public static class AndroidFontCoveragePatches
     private static Font _localeItalicFont;
     private static Font _themeFallbackBase;
     private static Font _installedThemeFallback;
-#if STS2_TARGET_1130
-    private static Harmony _sizePatch;
-#endif
 
     // Do not create StringNames during early Harmony registration, before Godot is ready.
     private static class FontKeys
@@ -58,33 +52,8 @@ public static class AndroidFontCoveragePatches
 
     public static void Apply(Harmony harmony)
     {
-#if STS2_TARGET_1130
-        if (FirstRunJitProfile.IsCompatible(typeof(NGame).Assembly)) _sizePatch = harmony;
-#endif
         PatchHelper.Patch(harmony, typeof(NGame), "_Ready", postfix: PatchHelper.Method(typeof(AndroidFontCoveragePatches), nameof(GameReadyPostfix)));
     }
-
-#if STS2_TARGET_1130
-    // MegaRichTextLabel's initializer creates Godot resources. Wait until the
-    // game is ready and mods have installed their own sizing hooks.
-    private static void InstallSizeBatch()
-    {
-        var harmony = _sizePatch;
-        _sizePatch = null;
-        if (harmony == null || OS.GetName() != "Android") return;
-        var type = typeof(MegaRichTextLabel);
-        foreach (var name in new[] { "SetFontSize", "AdjustFontSize", "_Notification" })
-        {
-            var method = AccessTools.DeclaredMethod(type, name);
-            if (method == null || Harmony.GetPatchInfo(method)?.Owners.Count > 0) return;
-        }
-        PatchHelper.Patch(harmony, type, "SetFontSize", prefix: PatchHelper.Method(typeof(AndroidFontCoveragePatches), nameof(SetFontSizePrefix)));
-    }
-
-    private static bool SetFontSizePrefix(MegaRichTextLabel __instance, int __0, ref int ____lastSetSize, bool ____isAutoSizing) =>
-        !____isAutoSizing || __instance.GetType() != typeof(MegaRichTextLabel) ||
-        !RichTextFontSizeBatch.TryApply(__instance, __0, ref ____lastSetSize);
-#endif
 
     public static void GameReadyPostfix(NGame __instance)
     {
@@ -140,16 +109,6 @@ public static class AndroidFontCoveragePatches
         {
             PatchHelper.Log($"Android font coverage subscription failed: {exception.Message}");
         }
-#if STS2_TARGET_1130
-        try
-        {
-            InstallSizeBatch();
-        }
-        catch (Exception exception)
-        {
-            PatchHelper.Log($"Android rich text size batching unavailable: {exception.Message}");
-        }
-#endif
     }
 
     public static void RegisterTreePostfix(Node node)

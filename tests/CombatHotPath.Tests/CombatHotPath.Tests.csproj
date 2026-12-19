@@ -14,6 +14,8 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" Link="PoolSignalVisitor.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" Link="ReplayBufferPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatListenerSnapshots.cs" Link="CombatListenerSnapshots.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/HandAnimationSteps.cs" Link="HandAnimationSteps.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/EpochFilterPatches.cs" Link="EpochFilterPatches.cs" />
     <Reference Include="0Harmony" Condition="Exists('$(HarmonyReferenceDir)/0Harmony.dll')">
       <HintPath>$(HarmonyReferenceDir)/0Harmony.dll</HintPath>
       <Private>true</Private>

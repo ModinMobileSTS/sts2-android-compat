@@ -53,6 +53,8 @@ internal static class Program
             ReplayBufferPatches.Apply(harmony);
             CheckReplayEncoding();
             CheckListenerSnapshots(harmony);
+            HandAnimationStepsTest.Run(harmony);
+            EpochFilterTest.Run(harmony);
             Console.WriteLine("PASS: v0.115 delayed pool hook, invalid poolable fallback, replay bytes, reset and growth beyond reservation.");
             return 0;
         }

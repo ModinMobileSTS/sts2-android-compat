@@ -17,6 +17,7 @@ internal static class RunEntryCollection
     [ThreadStatic] private static long _expiry;
     [ThreadStatic] private static int _young;
     [ThreadStatic] private static int _old;
+    [ThreadStatic] private static bool _firstRoom;
     private static bool _useConcurrent;
 
     // Zero starts an opt-in collection. Positive tickets identify that exact
@@ -130,9 +131,17 @@ internal static class RunEntryCollection
         if (ticket < 0) GC.Collect();
         if (stage == Stage.Run)
         {
+            _firstRoom = true;
             _young = GC.CollectionCount(0);
             _old = GC.CollectionCount(GC.MaxGeneration);
             _expiry = System.Environment.TickCount64 + 500;
+        }
+        else if (stage == Stage.Room && _firstRoom)
+        {
+            // The outgoing menu is still attached at Run/Act. Only the first
+            // room collection can release its tree and unused character art.
+            _firstRoom = false;
+            StartupMemory.ReleaseAllocatorSlack();
         }
     }
 }

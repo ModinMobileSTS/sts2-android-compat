@@ -71,7 +71,7 @@ public static class LifecycleAndPerformancePatches
     private static bool _learnedWarmAssetSaveDirty;
     private const int MaxLearnedWarmAssetPaths = 512;
 #if STS2_TARGET_1130
-    private static Harmony _pendingListenerPatch;
+    private static Harmony _pendingCombatPatches;
 #endif
 
     public static void Apply(Harmony harmony)
@@ -84,7 +84,7 @@ public static class LifecycleAndPerformancePatches
         PatchHelper.Log("Android startup Harmony overrides disabled; safe deferred preload will run after scene startup.");
 #if STS2_TARGET_1130
         // Wait for MOD initializers and deferred patch jobs before inspecting ownership.
-        _pendingListenerPatch = harmony;
+        _pendingCombatPatches = harmony;
 #endif
         PatchHelper.Patch(harmony, typeof(NMainMenu), "_Ready", postfix: PatchHelper.Method(typeof(LifecycleAndPerformancePatches), nameof(MainMenuReadyPostfix)));
         PatchHelper.Patch(harmony, typeof(PreloadManager), "LoadCommonAndMainMenuAssets", prefix: PatchHelper.Method(typeof(LifecycleAndPerformancePatches), nameof(LoadCommonAndMainMenuAssetsPrefix)));
@@ -128,9 +128,9 @@ public static class LifecycleAndPerformancePatches
     public static void MainMenuReadyPostfix(NMainMenu __instance)
     {
 #if STS2_TARGET_1130
-        if (_pendingListenerPatch is { } harmony)
+        if (_pendingCombatPatches is { } harmony)
         {
-            _pendingListenerPatch = null;
+            _pendingCombatPatches = null;
             try
             {
                 if (CombatListenerSnapshots.TryInstall(harmony))
@@ -139,6 +139,33 @@ public static class LifecycleAndPerformancePatches
             catch (Exception error)
             {
                 PatchHelper.Log($"Combat listener snapshot reuse unavailable: {error.Message}");
+            }
+            try
+            {
+                if (HandAnimationSteps.TryInstall(harmony))
+                    PatchHelper.Log("Hand animation frame waits inlined.");
+            }
+            catch (Exception error)
+            {
+                PatchHelper.Log($"Hand animation optimization unavailable: {error.Message}");
+            }
+            try
+            {
+                if (EpochFilterPatches.TryInstall(harmony))
+                    PatchHelper.Log("Single-player reward epoch reuse enabled.");
+            }
+            catch (Exception error)
+            {
+                PatchHelper.Log($"Reward epoch reuse unavailable: {error.Message}");
+            }
+            try
+            {
+                if (SineTextEnvironment.TryInstall(harmony))
+                    PatchHelper.Log("Sine text environment lookup inlined.");
+            }
+            catch (Exception error)
+            {
+                PatchHelper.Log($"Sine text optimization unavailable: {error.Message}");
             }
         }
 #endif
@@ -186,9 +213,12 @@ public static class LifecycleAndPerformancePatches
             }
             if (ShouldRunCommonMainMenuResourcePreload())
             {
-                await (_serializedStartup ??= RunSerializedAndroidPreloadAsync(loadingScreen));
+                // Keep the compiler's transient allocations out of the common/menu
+                // texture peak. A previously started load still owns its session.
+                if (_serializedStartup != null) await _serializedStartup;
                 if (IsStartupCommonPreloadEnabled())
                     await GlesProgramWarmup.StartupAsync(loadingScreen, GetLearnedWarmAssetContext);
+                await (_serializedStartup ??= RunSerializedAndroidPreloadAsync(loadingScreen));
             }
             var vfxMode = GetVfxWarmupMode();
             if (!string.Equals(vfxMode, "off", StringComparison.OrdinalIgnoreCase))

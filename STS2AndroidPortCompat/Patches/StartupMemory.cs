@@ -19,15 +19,17 @@ internal static class StartupMemory
     [DllImport("libc", EntryPoint = "madvise", SetLastError = true)]
     private static extern int Advise(nuint address, nuint length, int advice);
 
+    internal static void ReleaseAllocatorSlack()
+    {
+        if (OS.GetName() != "Android") return;
+        try { MallOpt(Purge, 0); }
+        catch (EntryPointNotFoundException) { } // API 24–26 have no mallopt.
+    }
+
     internal static async Task TrimAsync()
     {
         if (OS.GetName() != "Android") return;
-        // Give back allocator slack from decompression, independently of swap.
-        if (OS.HasFeature("android"))
-        {
-            try { MallOpt(Purge, 0); }
-            catch (EntryPointNotFoundException) { } // API 24–26 have no mallopt.
-        }
+        ReleaseAllocatorSlack();
 
         var tree = (SceneTree)Engine.GetMainLoop();
         long advised = 0;

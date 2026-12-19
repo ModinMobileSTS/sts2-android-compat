@@ -15,13 +15,15 @@ namespace STS2Mobile.Patches;
 // the matching custom engine can report a linked program and its actual cache key.
 internal sealed class GlesProgramWarmup
 {
-    private enum Kind { Material, Shader, ParticleCopy, DefaultCanvas }
+    private enum Kind { Material, Shader, ParticleCopy, DefaultCanvas, NativeParticle, CanvasGroup, ClipChildren }
+    // The low four bits are independent canvas draw uses, not shader masks.
+    private const int NativeParticle = 16;
     private static GodotObject _engine;
     private static StringName _inputs;
     private static StringName _prepare;
     private static StringName _stats;
     private static bool _maleoon;
-    private readonly HashSet<ulong> _visited = new();
+    private readonly Dictionary<ulong, int> _visited = new();
     private readonly HashSet<string> _files = new(StringComparer.Ordinal);
     private readonly List<CanvasItemMaterial> _canvas = new();
     private int _failed;
@@ -77,10 +79,10 @@ internal sealed class GlesProgramWarmup
                 PatchHelper.Log("GLES program cache unavailable or disabled; skipping precompile.");
                 return;
             }
-            _inputs = "_sts2_gles_inputs";
-            if (!engine.HasMethod(_inputs)) return;
+            _inputs = "_sts2_gles_inputs_2d_v2";
+            _prepare = "_sts2_gles_prepare_2d";
+            if (!engine.HasMethod(_inputs) || !engine.HasMethod(_prepare)) return;
             _engine = engine;
-            _prepare = "_sts2_gles_prepare";
             _stats = "_sts2_gles_stats";
             _maleoon = RenderingServer.GetVideoAdapterName().Contains("Maleoon", StringComparison.OrdinalIgnoreCase);
             ulong start = Time.GetTicksMsec();
@@ -102,6 +104,7 @@ internal sealed class GlesProgramWarmup
             await pass.RunAsync("startup", paths, screen, true);
             bool recorded = pass._failed == 0 && fingerprint != null &&
                 await Task.Run(() => GlesWarmupRecord.Publish(root, fingerprint, pass._files));
+            StartupMemory.ReleaseAllocatorSlack();
             PatchHelper.Log($"GLES precompile done: persisted={recorded} elapsed_ms={Time.GetTicksMsec() - start} {Stats()}");
         }
         catch (Exception error)
@@ -120,7 +123,7 @@ internal sealed class GlesProgramWarmup
             string dll = game.GetProperty("sts2_dll_sha256").GetString();
             string pck = game.GetProperty("pck_sha256_after_patch").GetString();
             if (string.IsNullOrWhiteSpace(version) || dll?.Length != 64 || pck?.Length != 64) return null;
-            return $"2d-v1:{gpu}:{version}:{dll}:{pck}:{contentContext()}:{AndroidSettingsBridge.GetBool("shader_compatibility_mode", false)}";
+            return $"{gpu}:{version}:{dll}:{pck}:{contentContext()}:{AndroidSettingsBridge.GetBool("shader_compatibility_mode", false)}";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
@@ -149,22 +152,46 @@ internal sealed class GlesProgramWarmup
         {
             Prepare(default, Kind.ParticleCopy, "particle copy");
             Prepare(default, Kind.DefaultCanvas, "default canvas");
+            Prepare(default, Kind.CanvasGroup, "canvas group");
+            Prepare(default, Kind.ClipChildren, "child clipping");
         }
-        ulong deadline = Time.GetTicksUsec() + 5000;
+        // Only the covered loading screen gets a longer time slice. An
+        // individual driver link is synchronous and may still overrun it.
+        ulong slice = startup && screen != null ? 40_000UL : 5_000UL;
+        ulong deadline = Time.GetTicksUsec() + slice;
+        // Only deduplicate the disk pass. Maleoon's scene-specific energy
+        // override must see both uses even if the source material keys match.
+        using var keys = startup && !_maleoon ? new Godot.Collections.Dictionary() : null;
+        if (keys != null)
+        {
+            // String paths and integer particle keys are distinct Variant keys.
+            foreach (string path in paths)
+            {
+                if (!path.EndsWith(".tscn", StringComparison.Ordinal)) continue;
+                using Variant file = path;
+                keys[file] = true;
+            }
+        }
+        using Variant seen = keys == null ? default : keys;
         int done = 0;
         foreach (string path in paths)
         {
-            using var source = _engine.Call(_inputs, path, startup);
+            using var source = _engine.Call(_inputs, path, startup, seen);
             if (source.VariantType == Variant.Type.Nil)
             {
                 if (startup) Miss(path);
                 continue;
             }
             using var materials = source.AsGodotArray();
-            for (int i = 0; i < materials.Count; ++i)
+            for (int i = 0; i < materials.Count; i += 2)
             {
-                using var value = materials[i];
-                if (value.AsGodotObject() is Resource resource) Visit(resource);
+                using var mode = materials[i];
+                using var value = materials[i + 1];
+                int uses = mode.AsInt32();
+                if (uses == NativeParticle && !_maleoon)
+                    Prepare(value, Kind.NativeParticle, path);
+                else if (value.AsGodotObject() is Resource resource)
+                    Visit(resource, uses);
                 if (Time.GetTicksUsec() >= deadline) await Yield();
             }
             done++;
@@ -178,7 +205,7 @@ internal sealed class GlesProgramWarmup
             await Yield();
             foreach (var material in _canvas)
             {
-                Prepare(material.GetRid(), Kind.Material, material.ResourcePath);
+                Prepare(material.GetRid(), Kind.Material, material.ResourcePath, _visited[material.GetInstanceId()]);
                 if (Time.GetTicksUsec() >= deadline) await Yield();
             }
             _canvas.Clear();
@@ -189,13 +216,16 @@ internal sealed class GlesProgramWarmup
         {
             screen?.SetStatus("Preparing shaders...", $"Combat effects {done}/{paths.Count} · {_files.Count} cache files", (float)done / paths.Count);
             await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-            deadline = Time.GetTicksUsec() + 5000;
+            deadline = Time.GetTicksUsec() + slice;
         }
     }
 
-    private void Visit(Resource resource)
+    private void Visit(Resource resource, int uses)
     {
-        if (!_visited.Add(resource.GetInstanceId())) return;
+        ulong id = resource.GetInstanceId();
+        _visited.TryGetValue(id, out int previous);
+        if ((uses & ~previous) == 0) return;
+        _visited[id] = previous | uses;
         using var script = resource.GetScript();
         if (script.VariantType != Variant.Type.Nil) return;
         switch (resource)
@@ -219,7 +249,7 @@ internal sealed class GlesProgramWarmup
                 else Prepare(particles.GetRid(), Kind.Material, particles.ResourcePath);
                 break;
             case CanvasItemMaterial material:
-                _canvas.Add(material);
+                if (previous == 0) _canvas.Add(material);
                 break;
             case ShaderMaterial material when material.Shader != null:
 #if STS2_TARGET_1130
@@ -228,22 +258,22 @@ internal sealed class GlesProgramWarmup
                 var shader = material.Shader;
 #endif
                 if (shader == null) return;
-                Visit(shader);
+                Visit(shader, uses);
                 var replacement = ShaderCompatibilityPatches.ResolveWarmupMaterial(material);
                 if (replacement != material)
                 {
-                    using (replacement) Visit(((ShaderMaterial)replacement).Shader);
+                    using (replacement) Visit(((ShaderMaterial)replacement).Shader, uses);
                 }
                 break;
             case Shader standalone when standalone.GetMode() is Shader.Mode.CanvasItem or Shader.Mode.Particles:
-                Prepare(standalone.GetRid(), Kind.Shader, standalone.ResourcePath);
+                Prepare(standalone.GetRid(), Kind.Shader, standalone.ResourcePath, uses);
                 break;
         }
     }
 
-    private void Prepare(Rid rid, Kind kind, string path)
+    private void Prepare(Variant input, Kind kind, string path, int uses = 0)
     {
-        using var result = _engine.Call(_prepare, rid, (int)kind);
+        using var result = _engine.Call(_prepare, input, (int)kind, uses);
         string file = result.AsString();
         if (string.IsNullOrEmpty(file)) Miss(path);
         else _files.Add(file);

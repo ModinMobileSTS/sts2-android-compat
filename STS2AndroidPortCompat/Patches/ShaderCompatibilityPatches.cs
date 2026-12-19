@@ -406,6 +406,9 @@ public static class ShaderCompatibilityPatches
             RepairKnownCachedMaterials(node.GetChild(i));
     }
 
+    internal static bool IsEnergyWarmupMaterial(ParticleProcessMaterial material) =>
+        material.ResourcePath.StartsWith(IroncladEnergyFrontScene + "::", StringComparison.Ordinal) && IsEnabled();
+
     // Off-tree extraction and live-tree replicas use the same audited resolver.
     // Never replace a source node's/shared material just to warm its shader.
     internal static Material ResolveWarmupMaterial(Material material)

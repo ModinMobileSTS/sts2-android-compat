@@ -103,115 +103,84 @@ internal static class FirstRunCodeWarmup
         _ = method.MethodHandle.GetFunctionPointer();
     }
 
-    // Getting the RID generates the particles shader for this exact material key.
-    // Keep ownership with the loaded scene; never instantiate it or touch a live emitter.
-    internal static async Task PrepareParticleShadersAsync()
-    {
-        if (RenderingServer.GetCurrentRenderingMethod() != "gl_compatibility")
-            return;
-        var tree = (SceneTree)Engine.GetMainLoop();
-        using var emitter = new StringName("GPUParticles2D");
-        using var property = new StringName("process_material");
-        var seen = new HashSet<ulong>();
-        var scenes = new Queue<PackedScene>();
-        foreach (string path in AssetSets.CommonAssets)
-        {
-            if (IsCombatScene(path) && ResourceLoader.GetCachedRef(path) is PackedScene scene)
-                scenes.Enqueue(scene);
-        }
-
-        int prepared = 0;
-        ulong started = Time.GetTicksUsec(), slice = started;
-        while (scenes.TryDequeue(out var scene))
-        {
-            if (!seen.Add(scene.GetInstanceId()))
-                continue;
-            var state = scene.GetState();
-            int count = state.GetNodeCount();
-            for (int node = 0; node < count; node++)
-            {
-                using var type = state.GetNodeType(node);
-                if (type == emitter)
-                {
-                    int properties = state.GetNodePropertyCount(node);
-                    for (int p = 0; p < properties; p++)
-                    {
-                        using var name = state.GetNodePropertyName(node, p);
-                        if (name != property)
-                            continue;
-                        using var value = state.GetNodePropertyValue(node, p);
-                        // A default 3D material can be normalized by set_process_material.
-                        // Do not compile the wrong variant or invoke a script override.
-                        if (value.AsGodotObject() is ParticleProcessMaterial material && material.ParticleFlagDisableZ
-                            && seen.Add(material.GetInstanceId()))
-                        {
-                            using var script = material.GetScript();
-                            if (script.VariantType == Variant.Type.Nil)
-                            {
-                                _ = material.GetRid();
-                                prepared++;
-                            }
-                        }
-                        break;
-                    }
-                }
-                else if (type.IsEmpty && state.GetNodeInstance(node) is { } nested && IsCombatScene(nested.ResourcePath))
-                {
-                    scenes.Enqueue(nested);
-                }
-                if (Time.GetTicksUsec() - slice >= 4000)
-                {
-                    await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-                    slice = Time.GetTicksUsec();
-                }
-            }
-        }
-        PatchHelper.Log($"Cached GLES particle materials prepared={prepared} elapsed={(Time.GetTicksUsec() - started) / 1000}ms.");
-
-        static bool IsCombatScene(string path) => path.EndsWith(".tscn", StringComparison.Ordinal) &&
-            (path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal) ||
-             path.StartsWith("res://scenes/combat/", StringComparison.Ordinal) ||
-             path.StartsWith("res://scenes/cards/", StringComparison.Ordinal));
-    }
-
     [DllImport("libmonosgen-2.0.so", EntryPoint = "mono_sts2_warm_token_v1")]
     private static extern void SetWarmToken(int token);
 
-    private static async Task WarmCapturedProfileAsync(SceneTree tree)
+    private static bool IsPatched(MethodInfo method)
     {
-        var assembly = typeof(AssetLoadingSession).Assembly;
-        if (!FirstRunJitProfile.IsCompatible(assembly)) return;
+        if (Harmony.GetPatchInfo(method)?.Owners.Count > 0) return true;
+        // A patch may target either this instantiation or the open definition.
+        return (method.IsGenericMethod || method.DeclaringType.IsConstructedGenericType) &&
+            Harmony.GetPatchInfo(method.Module.ResolveMethod(method.MetadataToken))?.Owners.Count > 0;
+    }
+
+    private static async Task WarmProfilesAsync(Assembly assembly, SceneTree tree)
+    {
+        if (!FirstRunJitProfile.SupportsFirstPlay(assembly)) return;
         var engine = Engine.GetSingleton("Engine");
         using var offer = new StringName("_sts2_offer_after_swap");
         if (!engine.HasMethod(offer)) return;
         try { SetWarmToken(0); }
         catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException)
         {
-            PatchHelper.Log("Captured JIT profile requires the paired Mono VM.");
+            PatchHelper.Log("First-run JIT profiles require the paired Mono VM.");
             return;
         }
 
-        int index = 0, prepared = 0, submitted = 0;
-        ulong started = Time.GetTicksUsec();
-        bool Pending() => index < FirstRunJitProfile.MethodTokens.Length && prepared < 160 && Time.GetTicksUsec() - started < 1_250_000;
+        // Named first plays take priority; token work only uses the remainder.
+        // The wall-clock allowance includes reflection, compilation and frame waits.
+        const ulong firstPlayBudget = 850_000;
+        bool captured = FirstRunJitProfile.IsCompatible(assembly);
+        using var firstPlay = FirstRunJitProfile.FirstPlayMethods(assembly).GetEnumerator();
+        var covered = captured ? new HashSet<int>() : null;
+        int index = 0, prepared = 0, submitted = 0, named = 0, scanned = 0;
+        bool naming = true, limited = false;
+        ulong started = Time.GetTicksUsec(), namedElapsed = 0;
+        bool Pending() => (naming || (captured && index < FirstRunJitProfile.MethodTokens.Length && prepared < 160)) &&
+            Time.GetTicksUsec() - started < 1_250_000;
         void Slice(long budget)
         {
             ulong slice = Time.GetTicksUsec();
             while (Pending() && Time.GetTicksUsec() - slice < (ulong)budget)
             {
-                int token = FirstRunJitProfile.MethodTokens[index++];
-                MethodInfo method = FirstRunJitProfile.Resolve(assembly, token);
-                if (!FirstRunJitProfile.IsSafeMethod(method, assembly) || Harmony.GetPatchInfo(method)?.Owners.Count > 0) continue;
+                MethodInfo method;
+                if (naming)
+                {
+                    limited = Time.GetTicksUsec() - started >= firstPlayBudget;
+                    if (limited || !firstPlay.MoveNext())
+                    {
+                        namedElapsed = Time.GetTicksUsec() - started;
+                        naming = false;
+                        continue;
+                    }
+                    scanned++;
+                    var (entry, target) = firstPlay.Current;
+                    method = target;
+                    // Only deduplicate against the non-generic captured pass.
+                    // Closed generic instances share tokens but not identities.
+                    covered?.Add(method.MetadataToken);
+                    if (entry != method && IsPatched(entry)) continue;
+                }
+                else
+                {
+                    int token = FirstRunJitProfile.MethodTokens[index++];
+                    if (covered.Contains(token)) continue;
+                    method = FirstRunJitProfile.Resolve(assembly, token);
+                }
+                // Check entry and MoveNext independently: a Godot base class
+                // may have a .cctor even when the nested state machine does not.
+                if (!FirstRunJitProfile.IsSafeMethod(method, assembly) || IsPatched(method)) continue;
                 try
                 {
-                    SetWarmToken(token);
+                    SetWarmToken(method.MetadataToken);
                     try { Compile(method); }
                     finally { SetWarmToken(0); }
-                    prepared++;
+                    if (naming) named++;
+                    else prepared++;
                 }
                 catch (Exception error) when (error is NotSupportedException or InvalidProgramException or MemberAccessException or ArgumentException)
                 {
-                    PatchHelper.Log($"Captured JIT profile token 0x{token:x8} skipped: {error.Message}");
+                    PatchHelper.Log($"Cannot precompile {method.DeclaringType}.{method.Name}: {error.Message}");
                 }
             }
         }
@@ -221,17 +190,19 @@ internal static class FirstRunCodeWarmup
         using var work = Variant.From(Callable.From<long>(Slice));
         while (Pending())
         {
-            int before = index;
+            int before = index + scanned;
             using var queued = engine.Call(offer, work);
             if (queued.AsBool())
             {
                 await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-                if (index != before) { submitted++; continue; }
+                if (index + scanned != before) { submitted++; continue; }
             }
-            Slice(2000);
+            Slice(naming ? 5000 : 2000);
             await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
         }
-        PatchHelper.Log($"First-run JIT profile: prepared={prepared} scanned={index} post_swap_slices={submitted} elapsed={(Time.GetTicksUsec() - started) / 1000}ms.");
+        ulong elapsed = Time.GetTicksUsec() - started;
+        PatchHelper.Log($"First-play JIT: prepared={named} scanned={scanned} limited={limited || naming} elapsed={(naming ? elapsed : namedElapsed) / 1000}ms.");
+        PatchHelper.Log($"First-run JIT profile: prepared={prepared} scanned={index} post_swap_slices={submitted} elapsed={elapsed / 1000}ms.");
     }
 
     internal static async Task RunAsync(AndroidStartupLoadingScreen screen)
@@ -240,7 +211,7 @@ internal static class FirstRunCodeWarmup
         var assembly = typeof(AssetLoadingSession).Assembly;
         var tree = (SceneTree)Engine.GetMainLoop();
         int compiled = 0;
-        await WarmCapturedProfileAsync(tree);
+        await WarmProfilesAsync(assembly, tree);
         ulong started = Time.GetTicksUsec(), slice = started;
         for (int index = 0; index < Scripts.Length; index++)
         {

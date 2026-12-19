@@ -90,6 +90,7 @@ public static class LifecycleAndPerformancePatches
         PatchHelper.Patch(harmony, typeof(PreloadManager), "LoadCommonAndMainMenuAssets", prefix: PatchHelper.Method(typeof(LifecycleAndPerformancePatches), nameof(LoadCommonAndMainMenuAssetsPrefix)));
         // Gate only the load operation, after the original LoadAssetSets eviction.
         PatchHelper.Patch(harmony, typeof(PreloadManager), "LoadAssets", prefix: PatchHelper.Method(typeof(LifecycleAndPerformancePatches), nameof(LoadAssetsPrefix)));
+        GlesProgramWarmup.Install(harmony);
         var cacheLoadAsset = AccessTools.Method(typeof(AssetCache), "LoadAsset", new[] { typeof(string) });
         if (cacheLoadAsset != null)
         {
@@ -186,13 +187,9 @@ public static class LifecycleAndPerformancePatches
             if (ShouldRunCommonMainMenuResourcePreload())
             {
                 await (_serializedStartup ??= RunSerializedAndroidPreloadAsync(loadingScreen));
-                if (IsStartupCommonPreloadEnabled() && IsCombatCodeWarmupEnabled())
-                    await FirstRunCodeWarmup.PrepareParticleShadersAsync();
+                if (IsStartupCommonPreloadEnabled())
+                    await GlesProgramWarmup.StartupAsync(loadingScreen, GetLearnedWarmAssetContext);
             }
-#if STS2_TARGET_1130
-            if (IsStartupCommonPreloadEnabled())
-                await FloorParticlePatches.WarmAsync();
-#endif
             var vfxMode = GetVfxWarmupMode();
             if (!string.Equals(vfxMode, "off", StringComparison.OrdinalIgnoreCase))
                 await AndroidStartupLoadingScreen.WarmupCriticalScenesAsync(loadingScreen, vfxMode, IsVfxTreeWarmupEnabled(), GetVfxTreeWarmupFrames(), IsVfxWarmupRetainCacheEnabled(), GetVfxTreeWarmupScope());
@@ -495,12 +492,43 @@ public static class LifecycleAndPerformancePatches
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
         if (IsStartupCommonPreloadEnabled())
+        {
             AddAssetSet(result, "CommonAssets", () => AssetSets.CommonAssets);
+            AddAssetSet(result, "CombatIcons", CombatIcons);
+        }
         if (IsStartupMainMenuPreloadEnabled())
             AddAssetSet(result, "MainMenuSet", () => AssetSets.MainMenuSet);
         if (IsShaderResourcePreloadEnabled())
             AddAssetSet(result, "ShaderResources", GetShaderWarmupPaths);
         return result.Where(path => !string.IsNullOrWhiteSpace(path)).OrderBy(path => path, StringComparer.Ordinal).ToArray();
+    }
+
+    // BigIcon uses the resolved standalone texture, not the small packed atlas icon.
+    // Feed these through the normal common loader and shared-cache protection.
+    private static IEnumerable<string> CombatIcons()
+    {
+        foreach (var power in ModelDb.AllPowers)
+        {
+            if (power.GetType().Assembly == typeof(ModelDb).Assembly && power.Id.Entry is
+                "VULNERABLE_POWER" or "WEAK_POWER" or "STRENGTH_POWER" or "DEXTERITY_POWER" or "FRAIL_POWER"
+                or "POISON_POWER" or "ARTIFACT_POWER" or "THORNS_POWER" or "ENERGY_NEXT_TURN_POWER"
+                or "STAR_NEXT_TURN_POWER" or "RETAIN_HAND_POWER" or "DRAW_CARDS_NEXT_TURN_POWER")
+            {
+                string path = power.ResolvedBigIconPath;
+                if (ResourceLoader.Exists(path)) yield return path;
+            }
+        }
+        foreach (string path in new[]
+        {
+            "res://images/packed/sprite_fonts/star_icon.png",
+            "res://images/packed/sprite_fonts/regent_energy_icon.png",
+            "res://scenes/combat/power.tscn",
+            "res://scenes/vfx/power_applied_vfx.tscn",
+            "res://scenes/vfx/ui/vfx_debuff_applied.tscn",
+            "res://scenes/vfx/ui/vfx_buff_applied.tscn",
+            "res://scenes/vfx/thin_slice_vfx.tscn"
+        })
+            if (ResourceLoader.Exists(path)) yield return path;
     }
 
     private static async Task RunGameplayWarmCachePreloadAsync(AndroidStartupLoadingScreen loadingScreen)

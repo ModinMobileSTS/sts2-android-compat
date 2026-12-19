@@ -3,7 +3,6 @@ using System;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes;
@@ -136,53 +135,14 @@ internal static class FloorParticlePatches
         }
     }
 
-    // Submit a single particle to the renderer, not a scene or a visible draw.
-    // Waiting for post-draw orders RID cleanup; it is not a GPU completion fence.
-    internal static async Task WarmAsync()
+    // Use exactly the same checked program as the emitter. Never submit the
+    // original out-of-budget shader to a driver just to populate a cache.
+    internal static Shader WarmupShader(ShaderMaterial material)
     {
-        if (!_installed)
-            return;
-        try
-        {
-            var scene = ResourceLoader.Load<PackedScene>(ScenePath);
-            var state = scene.GetState();
-            using var property = new StringName("process_material");
-            for (int node = 0; node < state.GetNodeCount(); node++)
-            {
-                for (int p = 0; p < state.GetNodePropertyCount(node); p++)
-                {
-                    using var name = state.GetNodePropertyName(node, p);
-                    if (name != property)
-                        continue;
-                    using var value = state.GetNodePropertyValue(node, p);
-                    if (value.AsGodotObject() is not ShaderMaterial original || Specialize(original) is not { } copy)
-                        continue;
-                    using (copy)
-                    {
-                        var rid = RenderingServer.ParticlesCreate();
-                        try
-                        {
-                            RenderingServer.ParticlesSetMode(rid, RenderingServer.ParticlesMode.Mode2D);
-                            RenderingServer.ParticlesSetAmount(rid, 1);
-                            RenderingServer.ParticlesSetProcessMaterial(rid, copy.GetRid());
-                            RenderingServer.ParticlesSetEmitting(rid, true);
-                            RenderingServer.ParticlesRequestProcess(rid);
-                            await RenderingServer.Singleton.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
-                            PatchHelper.Log("GLES floor particle warmup submitted.");
-                        }
-                        finally
-                        {
-                            RenderingServer.FreeRid(rid);
-                        }
-                    }
-                    return;
-                }
-            }
-        }
-        catch (Exception error)
-        {
-            PatchHelper.Log($"GLES floor particle warmup skipped: {error.Message}");
-        }
+        if (material.Shader?.ResourcePath != ShaderPath) return material.Shader;
+        if (!_installed) return null;
+        using var copy = Specialize(material);
+        return copy?.Shader;
     }
 }
 #endif

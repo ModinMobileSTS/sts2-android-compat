@@ -20,6 +20,19 @@ internal static class Program
         if (FirstRunJitProfile.MethodTokens.Distinct().Count() != FirstRunJitProfile.MethodTokens.Length)
             throw new InvalidOperationException("profile token selection is not deterministic/deduplicated");
 
+        if (FirstRunJitProfile.FirstPlayMethods(typeof(Program).Assembly).Any())
+            throw new InvalidOperationException("An unknown assembly was selected for game-specific warmup");
+        var named = FirstRunJitProfile.FirstPlayMethods(original).ToArray();
+        foreach (string starter in new[] { "Bash", "Neutralize", "FallingStar", "Zap", "Unleash", "FoolishShot" })
+            if (!named.Any(pair => pair.Entry.DeclaringType.Name == starter && pair.Entry.Name == "OnPlay" &&
+                pair.Target.Name == "MoveNext" && FirstRunJitProfile.IsSafeMethod(pair.Target, original)))
+                throw new InvalidOperationException($"Missing eligible first-play body for {starter}");
+        foreach (string power in new[] { "VulnerablePower", "WeakPower" })
+            if (!named.Any(pair => pair.Entry.Name == "Apply" && pair.Entry.IsGenericMethod &&
+                pair.Entry.GetGenericArguments()[0].Name == power && pair.Target.Name == "MoveNext" &&
+                !pair.Target.ContainsGenericParameters && FirstRunJitProfile.IsSafeMethod(pair.Target, original)))
+                throw new InvalidOperationException($"Missing closed Apply<{power}> body");
+
         MethodInfo first = null;
         int eligible = 0;
         foreach (int token in FirstRunJitProfile.MethodTokens)

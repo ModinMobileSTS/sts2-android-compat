@@ -26,7 +26,7 @@ internal static class RenderWarmupPatches
             ulong started = Time.GetTicksMsec();
             using var warmup = new RenderReplicaWarmup(owner, isActive: () => IsEnabled);
             var paths = new SortedSet<string>(AndroidStartupLoadingScreen.GetWarmupScenePathsForMode("full"), StringComparer.Ordinal);
-            CollectScenes("res://scenes/vfx", paths);
+            CollectResources("res://scenes/vfx", paths);
             int loaded = 0, failed = 0, missing = 0;
             foreach (string path in paths)
             {
@@ -103,7 +103,7 @@ internal static class RenderWarmupPatches
     private static bool Alive(Node node) => node != null && GodotObject.IsInstanceValid(node)
         && node.IsInsideTree() && !node.IsQueuedForDeletion();
 
-    private static void CollectScenes(string path, ISet<string> scenes)
+    internal static void CollectResources(string path, ISet<string> paths, bool materials = false)
     {
         using var directory = DirAccess.Open(path);
         if (directory == null)
@@ -111,11 +111,12 @@ internal static class RenderWarmupPatches
         foreach (string file in directory.GetFiles())
         {
             string logical = file.EndsWith(".remap", StringComparison.OrdinalIgnoreCase) ? file[..^6] : file;
-            if (logical.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase) || logical.EndsWith(".scn", StringComparison.OrdinalIgnoreCase))
-                scenes.Add(path + "/" + logical);
+            if (materials ? logical.EndsWith(".tres", StringComparison.OrdinalIgnoreCase)
+                : logical.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase) || logical.EndsWith(".scn", StringComparison.OrdinalIgnoreCase))
+                paths.Add(path + "/" + logical);
         }
         foreach (string child in directory.GetDirectories())
             if (!child.StartsWith(".", StringComparison.Ordinal))
-                CollectScenes(path + "/" + child, scenes);
+                CollectResources(path + "/" + child, paths, materials);
     }
 }

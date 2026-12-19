@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -22,6 +23,7 @@ internal static class Program
         if (!FirstRunJitProfile.IsCompatible(sts2))
             throw new InvalidOperationException($"Expected v0.115 sts2 MVID, got {sts2.ManifestModule.ModuleVersionId}.");
 
+        CheckGlesWarmupRecord();
         var harmony = new Harmony("sts2.pool-signal.strategy-test");
         try
         {
@@ -57,6 +59,101 @@ internal static class Program
         finally
         {
             harmony.UnpatchAll(harmony.Id);
+        }
+    }
+
+    private static void CheckGlesWarmupRecord()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        string suffix = $"/{new string('a', 64)}/{new string('b', 40)}.cache";
+        string particles = "ParticlesShaderGLES3" + suffix;
+        string canvas = "CanvasShaderGLES3" + suffix;
+        string copy = "ParticlesCopyShaderGLES3" + suffix;
+        string[] files = { particles, canvas, copy };
+        bool Publish() => GlesWarmupRecord.Publish(root, "driver-A", files);
+        bool Matches() => GlesWarmupRecord.Matches(root, "driver-A");
+
+        // The same mask is independent across both files and variants, but unique within one variant.
+        void WriteCache(string relative, params (ulong Mask, byte Payload)[][] variants)
+        {
+            string path = Path.Combine(root, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            using var writer = new BinaryWriter(File.Create(path));
+            writer.Write("GLSC"u8);
+            writer.Write(3);
+            writer.Write(variants.Length);
+            foreach (var variant in variants)
+            {
+                writer.Write(variant.Length);
+                foreach (var (mask, payload) in variant)
+                {
+                    writer.Write(mask);
+                    writer.Write(1);
+                    writer.Write(0x9130);
+                    writer.Write(payload);
+                }
+            }
+        }
+
+        try
+        {
+            WriteCache(particles, [(0, 1), (1UL << 32, 2)], [(0, 3)]);
+            WriteCache(canvas, [(0, 4)]);
+            WriteCache(copy, [(0, 5)]);
+            Require(!GlesWarmupRecord.Publish(root, "driver-A", [canvas, copy])
+                && !GlesWarmupRecord.Publish(root, "driver-A", [particles, copy]), "Copy cannot replace either required shader family.");
+            Require(!GlesWarmupRecord.Publish(root, "driver-A", [particles, canvas, "./" + copy]) && !Matches(),
+                "Noncanonical shader paths must not enter a warmup record.");
+            Require(Publish() && Matches(), "Complete GLSC coverage should survive publication.");
+            Require(!GlesWarmupRecord.Matches(root, "driver-B"), "A changed fingerprint must invalidate coverage.");
+            File.WriteAllBytes(Path.Combine(root, canvas.Replace('b', 'c')), [0]);
+            WriteCache(particles, [(1UL << 32, 2), (7, 6), (0, 1)], [(0, 3)]);
+            Require(Matches(), "Unregistered files and added or reordered specializations must not force a new warmup.");
+            WriteCache(particles, [(1UL << 32, 2), (7, 6), (0, 3)], [(0, 1)]);
+            Require(!Matches(), "Same-size binaries swapped between variants must invalidate coverage.");
+            WriteCache(particles, [(0, 1), (7, 2)], [(0, 3)]);
+            Require(!Matches(), "An unrelated mask cannot replace a registered specialization.");
+            WriteCache(particles, [(0, 1), (0, 2)]);
+            Require(!Publish(), "Duplicate masks within a variant must not be recorded.");
+            WriteCache(particles, [(0, 1)], []);
+            Require(!Publish(), "An empty variant must not be recorded.");
+            WriteCache(particles, [(0, 0)]);
+            Require(!Publish(), "An all-zero binary must not be recorded.");
+            WriteCache(particles, [(0, 1), (1UL << 32, 2)], [(0, 3)]);
+            Require(Matches(), "A failed publication must leave the last complete record intact.");
+            string copyPath = Path.Combine(root, copy);
+            WriteCache(copy, [(0, 6)]);
+            Require(!Matches(), "A one-byte change in a same-size registered cache must invalidate coverage.");
+            WriteCache(copy, [(0, 5)]);
+            using (var file = File.Open(copyPath, FileMode.Append))
+                file.WriteByte(1);
+            Require(!Publish() && !Matches(), "Trailing bytes cannot be treated as an extra specialization.");
+            using (var writer = new BinaryWriter(File.Create(copyPath)))
+            {
+                writer.Write("GLSC"u8);
+                writer.Write(3);
+                writer.Write(1);
+                writer.Write(1);
+                writer.Write(0UL);
+                writer.Write(0); // Godot writes only a zero length when it fails to obtain a binary.
+            }
+            Require(!Publish() && !Matches(), "A zero-length specialization is not a usable cache entry.");
+            WriteCache(copy, [(0, 5)]);
+            using (var file = File.OpenWrite(copyPath))
+                file.SetLength(file.Length - 1);
+            Require(!Matches() && !Publish(), "A partially written registered cache must invalidate coverage.");
+            File.Delete(copyPath);
+            Require(!Matches() && !Publish(), "A missing registered cache must invalidate coverage.");
+            Require(GlesWarmupRecord.Publish(root, "driver-A", [particles, canvas]) && Matches(),
+                "A new complete record must replace the old set without requiring copy shaders.");
+            string marker = Directory.GetFiles(root).Single();
+            using (var file = File.OpenWrite(marker))
+                file.SetLength(file.Length - 1);
+            Require(!Matches(), "An interrupted marker must not report completed warmup.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
         }
     }
 

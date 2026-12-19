@@ -1,11 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace STS2Mobile.Patches;
 
-// The profile was captured from the v0.115.0 first-run path (jitA/cpuB/cpuC).
-// Tokens are metadata identities, not names: this keeps the warmup reproducible
-// while refusing to guess when the shipped sts2 assembly changes.
+// First plays are selected by their stock method identities. The separate
+// first-run trace (jitA/cpuB/cpuC) is only valid for the exact v0.115.0 module.
 internal static class FirstRunJitProfile
 {
     internal static readonly Guid ModuleVersionId = new("6672e056-6803-48b0-bd60-8036a84e7fbd");
@@ -69,6 +70,126 @@ internal static class FirstRunJitProfile
         0x0600cfc3, 0x060096e8, 0x06005eec, 0x0600547e, 0x0600b12c, 0x0600d071,
         0x06003361, 0x06005eee, 0x0600c6af, 0x060067ad, 0x06005a5c, 0x0600c18f,
     };
+
+    // Keep the token gate (also used by other patches) strictly v0.115.0.
+    internal static bool SupportsFirstPlay(Assembly assembly)
+    {
+        Guid module = assembly.ManifestModule.ModuleVersionId;
+        return (module == ModuleVersionId ||
+                module == new Guid("5ea39e07-070b-4c4e-a0a4-4ba0e29ff9a5") || // 0.114.0
+                module == new Guid("9d417b39-1d40-4fc7-b993-28acdc29e151")) && // 0.113.1
+            string.Equals(assembly.GetName().Name, "sts2", StringComparison.Ordinal);
+    }
+
+    private const string Core = "MegaCrit.Sts2.Core.";
+    private const BindingFlags Declared = BindingFlags.DeclaredOnly | BindingFlags.Instance |
+        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+    // The character has not been selected yet. Resolve the six stock decks
+    // without constructing models, reading StartingDeck or walking mod types.
+    private static readonly string[] Starters =
+    {
+        "StrikeIronclad", "DefendIronclad", "Bash",
+        "StrikeSilent", "DefendSilent", "Neutralize", "Survivor",
+        "StrikeRegent", "DefendRegent", "FallingStar", "Venerate",
+        "StrikeNecrobinder", "DefendNecrobinder", "Bodyguard", "Unleash",
+        "StrikeDefect", "DefendDefect", "Zap", "Dualcast",
+        "StrikeFool", "DefendFool", "FoolishShot",
+    };
+
+    // Complement the existing attack execution, Damage and PlayVfx warmup.
+    // These are declared methods only, including both GainBlock/Attack overloads.
+    private static readonly (string Type, string[] Names)[] Shared =
+    {
+        ("Commands.CreatureCmd", new[] { "GainBlock", "ApplyDamageResults" }),
+        ("Nodes.Vfx.NPowerAppliedVfx", new[] { "StartVfx" }),
+        ("Nodes.Vfx.NBlockSparkVfx", new[] { "FlashAndFree" }),
+        ("Nodes.Vfx.NHitSparkVfx", new[] { "FlashAndFree" }),
+        ("Nodes.Vfx.NThinSliceVfx", new[] { "SelfDestruct" }),
+        ("Commands.VfxCmd", new[] { "GetSideCenter" }),
+        ("Commands.DamageCmd", new[] { "Attack" }),
+        ("Commands.Builders.AttackCommand", new[] { "FromCard", "Targeting", "WithHitFx", "CreateContextAsync", "FromOsty", "FromArrow" }),
+        ("Entities.Creatures.Creature", new[] { "DamageBlockInternal", "LoseHpInternal", "GainBlockInternal", "ApplyPowerInternal", "InvokePowerModified" }),
+        ("Hooks.Hook", new[] { "BeforePowerAmountChanged", "ModifyPowerAmountGiven", "ModifyPowerAmountReceived",
+            "AfterModifyingPowerAmountGiven", "AfterModifyingPowerAmountReceived", "AfterPowerAmountChanged",
+            "BeforeBlockGained", "ModifyBlock", "AfterModifyingBlockAmount", "AfterBlockGained",
+            "ModifyDamageInternal", "AfterModifyingDamageAmount", "ModifyHpLost", "AfterModifyingHpLostBeforeOsty",
+            "AfterModifyingHpLostAfterOsty", "AfterDamageGiven" }),
+    };
+
+    private static readonly (string Type, string[] Names)[] Specials =
+    {
+        ("Commands.PlayerCmd", new[] { "GainStars" }),
+        ("Commands.OstyCmd", new[] { "Summon" }),
+        ("Commands.OrbCmd", new[] { "Channel", "EvokeNext", "Evoke" }),
+        ("Commands.CardSelectCmd", new[] { "FromHandForDiscard", "FromHand" }),
+        ("Commands.CardCmd", new[] { "Discard", "DiscardAndDraw" }),
+        ("Commands.ArrowCmd", new[] { "ShootArrowAtTarget", "TryShootArrow", "ImpaleTarget" }),
+    };
+
+    private static IEnumerable<MethodInfo> Commands(Assembly assembly, (string Type, string[] Names)[] groups)
+    {
+        foreach (var (path, names) in groups)
+        {
+            Type type = assembly.GetType(Core + path);
+            if (type == null) continue;
+            foreach (string name in names)
+            foreach (MethodInfo method in type.GetMember(name, MemberTypes.Method, Declared))
+            {
+                if (!method.IsGenericMethodDefinition)
+                {
+                    yield return method;
+                    continue;
+                }
+
+                // Bash, Neutralize and Falling Star use the single-target overload,
+                // not Apply<T>(..., IEnumerable<Creature>, ...). Zap channels Lightning.
+                if (path == "Commands.PowerCmd" && name == "Apply" &&
+                    method.GetParameters()[1].ParameterType.FullName == Core + "Entities.Creatures.Creature")
+                {
+                    yield return method.MakeGenericMethod(assembly.GetType(Core + "Models.Powers.VulnerablePower"));
+                    yield return method.MakeGenericMethod(assembly.GetType(Core + "Models.Powers.WeakPower"));
+                }
+                else if (path == "Commands.OrbCmd" && name == "Channel")
+                    yield return method.MakeGenericMethod(assembly.GetType(Core + "Models.Orbs.LightningOrb"));
+            }
+        }
+    }
+
+    private static IEnumerable<MethodInfo> FirstPlayEntries(Assembly assembly)
+    {
+        foreach (var method in Commands(assembly, new[] { ("Commands.PowerCmd", new[] { "Apply", "ModifyAmount", "FindExistingInstanceForStacking" }) }))
+            yield return method;
+        Type[] signature = { assembly.GetType(Core + "GameActions.Multiplayer.PlayerChoiceContext"),
+            assembly.GetType(Core + "Entities.Cards.CardPlay") };
+        foreach (string name in Starters)
+        {
+            Type type = assembly.GetType(Core + "Models.Cards." + name);
+            MethodInfo method = type?.GetMethod("OnPlay", Declared, null, signature, null);
+            if (method != null) yield return method;
+        }
+        foreach (var method in Commands(assembly, Shared))
+            yield return method;
+        foreach (var method in Commands(assembly, Specials))
+            yield return method;
+    }
+
+    internal static IEnumerable<(MethodInfo Entry, MethodInfo Target)> FirstPlayMethods(Assembly assembly)
+    {
+        if (!SupportsFirstPlay(assembly)) yield break;
+        foreach (MethodInfo entry in FirstPlayEntries(assembly))
+        {
+            yield return (entry, entry);
+            // The state machine has its own generic definition, even for a
+            // closed Apply<T>. Never guess compiler-generated names or ordinals.
+            Type state = entry.GetCustomAttribute<AsyncStateMachineAttribute>(false)?.StateMachineType;
+            if (state == null || state.DeclaringType != entry.DeclaringType) continue;
+            if (state.IsGenericTypeDefinition)
+                state = state.MakeGenericType(entry.GetGenericArguments());
+            MethodInfo body = state.GetMethod(nameof(IAsyncStateMachine.MoveNext), Declared);
+            if (body != null) yield return (entry, body);
+        }
+    }
 
     internal static bool IsCompatible(Assembly assembly)
     {

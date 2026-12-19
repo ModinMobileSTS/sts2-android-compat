@@ -174,9 +174,40 @@ internal static class FirstRunJitProfile
             yield return method;
     }
 
+    // The first turn checksum uses a distinct generic writer for every
+    // nested value type. Resolve the actual v115 packet contracts; never
+    // construct a game, serialize a dummy packet or advance the tracker.
+    private static IEnumerable<MethodInfo> PacketMethods(Assembly assembly)
+    {
+        var writer = assembly.GetType(Core + "Multiplayer.Serialization.PacketWriter");
+        var state = assembly.GetType(Core + "Entities.Multiplayer.NetFullCombatState");
+        var replay = assembly.GetType(Core + "Multiplayer.Replay.CombatReplay");
+        var packet = assembly.GetType(Core + "Multiplayer.Serialization.IPacketSerializable");
+        var list = writer.GetMethod("WriteList", Declared);
+        var write = writer.GetMethod("Write", Declared);
+        foreach (Type type in state.GetNestedTypes(BindingFlags.Public))
+        {
+            if (!type.IsValueType || !packet.IsAssignableFrom(type)) continue;
+            yield return list.MakeGenericMethod(type);
+            yield return write.MakeGenericMethod(type);
+            yield return type.GetMethod("Serialize", Declared);
+        }
+        foreach (var type in new[] { state, replay })
+            yield return type.GetMethod("Serialize", Declared);
+        foreach (var field in replay.GetFields(BindingFlags.Public | BindingFlags.Instance))
+        {
+            var type = field.FieldType;
+            if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(List<>)) continue;
+            var element = type.GetGenericArguments()[0];
+            if (packet.IsAssignableFrom(element)) yield return list.MakeGenericMethod(element);
+        }
+    }
+
     internal static IEnumerable<(MethodInfo Entry, MethodInfo Target)> FirstPlayMethods(Assembly assembly)
     {
         if (!SupportsFirstPlay(assembly)) yield break;
+        if (IsCompatible(assembly))
+            foreach (var method in PacketMethods(assembly)) yield return (method, method);
         foreach (MethodInfo entry in FirstPlayEntries(assembly))
         {
             yield return (entry, entry);

@@ -42,10 +42,10 @@ internal sealed class GlesProgramWarmup
     {
         if (_engine == null || __1.Length is < 2 or > 4 || ReferenceEquals(__1[1], AssetSets.MainMenuSet)
             || !PreloadManager.Enabled || !AndroidSettingsBridge.GetBool("preload_runtime_enabled", true)) return;
-        __result = PrepareLoadedAsync(__result, __0, __1[^1]);
+        __result = PrepareLoadedAsync(__result, __0, __1[^1], __1.Length == 2 && ReferenceEquals(__1[0], AssetSets.CommonAssets));
     }
 
-    private static async Task<AssetLoadingSession> PrepareLoadedAsync(Task<AssetLoadingSession> loading, string phase, IEnumerable<string> paths)
+    private static async Task<AssetLoadingSession> PrepareLoadedAsync(Task<AssetLoadingSession> loading, string phase, IEnumerable<string> paths, bool enteringRun)
     {
         var session = await loading;
         await session.WaitForCompletion();
@@ -55,6 +55,11 @@ internal sealed class GlesProgramWarmup
             var inputs = new List<string>();
             foreach (string path in paths)
                 if (IsInput(path) && ResourceLoader.HasCached(path)) inputs.Add(path);
+            // The disk scan uses temporary materials. Bind the actual common
+            // emitters once alongside the character set, before the first hit.
+            if (enteringRun)
+                foreach (string path in LifecycleAndPerformancePatches.PinnedCombatEffects)
+                    if (ResourceLoader.HasCached(path) && !inputs.Contains(path)) inputs.Add(path);
             if (inputs.Count != 0) await pass.RunAsync(phase, inputs, null, false);
         }
         catch (Exception error)

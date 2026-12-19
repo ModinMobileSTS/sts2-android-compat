@@ -33,6 +33,11 @@ internal static class Program
                 !pair.Target.ContainsGenericParameters && FirstRunJitProfile.IsSafeMethod(pair.Target, original)))
                 throw new InvalidOperationException($"Missing closed Apply<{power}> body");
 
+        foreach (string listType in new[] { "CreatureState", "CombatPileState", "CardState", "PlayerState", "CombatReplayEvent", "ReplayChecksumData" })
+            if (!named.Any(pair => pair.Target.Name == "WriteList" && !pair.Target.ContainsGenericParameters &&
+                pair.Target.GetGenericArguments()[0].Name == listType && FirstRunJitProfile.IsSafeMethod(pair.Target, original)))
+                throw new InvalidOperationException($"Missing closed packet writer for {listType}");
+
         MethodInfo first = null;
         int eligible = 0;
         foreach (int token in FirstRunJitProfile.MethodTokens)

@@ -63,6 +63,9 @@ public static class LifecycleAndPerformancePatches
         "res://scenes/vfx/vfx_attack_slash.tscn",
         "res://scenes/vfx/vfx_attack_blunt.tscn",
     };
+    internal static IEnumerable<string> PinnedCombatEffects => AndroidRuntimePinnedAssetPaths.Where(
+        static path => path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal));
+
     // Publish a new snapshot only when pinning new resources, not on every room change.
     private static volatile HashSet<string> _protectedPaths = AndroidRuntimePinnedAssetPaths;
     private static int _postPreloadMissCount;

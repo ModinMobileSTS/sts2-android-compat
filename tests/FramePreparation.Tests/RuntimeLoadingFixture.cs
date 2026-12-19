@@ -13,6 +13,7 @@ public class AssetLoadingSession
     private readonly Queue<string> _finalizing = new();
     private readonly Queue<string> _vfxScenes = new();
     private string _vfxPath;
+    private bool _vfxLoading;
     private readonly TaskCompletionSource<bool> _completion = new();
     public readonly Dictionary<string, Resource> Loaded = new();
     public readonly List<string> Errors = new();
@@ -68,7 +69,7 @@ public class AssetLoadingSession
     }
     private void ProcessVfxQueue()
     {
-        if (_vfxPath != null)
+        if (_vfxLoading)
         {
             var status = ResourceLoader.LoadThreadedGetStatus(_vfxPath);
             if (status == ResourceLoader.ThreadLoadStatus.InProgress) return;
@@ -76,11 +77,13 @@ public class AssetLoadingSession
             if (result == null) Errors.Add(_vfxPath);
             else Loaded.Add(_vfxPath, result);
             _vfxPath = null;
+            _vfxLoading = false;
             return;
         }
         while (_vfxScenes.TryDequeue(out var path))
         {
-            if (ResourceLoader.LoadThreadedRequest(path) == Error.Ok) { _vfxPath = path; break; }
+            if (Loaded.ContainsKey(path)) continue;
+            if (ResourceLoader.LoadThreadedRequest(path) == Error.Ok) { _vfxLoading = true; _vfxPath = path; break; }
             Errors.Add(path);
         }
     }

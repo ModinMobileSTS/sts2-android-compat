@@ -134,6 +134,7 @@ public partial class Main
         const string root = "user://runtime-budget";
         DirAccess.MakeDirRecursiveAbsolute(ProjectSettings.GlobalizePath(root + "/vfx"));
         var paths = new List<string>();
+        var batches = new[] { new List<string>(), new List<string>() };
         var cached = new List<Resource>();
         try
         {
@@ -143,6 +144,19 @@ public partial class Main
                 paths.Add(path);
                 using (var file = FileAccess.Open(path, FileAccess.ModeFlags.Write)) file.StoreString("[gd_resource type=\"Gradient\" format=3]\n[resource]\n");
                 cached.Add(ResourceLoader.Load(path));
+            }
+            // Two independent sessions must consume one frame budget together;
+            // otherwise a caller that starts a second preload can double the
+            // main-thread work while the first session is still draining.
+            for (int batch = 0; batch < batches.Length; batch++)
+            {
+                for (int i = 0; i < 32; i++)
+                {
+                    string path = $"{root}/batch-{batch}-{i}.tres";
+                    batches[batch].Add(path);
+                    using (var file = FileAccess.Open(path, FileAccess.ModeFlags.Write)) file.StoreString("[gd_resource type=\"Gradient\" format=3]\n[resource]\n");
+                    cached.Add(ResourceLoader.Load(path));
+                }
             }
             string vfx = root + "/vfx/native.tscn";
             paths.Add(vfx);
@@ -165,12 +179,50 @@ public partial class Main
             Require(session.Loaded.Count == 33 && session.Loaded[vfx] is PackedScene && session.Errors.SequenceEqual(new[] { broken }),
                 "Deferral must preserve successful resources, serial VFX and observable loading errors.");
             foreach (var resource in session.Loaded.Values) resource.Dispose();
-            GD.Print("PASS: repeated same-frame budget, eventual complete resources, VFX serialization and native failure path.");
+
+            var duplicateVfx = new AssetLoadingSession(Enumerable.Repeat(vfx, 20));
+            for (int frame = 0; frame < 300 && !duplicateVfx.Completion.IsCompleted; frame++)
+            {
+                await Frame();
+                int before = duplicateVfx.Pending;
+                for (int i = 0; i < 30; i++) duplicateVfx.Process();
+                Require(before - duplicateVfx.Pending <= 8, "Cached VFX must pay per dequeue, not per loop invocation.");
+            }
+            Require(duplicateVfx.Completion.IsCompleted && duplicateVfx.Loaded[vfx] is PackedScene && duplicateVfx.Errors.Count == 0,
+                "Serial VFX polling and duplicate cache hits must eventually drain.");
+            duplicateVfx.Loaded[vfx].Dispose();
+
+            var firstBatch = new AssetLoadingSession(batches[0]);
+            var secondBatch = new AssetLoadingSession(batches[1]);
+            for (int i = 0; i < 30; i++)
+            {
+                firstBatch.Process();
+                secondBatch.Process();
+            }
+            Require(firstBatch.Pending > 0 && secondBatch.Pending > 0,
+                "A second resource session must not be allowed to complete inline with the first frame.");
+            for (int frame = 0; frame < 300 && (!firstBatch.Completion.IsCompleted || !secondBatch.Completion.IsCompleted); frame++)
+            {
+                await Frame();
+                int before = firstBatch.Loaded.Count + secondBatch.Loaded.Count;
+                firstBatch.Process();
+                secondBatch.Process();
+                Require(firstBatch.Loaded.Count + secondBatch.Loaded.Count - before <= 8,
+                    "Independent resource sessions must share the per-frame finalization quota.");
+            }
+            Require(firstBatch.Completion.IsCompleted && secondBatch.Completion.IsCompleted
+                && firstBatch.Loaded.Count == 32 && secondBatch.Loaded.Count == 32,
+                "Shared resource budgets must eventually drain every independent session.");
+            foreach (var resource in firstBatch.Loaded.Values) resource.Dispose();
+            foreach (var resource in secondBatch.Loaded.Values) resource.Dispose();
+            GD.Print("PASS: repeated same-frame budget, shared-session batching, eventual complete resources, VFX serialization and native failure path.");
         }
         finally
         {
             foreach (var resource in cached) resource.Dispose();
             foreach (string path in paths) DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(path));
+            foreach (var batch in batches)
+                foreach (string path in batch) DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(path));
             DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(root + "/vfx"));
             DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(root));
         }
@@ -186,6 +238,11 @@ public partial class Main
     private static async Task CheckRuntimeResidency(Harmony harmony)
     {
         RunEntryCollection.Install(harmony, typeof(EntryAssets));
+        var tree = (SceneTree)Engine.GetMainLoop();
+        var synchronousRoom = EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        Require(!synchronousRoom.IsCompleted, "A synchronously completed preload must still yield before room construction.");
+        await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        Require(synchronousRoom.IsCompletedSuccessfully, "A synchronous preload boundary must complete on the next Godot frame.");
         await EntryAssets.LoadActAssets(); // Compile before measuring the short pair.
         int start = GC.CollectionCount(GC.MaxGeneration);
         await EntryAssets.LoadRunAssets();
@@ -209,7 +266,6 @@ public partial class Main
         // Godot drains Task.Yield continuations after rendering, unlike
         // the loader completing inline in a node's Process notification.
         await Task.Yield();
-        var tree = (SceneTree)Engine.GetMainLoop();
         var drawn = Engine.GetFramesDrawn();
         pending = new TaskCompletionSource();
         room = EntryAssets.LoadRoomAssets(pending.Task);
@@ -227,6 +283,18 @@ public partial class Main
         pending.SetException(error);
         try { await room; throw new Exception("Room setup must propagate preload failures."); }
         catch (InvalidOperationException ex) when (ex == error) { }
+
+        var syncError = new InvalidOperationException("synchronous asset failed");
+        var failedSync = EntryAssets.LoadRoomAssets(Task.FromException(syncError));
+        Require(failedSync.IsFaulted, "A synchronously failed preload must not be converted into a frame wait.");
+        try { await failedSync; throw new Exception("Synchronous room failures must propagate."); }
+        catch (InvalidOperationException ex) when (ex == syncError) { }
+        var canceledSource = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        canceledSource.SetCanceled();
+        var canceledSync = EntryAssets.LoadRoomAssets(canceledSource.Task);
+        Require(canceledSync.IsCanceled, "A synchronously canceled preload must retain cancellation semantics.");
+        try { await canceledSync; throw new Exception("Synchronous room cancellation must propagate."); }
+        catch (TaskCanceledException) { }
 
         using var image = Image.CreateEmpty(512, 512, false, Image.Format.Rgba8);
         image.Fill(Colors.OrangeRed);

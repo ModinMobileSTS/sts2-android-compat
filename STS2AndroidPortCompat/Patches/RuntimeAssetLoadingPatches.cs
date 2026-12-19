@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
@@ -15,10 +14,10 @@ namespace STS2Mobile.Patches;
 // Yield only before removing the next item, never by pretending a queue is empty.
 internal static class RuntimeAssetLoadingPatches
 {
-    private static readonly ConditionalWeakTable<AssetLoadingSession, Budget> Budgets = new();
     private static Harmony _harmony;
     private static bool _installed;
     private static readonly string[] Phases = { "FinalizeLoading", "ProcessLoadingQueue", "CheckLoadingStatus", "ProcessVfxQueue" };
+    private static readonly FrameBudget SharedBudget = new();
 
     internal static void Apply(Harmony harmony)
     {
@@ -35,10 +34,16 @@ internal static class RuntimeAssetLoadingPatches
             var methods = Phases.Select(name => AccessTools.DeclaredMethod(typeof(AssetLoadingSession), name)
                 ?? throw new MissingMethodException(typeof(AssetLoadingSession).FullName, name)).ToArray();
             foreach (var method in methods) Validate(method, PatchProcessor.GetOriginalInstructions(method));
+            if (AccessTools.DeclaredField(typeof(AssetLoadingSession), "_vfxLoading")?.FieldType != typeof(bool))
+                throw new MissingFieldException(typeof(AssetLoadingSession).FullName, "_vfxLoading");
+            SharedBudget.BindEngine();
             foreach (var method in methods)
-                _harmony.Patch(method, transpiler: new HarmonyMethod(typeof(RuntimeAssetLoadingPatches), nameof(Transpiler)));
-            _harmony.Patch(methods[3], prefix: new HarmonyMethod(typeof(RuntimeAssetLoadingPatches), nameof(VfxPrefix)));
-            PatchHelper.Log("Runtime resource sessions budgeted: 2ms cooperative frame budget, at most 8 items per phase; original completion and failures retained.");
+            {
+                _harmony.Patch(method,
+                    prefix: method.Name == "ProcessVfxQueue" ? new HarmonyMethod(typeof(RuntimeAssetLoadingPatches), nameof(VfxPrefix)) : null,
+                    transpiler: new HarmonyMethod(typeof(RuntimeAssetLoadingPatches), nameof(Transpiler)));
+            }
+            PatchHelper.Log("Runtime resource sessions share a cooperative frame budget: up to 2ms, 24 items, eight per phase with a reserved first item.");
 #if STS2_TARGET_1130
             var loader = typeof(AssetLoadingSession).Assembly;
             if (loader.ManifestModule.ModuleVersionId == new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd")) // 0.115.0
@@ -75,6 +80,8 @@ internal static class RuntimeAssetLoadingPatches
         Validate(__originalMethod, code);
         int before = FindDequeue(code) - 3;
         int phase = Array.IndexOf(Phases, __originalMethod.Name);
+        var queueField = code[before + 1].operand as FieldInfo
+            ?? throw new InvalidOperationException($"Unknown resource queue field: {__originalMethod}");
         var proceed = generator.DefineLabel();
         var first = new CodeInstruction(OpCodes.Ldarg_0);
         first.labels.AddRange(code[before].labels);
@@ -83,6 +90,9 @@ internal static class RuntimeAssetLoadingPatches
         code.InsertRange(before, new[]
         {
             first,
+            new CodeInstruction(OpCodes.Ldfld, queueField),
+            new CodeInstruction(OpCodes.Callvirt, AccessTools.PropertyGetter(typeof(Queue<string>), nameof(Queue<string>.Count))),
+            new CodeInstruction(OpCodes.Brfalse, proceed),
             new CodeInstruction(OpCodes.Ldc_I4, phase),
             new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(RuntimeAssetLoadingPatches), nameof(Allow))),
             new CodeInstruction(OpCodes.Brtrue, proceed),
@@ -91,61 +101,72 @@ internal static class RuntimeAssetLoadingPatches
         return code;
     }
 
-    private static bool VfxPrefix(AssetLoadingSession __instance) => Allow(__instance, 3);
-    private static bool Allow(AssetLoadingSession session, int phase) => Budgets.GetValue(session, static _ => new Budget()).Take(phase);
+    // Polling an in-flight VFX never reaches TryDequeue. Charge just that branch
+    // here; cache hits and failed requests inside the loop each pay at dequeue.
+    private static bool VfxPrefix(bool ____vfxLoading) => !____vfxLoading || Allow(3);
+    private static bool Allow(int phase) => SharedBudget.Take(phase);
 
-    private struct FrameBudget
+    private sealed class FrameBudget
     {
-        private ulong _frame;
-        private ulong _started;
+        private const int MaximumItems = 24;
+        private const int MaximumPerPhase = 8;
+        private readonly int[] _phaseItems = new int[Phases.Length];
+        private GodotObject _engine;
+        private StringName _budgetMethod;
+        private ulong _frame = ulong.MaxValue;
+        private ulong _deadline;
         private int _items;
-        private readonly int _maximumItems;
+        private int _startedPhases;
 
-        internal FrameBudget(int maximumItems)
+        internal void BindEngine()
         {
-            _frame = Engine.GetProcessFrames();
-            _started = Time.GetTicksUsec();
-            _items = 0;
-            _maximumItems = maximumItems;
+            // No Godot wrappers during early static initialization. The paired
+            // renderer knows how much of this frame other nodes already spent.
+            const string method = "_sts2_loading_budget_usec";
+            var engine = Engine.GetSingleton("Engine");
+            if (engine.HasMethod(method))
+            {
+                _engine = engine;
+                _budgetMethod = new StringName(method);
+            }
         }
 
-        internal bool TryBeginItem(ulong frame)
+        internal bool Take(int phase)
         {
-            ResetForFrame(frame);
-            if (_items >= _maximumItems || Time.GetTicksUsec() - _started >= 2000)
+            ResetForFrame(Engine.GetProcessFrames());
+            ref int phaseItems = ref _phaseItems[phase];
+            if (phaseItems >= MaximumPerPhase)
                 return false;
+            // Reserve one operation for every phase. A large finalization or request
+            // queue must not prevent status/VFX progress in the same frame.
+            if (phaseItems == 0)
+                _startedPhases++;
+            else if (_items >= MaximumItems - (Phases.Length - _startedPhases)
+                || Time.GetTicksUsec() >= _deadline)
+            {
+                return false;
+            }
+            phaseItems++;
             _items++;
             return true;
         }
 
         private void ResetForFrame(ulong frame)
         {
-            if (frame == _frame) return;
+            if (frame == _frame)
+                return;
             _frame = frame;
-            _started = Time.GetTicksUsec();
-            _items = 0;
-        }
-    }
-    private sealed class Budget
-    {
-        private ulong _frame = ulong.MaxValue;
-        private int _finalized, _requested, _checked, _vfx;
-        private FrameBudget _time = new(24);
-
-        internal bool Take(int phase)
-        {
-            ulong frame = Engine.GetProcessFrames();
-            if (frame != _frame)
+            _deadline = Time.GetTicksUsec();
+            if (_budgetMethod != null)
             {
-                _frame = frame;
-                _finalized = _requested = _checked = _vfx = 0;
+                using var budget = _engine.Call(_budgetMethod);
+                _deadline += budget.AsUInt64();
             }
-            // Separate item quotas let status checks run even when a large request
-            // queue is present. All phases still share the same 2ms wall budget.
-            ref int count = ref (phase == 0 ? ref _finalized : ref phase == 1 ? ref _requested : ref phase == 2 ? ref _checked : ref _vfx);
-            if (count >= 8 || !_time.TryBeginItem(frame)) return false;
-            count++;
-            return true;
+            else
+                _deadline += 2000;
+            _items = 0;
+            _startedPhases = 0;
+            Array.Clear(_phaseItems, 0, _phaseItems.Length);
         }
     }
 }

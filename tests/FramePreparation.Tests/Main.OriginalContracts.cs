@@ -27,6 +27,8 @@ public partial class Main
                 }
             }
             var session = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Assets.AssetLoadingSession");
+            Require(session.Fields.Any(f => f.Name == "_vfxLoading" && f.FieldType.FullName == "System.Boolean"),
+                $"Unsupported VFX poll state: {path}");
             foreach (string name in new[] { "FinalizeLoading", "ProcessLoadingQueue", "CheckLoadingStatus", "ProcessVfxQueue" })
             {
                 var method = session.Methods.Single(candidate => candidate.Name == name);

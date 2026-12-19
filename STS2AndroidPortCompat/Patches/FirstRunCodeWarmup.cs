@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Godot;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
 #if STS2_TARGET_1130
 using MegaCrit.Sts2.Core.Saves;
@@ -94,7 +96,7 @@ internal static class FirstRunCodeWarmup
         if (method.IsAbstract || method.ContainsGenericParameters)
             return;
         // RuntimeHelpers.PrepareMethod on .NET 9 Mono validates the handle but
-        // doesn't compile it. Request the managed entry point, never invoke it.
+        // does not compile it. Request the managed entry point, never invoke it.
         _ = method.MethodHandle.GetFunctionPointer();
     }
 
@@ -169,15 +171,74 @@ internal static class FirstRunCodeWarmup
              path.StartsWith("res://scenes/cards/", StringComparison.Ordinal));
     }
 
+    [DllImport("libmonosgen-2.0.so", EntryPoint = "mono_sts2_warm_token_v1")]
+    private static extern void SetWarmToken(int token);
+
+    private static async Task WarmCapturedProfileAsync(SceneTree tree)
+    {
+        var assembly = typeof(AssetLoadingSession).Assembly;
+        if (!FirstRunJitProfile.IsCompatible(assembly)) return;
+        var engine = Engine.GetSingleton("Engine");
+        using var offer = new StringName("_sts2_offer_after_swap");
+        if (!engine.HasMethod(offer)) return;
+        try { SetWarmToken(0); }
+        catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException)
+        {
+            PatchHelper.Log("Captured JIT profile requires the paired Mono VM.");
+            return;
+        }
+
+        int index = 0, prepared = 0, submitted = 0;
+        ulong started = Time.GetTicksUsec();
+        bool Pending() => index < FirstRunJitProfile.MethodTokens.Length && prepared < 72 && Time.GetTicksUsec() - started < 750_000;
+        void Slice(long budget)
+        {
+            ulong slice = Time.GetTicksUsec();
+            while (Pending() && Time.GetTicksUsec() - slice < (ulong)budget)
+            {
+                int token = FirstRunJitProfile.MethodTokens[index++];
+                MethodInfo method = FirstRunJitProfile.Resolve(assembly, token);
+                if (!FirstRunJitProfile.IsSafeMethod(method, assembly) || Harmony.GetPatchInfo(method)?.Owners.Count > 0) continue;
+                try
+                {
+                    SetWarmToken(token);
+                    try { Compile(method); }
+                    finally { SetWarmToken(0); }
+                    prepared++;
+                }
+                catch (Exception error) when (error is NotSupportedException or InvalidProgramException or MemberAccessException or ArgumentException)
+                {
+                    PatchHelper.Log($"Captured JIT profile token 0x{token:x8} skipped: {error.Message}");
+                }
+            }
+        }
+
+        // The callback only prepares methods. Continue startup from ProcessFrame,
+        // never from JNI. A dropped swap or a saturated GPU cannot stall startup.
+        using var work = Variant.From(Callable.From<long>(Slice));
+        while (Pending())
+        {
+            int before = index;
+            using var queued = engine.Call(offer, work);
+            if (queued.AsBool())
+            {
+                await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+                if (index != before) { submitted++; continue; }
+            }
+            Slice(2000);
+            await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        }
+        PatchHelper.Log($"First-run JIT profile: prepared={prepared} scanned={index} post_swap_slices={submitted} elapsed={(Time.GetTicksUsec() - started) / 1000}ms.");
+    }
+
     internal static async Task RunAsync(AndroidStartupLoadingScreen screen)
     {
         const BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.NonPublic | BindingFlags.Instance;
         var assembly = typeof(AssetLoadingSession).Assembly;
         var tree = (SceneTree)Engine.GetMainLoop();
         int compiled = 0;
+        await WarmCapturedProfileAsync(tree);
         ulong started = Time.GetTicksUsec(), slice = started;
-        // GetFunctionPointer can trigger type initialization on Mono. Stay on
-        // the Godot thread, after ModelDb and the main menu have initialized.
         for (int index = 0; index < Scripts.Length; index++)
         {
             var (path, operations) = Scripts[index];

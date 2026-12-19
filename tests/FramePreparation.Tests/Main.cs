@@ -30,6 +30,7 @@ public partial class Main : Node
             await CheckRenderWarmup();
             await CheckVfxReuse();
             await CheckExpandedVfxReuse();
+            CheckPoolSignals();
             await CheckRuntimeBudgets();
             await CheckRuntimeResidency(harmony);
             await CheckMenuLayoutRoundTrip();

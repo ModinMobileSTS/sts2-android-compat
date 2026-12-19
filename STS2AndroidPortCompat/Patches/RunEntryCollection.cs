@@ -24,9 +24,10 @@ internal static class RunEntryCollection
             return;
         harmony.Patch(run, transpiler: new HarmonyMethod(typeof(RunEntryCollection), nameof(ReplaceRun)));
         harmony.Patch(act, transpiler: new HarmonyMethod(typeof(RunEntryCollection), nameof(ReplaceAct)));
-        // AssetLoadingSession completes inline in NAssetLoader._Process. Avoid
-        // building the map or combat scene in the same frame as a full GC.
-        foreach (string name in new[] { "LoadActAssets", "LoadRoomAssets" })
+        // AssetLoadingSession can complete inline in NAssetLoader._Process, and
+        // cache hits can complete the async method synchronously. Keep every
+        // successful preload boundary ahead of map/room scene construction.
+        foreach (string name in new[] { "LoadRunAssets", "LoadActAssets", "LoadRoomAssets" })
         {
             var method = AccessTools.DeclaredMethod(preloadManager, name);
             if (method?.ReturnType == typeof(Task) && Harmony.GetPatchInfo(method)?.Owners.Count is not > 0)
@@ -43,19 +44,22 @@ internal static class RunEntryCollection
 
     private static void AfterLoad(ref Task __result)
     {
-        if (!__result.IsCompleted && OS.GetThreadCallerId() == OS.GetMainThreadId())
-            __result = FinishAfterCollection(__result, GC.CollectionCount(GC.MaxGeneration));
+        if (OS.GetThreadCallerId() != OS.GetMainThreadId() || __result.IsFaulted || __result.IsCanceled)
+            return;
+        // Do not special-case an already completed task: cache hits otherwise let
+        // synchronous room setup share the frame with the final preload/GC.
+        __result = FinishAfterCollection(__result);
     }
 
-    private static async Task FinishAfterCollection(Task loading, int before)
+    private static async Task FinishAfterCollection(Task loading)
     {
         await loading;
-        if (before == GC.CollectionCount(GC.MaxGeneration) || Engine.GetMainLoop() is not SceneTree tree)
+        if (Engine.GetMainLoop() is not SceneTree tree)
             return;
 
-        // Mono's dispatcher can resume a loader *after* draw. In that case
-        // the next ProcessFrame still precedes the first draw since GC.
-        // Bound the extra yield so suppressed rendering cannot stall a load.
+        // Mono's dispatcher can resume a loader *after* draw. The first
+        // ProcessFrame then precedes the first visible draw, so retain the
+        // existing draw-boundary check while also covering synchronous cache hits.
         var drawn = Engine.GetFramesDrawn();
         await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
         if (drawn == Engine.GetFramesDrawn())

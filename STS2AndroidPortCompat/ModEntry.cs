@@ -149,6 +149,8 @@ public static class ModEntry
 #if STS2_TARGET_1130
         ApplyPatchGroup("Android map segment indexing", () => MapSegmentPatches.Apply(_harmony));
         ApplyPatchGroup("Android GLES floor particles", () => FloorParticlePatches.Apply(_harmony));
+        ApplyPatchGroup("Android card pool connections", () => PoolSignalPatches.Apply(_harmony));
+        ApplyPatchGroup("Android replay buffer", () => ReplayBufferPatches.Apply(_harmony));
 #endif
 
         ApplyPatchGroup("LAN/mod-loader diagnostic patches", () =>

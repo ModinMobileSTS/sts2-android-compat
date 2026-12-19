@@ -174,28 +174,37 @@ internal sealed class GlesProgramWarmup
         }
         using Variant seen = keys == null ? default : keys;
         int done = 0;
-        foreach (string path in paths)
+        Godot.Collections.Array pending = null;
+        try
         {
-            using var source = _engine.Call(_inputs, path, startup, seen);
-            if (source.VariantType == Variant.Type.Nil)
+            foreach (string path in paths)
             {
-                if (startup) Miss(path);
-                continue;
-            }
-            using var materials = source.AsGodotArray();
-            for (int i = 0; i < materials.Count; i += 2)
-            {
-                using var mode = materials[i];
-                using var value = materials[i + 1];
-                int uses = mode.AsInt32();
-                if (uses == NativeParticle && !_maleoon)
-                    Prepare(value, Kind.NativeParticle, path);
-                else if (value.AsGodotObject() is Resource resource)
-                    Visit(resource, uses);
+                using var source = _engine.Call(_inputs, path, startup, seen);
+                if (source.VariantType == Variant.Type.Nil)
+                {
+                    if (startup) Miss(path);
+                    continue;
+                }
+                using var materials = source.AsGodotArray();
+                if (startup && materials.Count != 0) (pending ??= new()).Add(source);
+                for (int i = 0; i < materials.Count; i += 2)
+                {
+                    using var mode = materials[i];
+                    using var value = materials[i + 1];
+                    int uses = mode.AsInt32();
+                    if (uses == NativeParticle && !_maleoon)
+                        Prepare(value, Kind.NativeParticle, path);
+                    else if (value.AsGodotObject() is Resource resource)
+                        Visit(resource, uses);
+                    if (Time.GetTicksUsec() >= deadline) await Yield();
+                }
+                done++;
                 if (Time.GetTicksUsec() >= deadline) await Yield();
             }
-            done++;
-            if (Time.GetTicksUsec() >= deadline) await Yield();
+        }
+        finally
+        {
+            ReleaseAfterUpdates();
         }
         if (_canvas.Count != 0)
         {
@@ -212,8 +221,20 @@ internal sealed class GlesProgramWarmup
         }
         PatchHelper.Log($"GLES prepare end: phase={phase} inputs={done} files={_files.Count} failed_targets={_failed} elapsed_ms={Time.GetTicksMsec() - started} {Stats()}");
 
+        // Noise/gradient updates queued by loading use non-owning object IDs.
+        // Retain the native material arrays until those callbacks have run, not
+        // just until ProcessFrame (which precedes the queue flush). Never flush
+        // the game's queue here or let a Mono finalizer race an in-flight upload.
+        void ReleaseAfterUpdates()
+        {
+            if (pending == null) return;
+            Callable.From(pending.Dispose).CallDeferred();
+            pending = null;
+        }
+
         async Task Yield()
         {
+            ReleaseAfterUpdates();
             screen?.SetStatus("Preparing shaders...", $"Combat effects {done}/{paths.Count} · {_files.Count} cache files", (float)done / paths.Count);
             await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
             deadline = Time.GetTicksUsec() + slice;

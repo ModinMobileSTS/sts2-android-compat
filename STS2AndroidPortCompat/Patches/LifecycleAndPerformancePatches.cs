@@ -264,7 +264,8 @@ public static class LifecycleAndPerformancePatches
             await StartupMemory.TrimAsync();
             if (loadingScreen != null)
             {
-                loadingScreen.SetStatus("Startup optimization complete", "Ready", 1f);
+                loadingScreen.SetStatus(AndroidStartupLoadingScreen.Localize("启动优化完成", "Startup optimization complete"),
+                    AndroidStartupLoadingScreen.Localize("就绪", "Ready"), 1f);
                 await WaitForFramesAsync(2);
             }
             MarkStartupPreloadCompleted(reason);
@@ -296,7 +297,8 @@ public static class LifecycleAndPerformancePatches
                 return null;
             var loadingScreen = new AndroidStartupLoadingScreen { Name = "AndroidDeferredPreloadScreen" };
             parent.AddChild(loadingScreen);
-            loadingScreen.SetStatus("Optimizing startup...", "Preparing resource warmup", 0f);
+            loadingScreen.SetStatus(AndroidStartupLoadingScreen.Localize("正在优化启动...", "Optimizing startup..."),
+                AndroidStartupLoadingScreen.Localize("正在准备资源预热", "Preparing resource warmup"), 0f);
             await loadingScreen.PresentAsync();
             return loadingScreen;
         }
@@ -452,7 +454,8 @@ public static class LifecycleAndPerformancePatches
 
         if (startupLoadingScreen != null)
         {
-            startupLoadingScreen.SetStatus("Loading main menu...", "Creating main menu scene", 0.95f);
+            startupLoadingScreen.SetStatus(AndroidStartupLoadingScreen.Localize("正在加载主菜单...", "Loading main menu..."),
+                AndroidStartupLoadingScreen.Localize("正在创建主菜单场景", "Creating main menu scene"), 0.95f);
             await game.ToSignal(game.GetTree(), SceneTree.SignalName.ProcessFrame);
         }
 
@@ -462,7 +465,8 @@ public static class LifecycleAndPerformancePatches
 
         if (startupLoadingScreen != null)
         {
-            startupLoadingScreen.SetStatus("Startup complete", "Launching main menu", 1f);
+            startupLoadingScreen.SetStatus(AndroidStartupLoadingScreen.Localize("启动完成", "Startup complete"),
+                AndroidStartupLoadingScreen.Localize("正在启动主菜单", "Launching main menu"), 1f);
             await game.ToSignal(game.GetTree(), SceneTree.SignalName.ProcessFrame);
             await DismissStartupLoadingScreenAsync(game, startupLoadingScreen);
         }
@@ -541,7 +545,8 @@ public static class LifecycleAndPerformancePatches
             int completed = loaded + cached + failed;
             if ((completed & 7) == 0)
             {
-                loadingScreen?.SetStatus("Preparing combat effects...", $"Caching VFX scenes {completed}/{paths.Count}",
+                loadingScreen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在准备战斗特效...", "Preparing combat effects..."),
+                    AndroidStartupLoadingScreen.Localize($"正在缓存 VFX 场景 {completed}/{paths.Count}", $"Caching VFX scenes {completed}/{paths.Count}"),
                     0.55f + 0.25f * completed / paths.Count);
                 await WaitForFramesAsync(1);
             }
@@ -561,7 +566,8 @@ public static class LifecycleAndPerformancePatches
         if (IsPreloadDebugEnabled())
             LogAssetPathSummary("common/main-menu collection", assetPaths);
         float startProgress = PreloadPolicy.Optimized ? 0.8f : 0.05f;
-        loadingScreen?.SetStatus("Optimizing startup...", $"Preparing {assetPaths.Count:N0} resources", startProgress);
+        loadingScreen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在优化启动...", "Optimizing startup..."),
+            AndroidStartupLoadingScreen.Localize($"正在准备 {assetPaths.Count:N0} 个资源", $"Preparing {assetPaths.Count:N0} resources"), startProgress);
         int loaded = 0;
         int cachedBefore = 0;
         int loadedNow = 0;
@@ -606,12 +612,15 @@ public static class LifecycleAndPerformancePatches
             if (Time.GetTicksUsec() - sliceStarted >= 2_000 && loaded < assetPaths.Count)
             {
                 float progress = startProgress + (0.92f - startProgress) * loaded / assetPaths.Count;
-                loadingScreen?.SetStatus("Optimizing startup...", $"Preloading {loaded:N0}/{assetPaths.Count:N0}: {GetResourceDisplayName(path)}", progress);
+                loadingScreen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在优化启动...", "Optimizing startup..."),
+                    AndroidStartupLoadingScreen.Localize($"正在预加载 {loaded:N0}/{assetPaths.Count:N0}：{GetResourceDisplayName(path)}",
+                        $"Preloading {loaded:N0}/{assetPaths.Count:N0}: {GetResourceDisplayName(path)}"), progress);
                 await WaitForFramesAsync(1);
                 sliceStarted = Time.GetTicksUsec();
             }
         }
-        loadingScreen?.SetStatus("Optimizing startup...", $"Preloaded {loaded:N0}/{assetPaths.Count:N0} resources", 0.92f);
+        loadingScreen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在优化启动...", "Optimizing startup..."),
+            AndroidStartupLoadingScreen.Localize($"已预加载 {loaded:N0}/{assetPaths.Count:N0} 个资源", $"Preloaded {loaded:N0}/{assetPaths.Count:N0} resources"), 0.92f);
         PatchHelper.Log($"Android common/main-menu preload complete: visited={loaded:N0}/{assetPaths.Count:N0} loaded_now={loadedNow:N0} cached_before={cachedBefore:N0} null={nullLoads:N0} failed={failed:N0} elapsed={Time.GetTicksMsec() - started:N0}ms.");
         if (IsPreloadDebugEnabled())
             LogResourceStats("common/main-menu serialized preload detailed");
@@ -675,7 +684,8 @@ public static class LifecycleAndPerformancePatches
         PatchHelper.Log($"Android gameplay warm cache preload begin: {assetPaths.Count:N0} resources.");
         if (IsPreloadDebugEnabled())
             LogAssetPathSummary("gameplay warm cache collection", assetPaths);
-        await LoadAndCacheAssetsAsync(assetPaths, loadingScreen, "Preloading gameplay resources...", 0.92f, 0.96f);
+        await LoadAndCacheAssetsAsync(assetPaths, loadingScreen,
+            AndroidStartupLoadingScreen.Localize("正在预加载游戏资源...", "Preloading gameplay resources..."), 0.92f, 0.96f);
         if (IsProtectWarmCacheEnabled())
             PinWarmAssets(assetPaths, "gameplay warm cache");
     }
@@ -741,12 +751,16 @@ public static class LifecycleAndPerformancePatches
             if ((loaded % 8) == 0)
             {
                 float progress = assetPaths.Count == 0 ? progressEnd : progressStart + ((progressEnd - progressStart) * loaded / assetPaths.Count);
-                loadingScreen?.SetStatus(title, $"{loaded:N0}/{assetPaths.Count:N0}: {GetResourceDisplayName(path)}", progress);
+                loadingScreen?.SetStatus(title,
+                    AndroidStartupLoadingScreen.Localize($"{loaded:N0}/{assetPaths.Count:N0}：{GetResourceDisplayName(path)}",
+                        $"{loaded:N0}/{assetPaths.Count:N0}: {GetResourceDisplayName(path)}"), progress);
                 await WaitForFramesAsync(1);
             }
         }
 
-        loadingScreen?.SetStatus(title, $"Preloaded {loaded:N0}/{assetPaths.Count:N0} gameplay resources", progressEnd);
+        loadingScreen?.SetStatus(title,
+            AndroidStartupLoadingScreen.Localize($"已预加载 {loaded:N0}/{assetPaths.Count:N0} 个游戏资源",
+                $"Preloaded {loaded:N0}/{assetPaths.Count:N0} gameplay resources"), progressEnd);
         PatchHelper.Log($"Android gameplay warm cache preload complete: visited={loaded:N0}/{assetPaths.Count:N0} loaded_now={loadedNow:N0} cached_before={cachedBefore:N0} null={nullLoads:N0} failed={failed:N0} elapsed={Time.GetTicksMsec() - started:N0}ms.");
     }
 

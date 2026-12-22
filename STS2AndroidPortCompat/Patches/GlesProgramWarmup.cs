@@ -99,7 +99,8 @@ internal sealed class GlesProgramWarmup
                 PatchHelper.Log($"GLES precompile cache hit: skipped all startup scenes, elapsed_ms={Time.GetTicksMsec() - start} {Stats()}");
                 return;
             }
-            screen?.SetStatus("Preparing shaders...", "Scanning scenes, materials and shaders", 0f);
+            screen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在准备着色器...", "Preparing shaders..."),
+                AndroidStartupLoadingScreen.Localize("正在扫描场景、材质和着色器", "Scanning scenes, materials and shaders"), 0f);
             var paths = new SortedSet<string>(StringComparer.Ordinal);
             foreach (string path in AssetSets.CommonAssets)
                 if (IsInput(path)) paths.Add(path);
@@ -237,7 +238,9 @@ internal sealed class GlesProgramWarmup
 
         async Task Yield()
         {
-            screen?.SetStatus("Preparing shaders...", $"Resources {done}/{paths.Count} · {_files.Count} cache files", 0.55f * done / paths.Count);
+            screen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在准备着色器...", "Preparing shaders..."),
+                AndroidStartupLoadingScreen.Localize($"资源 {done}/{paths.Count} · {_files.Count} 个缓存文件", $"Resources {done}/{paths.Count} · {_files.Count} cache files"),
+                0.55f * done / paths.Count);
             await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
             deadline = Time.GetTicksUsec() + slice;
         }

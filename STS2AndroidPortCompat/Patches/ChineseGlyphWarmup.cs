@@ -23,7 +23,8 @@ internal static class ChineseGlyphWarmup
             var bold = FontManager.GetSubstituteFont(loc.Language, FontType.Bold) ?? regular;
             if (regular == null || server == null) return;
             string language = loc.Language;
-            screen?.SetStatus("Preparing fonts...", language, 0.97f);
+            string languageLabel = language.Equals("zhs", StringComparison.OrdinalIgnoreCase) ? "简体中文" : "繁體中文";
+            screen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在准备字体...", "Preparing fonts..."), languageLabel, 0.97f);
             var titles = new HashSet<int>();
             var text = new HashSet<int>();
             var cardTitles = new HashSet<int>();

@@ -43,6 +43,7 @@ internal static class Program
                 throw new InvalidOperationException("Merging Android preferences rolled back the game's new volume setting.");
             CheckPolicy(saved, args.Length == 1 ? args[0] : "upgrade");
             CheckOptimizationRoundTrips();
+            CheckPreloadLocalization();
             Console.WriteLine("PASS settings serialization round-trip: " + saved.ToJsonString());
         }
         finally
@@ -183,6 +184,18 @@ internal static class Program
                 if (!JsonNode.DeepEquals(saved[key], value))
                     throw new InvalidOperationException($"Saving in-game settings changed {key} with {disabledKey} disabled.");
         }
+    }
+
+    private static void CheckPreloadLocalization()
+    {
+        if (!PreloadLocalization.IsChinese("zh-CN") || !PreloadLocalization.IsChinese("zhs")
+            || !PreloadLocalization.IsChinese("zh-Hant"))
+            throw new InvalidOperationException("Chinese system locales must select the Chinese preload labels.");
+        if (PreloadLocalization.IsChinese("en-US") || PreloadLocalization.IsChinese(string.Empty))
+            throw new InvalidOperationException("Non-Chinese or missing locales must keep the English preload labels.");
+        if (PreloadLocalization.Select("zh-CN", "中文", "English") != "中文"
+            || PreloadLocalization.Select("en-US", "中文", "English") != "English")
+            throw new InvalidOperationException("Preload label selection did not follow the active locale.");
     }
 
     private sealed class GameSettings

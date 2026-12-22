@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Assets;
+using MegaCrit.Sts2.Core.Localization;
 using STS2Mobile.Android;
 
 namespace STS2Mobile.Patches;
@@ -56,6 +57,7 @@ public partial class AndroidStartupLoadingScreen : Control
 
     private Label _titleLabel;
     private Label _detailsLabel;
+    private Label _hintLabel;
     private ColorRect _progressFrame;
     private ColorRect _progressFill;
 
@@ -77,6 +79,7 @@ public partial class AndroidStartupLoadingScreen : Control
         EnsureUiBuilt();
         _titleLabel.Text = title;
         _detailsLabel.Text = details;
+        _hintLabel.Text = Localize("首次启动预热可能需要更长时间", "First startup warmup may take a bit longer on Android");
         UpdateOverallProgress(progress);
     }
 
@@ -92,8 +95,8 @@ public partial class AndroidStartupLoadingScreen : Control
         UpdateSessionProgress(session);
         if (PreloadPolicy.LegacyEnabled)
             await WarmupCriticalScenesAsync(this, vfxMode);
-        _titleLabel.Text = "Startup optimization complete";
-        _detailsLabel.Text = "Launching main menu";
+        _titleLabel.Text = Localize("启动优化完成", "Startup optimization complete");
+        _detailsLabel.Text = Localize("正在启动主菜单", "Launching main menu");
         UpdateOverallProgress(1f);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
@@ -105,8 +108,8 @@ public partial class AndroidStartupLoadingScreen : Control
         BuildUi();
         ConfigureLabel(_titleLabel, 42, new Color(0.97f, 0.98f, 1f));
         ConfigureLabel(_detailsLabel, 22, new Color(0.77f, 0.84f, 0.95f));
-        _titleLabel.Text = "Optimizing startup...";
-        _detailsLabel.Text = "Preparing resource warmup";
+        _titleLabel.Text = Localize("正在优化启动...", "Optimizing startup...");
+        _detailsLabel.Text = Localize("正在准备资源预热", "Preparing resource warmup");
         UpdateOverallProgress(0f);
         _uiBuilt = true;
     }
@@ -178,7 +181,7 @@ public partial class AndroidStartupLoadingScreen : Control
             Name = "TitleLabel",
             UniqueNameInOwner = true,
             LayoutMode = 2,
-            Text = "Optimizing startup...",
+            Text = Localize("正在优化启动...", "Optimizing startup..."),
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore,
         };
@@ -189,7 +192,7 @@ public partial class AndroidStartupLoadingScreen : Control
             Name = "DetailsLabel",
             UniqueNameInOwner = true,
             LayoutMode = 2,
-            Text = "Preparing resource warmup",
+            Text = Localize("正在准备资源预热", "Preparing resource warmup"),
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore,
         };
@@ -238,16 +241,16 @@ public partial class AndroidStartupLoadingScreen : Control
         };
         _progressFrame.AddChild(_progressFill);
 
-        var hintLabel = new Label
+        _hintLabel = new Label
         {
             Name = "HintLabel",
             LayoutMode = 2,
             Modulate = new Color(1f, 1f, 1f, 0.501961f),
-            Text = "First startup warmup may take a bit longer on Android",
+            Text = Localize("首次启动预热可能需要更长时间", "First startup warmup may take a bit longer on Android"),
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore,
         };
-        vbox.AddChild(hintLabel);
+        vbox.AddChild(_hintLabel);
     }
 
     private async Task EnsureScreenIsVisibleAsync()
@@ -290,7 +293,9 @@ public partial class AndroidStartupLoadingScreen : Control
             float progress = 0.9f + (float)i / warmupScenePaths.Length * SceneWarmupWeight;
             if (loadingScreen != null)
             {
-                loadingScreen._titleLabel.Text = treeWarmup ? "Rendering combat effects..." : "Compiling combat effects...";
+                loadingScreen._titleLabel.Text = treeWarmup
+                    ? Localize("正在渲染战斗特效...", "Rendering combat effects...")
+                    : Localize("正在编译战斗特效...", "Compiling combat effects...");
                 loadingScreen._detailsLabel.Text = $"{i + 1}/{warmupScenePaths.Length}: {GetSceneDisplayName(path)}";
                 loadingScreen.UpdateOverallProgress(progress);
             }
@@ -303,7 +308,7 @@ public partial class AndroidStartupLoadingScreen : Control
                 {
                     skipped++;
                     if (loadingScreen != null)
-                        loadingScreen._detailsLabel.Text = $"Skipped: {GetSceneDisplayName(path)}";
+                        loadingScreen._detailsLabel.Text = Localize($"已跳过：{GetSceneDisplayName(path)}", $"Skipped: {GetSceneDisplayName(path)}");
                     if (tree != null)
                         await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
                     else
@@ -617,18 +622,20 @@ public partial class AndroidStartupLoadingScreen : Control
     {
         if (session == null)
         {
-            _titleLabel.Text = "Preparing combat warmup...";
-            _detailsLabel.Text = "Preparing scene warmup";
+            _titleLabel.Text = Localize("正在准备战斗预热...", "Preparing combat warmup...");
+            _detailsLabel.Text = Localize("正在准备场景预热", "Preparing scene warmup");
             UpdateOverallProgress(0f);
             return;
         }
 
         LoadingSnapshot snapshot = LoadingSnapshot.From(session);
-        _titleLabel.Text = "Loading resources...";
+        _titleLabel.Text = Localize("正在加载资源...", "Loading resources...");
         if (snapshot.TotalToLoad <= 0)
         {
-            _titleLabel.Text = "Preparing combat warmup...";
-            _detailsLabel.Text = session.IsCompleted ? "Bulk asset preload skipped" : "Preparing scene warmup";
+            _titleLabel.Text = Localize("正在准备战斗预热...", "Preparing combat warmup...");
+            _detailsLabel.Text = session.IsCompleted
+                ? Localize("已跳过批量资源预加载", "Bulk asset preload skipped")
+                : Localize("正在准备场景预热", "Preparing scene warmup");
             UpdateOverallProgress(session.IsCompleted ? 0.8f : 0f);
             return;
         }
@@ -710,6 +717,21 @@ public partial class AndroidStartupLoadingScreen : Control
         if (text.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase))
             text = text.Substring(0, text.Length - 5);
         return text.Replace('_', ' ');
+    }
+
+    internal static string Localize(string chinese, string english)
+    {
+        try
+        {
+            string language = LocManager.Instance?.Language;
+            if (string.IsNullOrWhiteSpace(language))
+                language = TranslationServer.GetLocale();
+            return PreloadLocalization.Select(language, chinese, english);
+        }
+        catch
+        {
+        }
+        return english;
     }
 
     private static void ConfigureLabel(Label label, int fontSize, Color color)

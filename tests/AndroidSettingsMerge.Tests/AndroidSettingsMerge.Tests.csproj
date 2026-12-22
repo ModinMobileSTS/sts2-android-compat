@@ -9,5 +9,6 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/AndroidSettingsMerge.cs" Link="AndroidSettingsMerge.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PreloadPolicy.cs" Link="PreloadPolicy.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/WarmAssetPolicy.cs" Link="WarmAssetPolicy.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PreloadLocalization.cs" Link="PreloadLocalization.cs" />
   </ItemGroup>
 </Project>

@@ -69,7 +69,8 @@ internal static class FirstRunCodeWarmup
                 }
             }
 
-            screen?.SetStatus("Preparing combat code...", "Indexing core methods", 0f);
+            screen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在准备战斗代码...", "Preparing combat code..."),
+                AndroidStartupLoadingScreen.Localize("正在索引核心方法", "Indexing core methods"), 0f);
             var profile = _profile;
             plan = await Task.Run(() =>
             {

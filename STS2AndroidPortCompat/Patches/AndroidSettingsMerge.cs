@@ -12,6 +12,11 @@ public static class AndroidSettingsMerge
     private static readonly string[] AndroidOnlyKeys =
     {
         "shader_compatibility_mode",
+        "android_low_level_optimization_enabled",
+        "android_optimization_gles_enabled",
+        "android_optimization_combat_code_enabled",
+        "android_optimization_vfx_enabled",
+        "android_optimization_learning_enabled",
         "preload_enabled",
         "preload_render_warmup_enabled",
         "preload_startup_common_enabled",

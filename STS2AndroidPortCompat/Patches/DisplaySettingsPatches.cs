@@ -168,6 +168,7 @@ public static class DisplaySettingsPatches
             {
                 case (int)Node.NotificationApplicationResumed:
                     AndroidSettingsBridge.InvalidateCache();
+                    Callable.From(GameFrameTracing.Resume).CallDeferred();
                     var generation = ++_resumeGeneration;
                     RequestDeferredDisplayApply(DeferredDisplayApplyKind.RuntimeSettings, $"application-resumed#{generation}");
                     break;
@@ -226,7 +227,7 @@ public static class DisplaySettingsPatches
             if (applyKind is DeferredDisplayApplyKind.DisplaySettings or DeferredDisplayApplyKind.RuntimeSettings)
             {
                 AndroidSettingsPatches.ApplyCompanionSettingsToRuntimeSave();
-                PreloadManager.Enabled = AndroidSettingsBridge.GetBool("preload_enabled", true);
+                PreloadManager.Enabled = PreloadPolicy.Enabled;
                 ShaderCompatibilityPatches.RefreshSettings();
             }
             if (applyKind == DeferredDisplayApplyKind.RuntimeSettings)
@@ -373,6 +374,7 @@ public static class DisplaySettingsPatches
 
     private static void ApplyDynamicRenderTarget(Window window, Vector2I renderRequest, string reason)
     {
+        using var trace = FrameTrace.Measure("display.target", reason);
         var visibleSize = window.GetVisibleRect().Size;
         var stretchTransform = window.GetStretchTransform();
         var stretchScale = stretchTransform.Scale;

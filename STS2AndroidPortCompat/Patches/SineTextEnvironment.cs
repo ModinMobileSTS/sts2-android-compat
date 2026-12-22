@@ -1,4 +1,3 @@
-#if STS2_TARGET_1130
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -19,7 +18,7 @@ internal static class SineTextEnvironment
 
     internal static bool TryInstall(Harmony harmony)
     {
-        if (!FirstRunJitProfile.IsCompatible(typeof(RichTextSine).Assembly)) return false;
+        if (!PerformanceGameBuild.IsCompatible(typeof(RichTextSine).Assembly)) return false;
         var effect = AccessTools.DeclaredMethod(typeof(RichTextSine), "_ProcessCustomFX", [typeof(CharFXTransform)]);
         if (effect?.ReturnType != typeof(bool) || Harmony.GetPatchInfo(effect)?.Owners.Count > 0 ||
             Harmony.GetAllPatchedMethods().Any(m => (m.DeclaringType == typeof(CharFXTransform) ||
@@ -39,15 +38,16 @@ internal static class SineTextEnvironment
         var code = instructions.ToList();
         int read = code.FindIndex(i => i.Calls(AccessTools.DeclaredPropertyGetter(typeof(CharFXTransform), nameof(CharFXTransform.Env))));
         int offset = code.FindIndex(i => i.Calls(AccessTools.DeclaredPropertySetter(typeof(CharFXTransform), nameof(CharFXTransform.Offset))));
-        if (read < 1 || code[read - 1].opcode != OpCodes.Ldarg_1 || code[read + 1].opcode != OpCodes.Stloc_0 ||
-            offset <= read || code[offset + 1].opcode != OpCodes.Ldloc_0 ||
-            !code[^3].Calls(AccessTools.DeclaredPropertySetter(typeof(CharFXTransform), nameof(CharFXTransform.Visible))) ||
-            !code[^2].LoadsConstant(1) || code[^1].opcode != OpCodes.Ret)
-            throw new InvalidOperationException("Unrecognized sine text effect.");
+        int visible = code.FindIndex(i => i.Calls(AccessTools.DeclaredPropertySetter(typeof(CharFXTransform), nameof(CharFXTransform.Visible))));
+        if (read < 1 || offset <= read + 1 || visible <= offset + 1 || visible + 2 >= code.Count ||
+            code[read - 1].opcode != OpCodes.Ldarg_1 || code[read + 1].opcode != OpCodes.Stloc_0 ||
+            code[offset + 1 + (code[offset + 1].opcode == OpCodes.Nop ? 1 : 0)].opcode != OpCodes.Ldloc_0 ||
+            !code[visible + 1 + (code[visible + 1].opcode == OpCodes.Nop ? 1 : 0)].LoadsConstant(1) || code[^1].opcode != OpCodes.Ret)
+            return code;
 
         // Retain ShouldTransformText, the stock floating-point motion and its
         // exact write to Offset. No script instance or dictionary is retained.
-        code.RemoveRange(offset + 1, code.Count - offset - 3);
+        code.RemoveRange(offset + 1, visible - offset);
         code.InsertRange(offset + 1, [new(OpCodes.Ldarg_1), CodeInstruction.Call(typeof(SineTextEnvironment), nameof(Apply))]);
         code[read].opcode = OpCodes.Pop;
         code[read].operand = null;
@@ -78,4 +78,3 @@ internal static class SineTextEnvironment
         finally { env.Dispose(); }
     }
 }
-#endif

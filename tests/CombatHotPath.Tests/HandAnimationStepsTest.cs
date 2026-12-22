@@ -13,6 +13,12 @@ internal static class HandAnimationStepsTest
 {
     internal static void Run(Harmony harmony)
     {
+        if (PerformanceGameBuild.Series(typeof(NHandCardHolder).Assembly) == 103)
+        {
+            if (HandAnimationSteps.TryInstall(harmony))
+                throw new InvalidOperationException("Direct signal waits must not be rewritten as helper awaits.");
+            return;
+        }
         if (!HandAnimationSteps.TryInstall(harmony)) throw new InvalidOperationException("Hand animation patch unavailable.");
         foreach (string name in new[] { "AnimPosition", "AnimScale", "AnimAngle" })
         {

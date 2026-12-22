@@ -3,9 +3,9 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
-    <DefineConstants>$(DefineConstants);STS2_TARGET_1130</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" Link="PerformanceGameBuild.cs" />
     <Compile Include="../../STS2AndroidPortCompat/PatchHelper.cs" Link="PatchHelper.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/MapSegmentPatches.cs" Link="MapSegmentPatches.cs" />
     <Reference Include="sts2" HintPath="$(CompatReferenceDir)/sts2.dll" />

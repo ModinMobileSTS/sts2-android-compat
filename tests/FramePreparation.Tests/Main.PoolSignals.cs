@@ -10,7 +10,7 @@ public partial class Main
         AddChild(owner);
         var signal = Node.SignalName.TreeExiting;
         var callback = new Callable(target, Node.MethodName.QueueFree);
-        var visit = PoolSignalVisitor.Create();
+        var visit = PoolSignalVisitor.Create(disconnectDelegates: true);
         void Visit(Callable c)
         {
             using var result = visit.Call(c, new Signal(owner, signal));
@@ -29,6 +29,12 @@ public partial class Main
 
         int fired = 0;
         var closure = Callable.From(() => { fired++; });
+        owner.Connect(signal, closure);
+        var legacy = PoolSignalVisitor.Create(disconnectDelegates: false);
+        using (var result = legacy.Call(closure, new Signal(owner, signal)))
+            Require(result.AsBool() && owner.IsConnected(signal, closure) && fired == 0,
+                "Before 0.111 a targetless managed delegate must stay connected.");
+        owner.Disconnect(signal, closure);
         owner.Connect(signal, closure, (uint)GodotObject.ConnectFlags.ReferenceCounted);
         owner.Connect(signal, closure, (uint)GodotObject.ConnectFlags.ReferenceCounted);
         Visit(closure);

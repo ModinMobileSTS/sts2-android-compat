@@ -1,4 +1,3 @@
-#if STS2_TARGET_1130
 using System;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -26,6 +25,8 @@ internal static class FloorParticlePatches
 
     internal static void Apply(Harmony harmony)
     {
+        // Earlier PCKs do not contain the floor-collision shader.
+        if (PerformanceGameBuild.Series(typeof(NGame).Assembly) < 114) return;
         _harmony = harmony;
         PatchHelper.Patch(harmony, typeof(NGame), nameof(NGame._Ready),
             postfix: PatchHelper.Method(typeof(FloorParticlePatches), nameof(Install)));
@@ -38,6 +39,8 @@ internal static class FloorParticlePatches
             return;
         try
         {
+            var ready = AccessTools.DeclaredMethod(typeof(NVfxParticleSystem), nameof(NVfxParticleSystem._Ready), Type.EmptyTypes);
+            if (ready?.ReturnType != typeof(void) || Harmony.GetPatchInfo(ready)?.Owners.Count > 0) return;
             PatchHelper.PatchCritical(_harmony, typeof(NVfxParticleSystem), nameof(NVfxParticleSystem._Ready),
                 flags: BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly,
                 prefix: PatchHelper.Method(typeof(FloorParticlePatches), nameof(BeforeEmission)));
@@ -145,4 +148,3 @@ internal static class FloorParticlePatches
         return copy?.Shader;
     }
 }
-#endif

@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/Patches/ModLoaderPatches.cs" Link="ModLoaderPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/FrameTrace.cs" Link="FrameTrace.cs" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,3 @@
-#if STS2_TARGET_1130
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -15,13 +14,13 @@ using MegaCrit.Sts2.Core.Unlocks;
 
 namespace STS2Mobile.Patches;
 
-// In v0.115 each RemoveAll predicate rebuilds Epoch.Cards for *every* candidate.
+// Each RemoveAll predicate rebuilds Epoch.Cards for *every* candidate.
 // Keep the game's unlock branches and source list; share only a single predicate's input.
 internal static class EpochFilterPatches
 {
     internal static bool TryInstall(Harmony harmony)
     {
-        if (!FirstRunJitProfile.IsCompatible(typeof(CardPoolModel).Assembly) || HasConflict()) return false;
+        if (!PerformanceGameBuild.IsCompatible(typeof(CardPoolModel).Assembly) || HasConflict()) return false;
         Type[] pools = { typeof(IroncladCardPool), typeof(SilentCardPool), typeof(RegentCardPool),
             typeof(NecrobinderCardPool), typeof(DefectCardPool) };
         var filters = pools.Select(t => AccessTools.DeclaredMethod(t, "FilterThroughEpochs")).ToArray();
@@ -64,21 +63,35 @@ internal static class EpochFilterPatches
         {
             if (code[i].operand is not MethodInfo check || check.DeclaringType != typeof(UnlockState) ||
                 check.Name != nameof(UnlockState.IsEpochRevealed)) continue;
-            var getter = AccessTools.DeclaredPropertyGetter(check.GetGenericArguments()[0], "Cards");
-            if (getter?.ReturnType != typeof(List<CardModel>) || !getter.IsStatic ||
-                code[i + 1].opcode != OpCodes.Brtrue_S || !code[i + 2].IsLdloc() ||
-                code[i + 3].opcode != OpCodes.Ldsfld || !code[i + 12].Calls(remove) || code[i + 13].opcode != OpCodes.Pop)
+            if (check.GetGenericArguments() is not [var epoch] || i + 13 >= code.Count)
+                throw new InvalidOperationException("Unrecognized epoch check.");
+            var getter = AccessTools.DeclaredPropertyGetter(epoch, "Cards");
+            // The 0.106.1 reference stores !IsEpochRevealed in a local before
+            // branching. Both forms end in the same cached predicate and RemoveAll.
+            int branch = i + 1, predicate = i + 3;
+            if (code[branch].LoadsConstant(0) && code[i + 2].opcode == OpCodes.Ceq &&
+                code[i + 3].IsStloc() && code[i + 4].IsLdloc() && code[i + 5].opcode == OpCodes.Brfalse_S &&
+                code[i + 6].opcode == OpCodes.Nop)
+            {
+                branch = i + 5;
+                predicate = i + 8;
+            }
+            else if (code[branch].opcode != OpCodes.Brtrue_S)
+                throw new InvalidOperationException("Unrecognized epoch branch.");
+            if (getter?.ReturnType != typeof(List<CardModel>) || !getter.IsStatic || predicate + 10 >= code.Count ||
+                !code[predicate - 1].IsLdloc() || code[predicate].opcode != OpCodes.Ldsfld ||
+                !code[predicate + 9].Calls(remove) || code[predicate + 10].opcode != OpCodes.Pop)
                 throw new InvalidOperationException("Unrecognized epoch removal branch.");
 
             // Stack: the original List<CardModel>, after the IsEpochRevealed branch.
             var stock = generator.DefineLabel();
-            code[i + 3].labels.Add(stock);
-            code.InsertRange(i + 3, new CodeInstruction[] {
+            code[predicate].labels.Add(stock);
+            code.InsertRange(predicate, new CodeInstruction[] {
                 new(OpCodes.Dup), new(OpCodes.Ldloca, allowed),
                 CodeInstruction.Call(typeof(EpochFilterPatches), nameof(CanReuse)),
                 new(OpCodes.Brfalse_S, stock), new(OpCodes.Call, getter),
                 CodeInstruction.Call(typeof(EpochFilterPatches), nameof(RemoveLocked)),
-                new(OpCodes.Br_S, code[i + 1].operand)
+                new(OpCodes.Br_S, code[branch].operand)
             });
             ++count;
         }
@@ -103,4 +116,3 @@ internal static class EpochFilterPatches
         });
     }
 }
-#endif

@@ -1,4 +1,3 @@
-#if STS2_TARGET_1130
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -20,17 +19,16 @@ internal static class MapSegmentPatches
     {
         // The launcher also allows explicitly mismatched payloads. Method names
         // alone cannot establish ordering and equality rules for a new version.
-        Guid module = typeof(MapPoint).Module.ModuleVersionId;
-        if (module != new Guid("9d417b39-1d40-4fc7-b993-28acdc29e151")  // 0.113.1
-            && module != new Guid("5ea39e07-070b-4c4e-a0a4-4ba0e29ff9a5")  // 0.114.0
-            && module != new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd")) // 0.115.0
-            return;
+        if (!PerformanceGameBuild.IsCompatible(typeof(MapPoint).Assembly)) return;
         const BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
         var type = typeof(MapPathPruning);
-        _sortKey = type.GetMethod("GenerateSegmentKey", flags).CreateDelegate<Func<IReadOnlyList<MapPoint>, string>>();
+        var key = type.GetMethod("GenerateSegmentKey", flags, [typeof(IReadOnlyList<MapPoint>)]);
+        var find = type.GetMethod(nameof(MapPathPruning.FindMatchingSegments), flags, [typeof(MapPoint)]);
+        if (key?.ReturnType != typeof(string) || find?.ReturnType != typeof(List<List<MapPoint[]>>)) return;
+        _sortKey = key.CreateDelegate<Func<IReadOnlyList<MapPoint>, string>>();
         _guarded = type.GetMethods(flags);
         _owner = harmony.Id;
-        harmony.Patch(type.GetMethod(nameof(MapPathPruning.FindMatchingSegments), flags),
+        harmony.Patch(find,
             prefix: new HarmonyMethod(typeof(MapSegmentPatches), nameof(FindMatches)));
         PatchHelper.Log("Map segment indexing enabled; original path and RNG order retained.");
     }
@@ -141,4 +139,3 @@ internal static class MapSegmentPatches
         }
     }
 }
-#endif

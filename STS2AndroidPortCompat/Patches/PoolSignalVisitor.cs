@@ -6,16 +6,19 @@ namespace STS2Mobile.Patches;
 // GodotSharp: bound/custom native callables need not have a managed equivalent.
 internal static class PoolSignalVisitor
 {
-    internal static Callable Create() => Callable.From<Callable, Signal, bool>(Visit);
+    internal static Callable Create(bool disconnectDelegates) => disconnectDelegates
+        ? Callable.From<Callable, Signal, bool>(static (callable, signal) => Visit(callable, signal, true))
+        : Callable.From<Callable, Signal, bool>(static (callable, signal) => Visit(callable, signal, false));
 
-    private static bool Visit(Callable callable, Signal signal)
+    private static bool Visit(Callable callable, Signal signal, bool disconnectDelegates)
     {
         // The trampoline owns fresh StringName copies for both arguments, not
         // the original names, delegate or the target/owner object wrappers.
         using var name = signal.Name;
         using var method = callable.Method;
         var target = callable.Target;
-        if (target == null ? method == null && callable.Delegate == null : !GodotObject.IsInstanceValid(target))
+        if (target == null ? method == null && (!disconnectDelegates || callable.Delegate == null)
+            : !GodotObject.IsInstanceValid(target))
             return true;
         var node = target as Node;
         if (node != null && !node.IsInsideTree() || !GodotObject.IsInstanceValid(signal.Owner))

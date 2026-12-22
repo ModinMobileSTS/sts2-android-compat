@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Assets;
@@ -55,8 +54,6 @@ public partial class AndroidStartupLoadingScreen : Control
         "res://scenes/vfx/vfx_smoke_puff.tscn",
     };
 
-    private static bool _combatHotPathsPrewarmed;
-
     private Label _titleLabel;
     private Label _detailsLabel;
     private ColorRect _progressFrame;
@@ -83,7 +80,7 @@ public partial class AndroidStartupLoadingScreen : Control
         UpdateOverallProgress(progress);
     }
 
-    public async Task RunWarmup(AssetLoadingSession session, bool prewarmCombatCode = true, string vfxMode = "full")
+    public async Task RunWarmup(AssetLoadingSession session, string vfxMode)
     {
         EnsureUiBuilt();
         UpdateSessionProgress(session);
@@ -93,15 +90,8 @@ public partial class AndroidStartupLoadingScreen : Control
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }
         UpdateSessionProgress(session);
-        if (prewarmCombatCode)
-        {
-            _titleLabel.Text = "Optimizing combat code...";
-            _detailsLabel.Text = "Preparing first attack hot paths";
-            UpdateOverallProgress(0.88f);
-            PrewarmCombatHotPaths();
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        }
-        await WarmupCriticalScenesAsync(this, vfxMode);
+        if (PreloadPolicy.LegacyEnabled)
+            await WarmupCriticalScenesAsync(this, vfxMode);
         _titleLabel.Text = "Startup optimization complete";
         _detailsLabel.Text = "Launching main menu";
         UpdateOverallProgress(1f);
@@ -729,98 +719,6 @@ public partial class AndroidStartupLoadingScreen : Control
         label.AddThemeColorOverride("font_shadow_color", new Color(0f, 0f, 0f, 0.45f));
         label.AddThemeConstantOverride("shadow_offset_x", 1);
         label.AddThemeConstantOverride("shadow_offset_y", 1);
-    }
-
-    public static void PrewarmCombatHotPaths()
-    {
-        if (_combatHotPathsPrewarmed)
-            return;
-        _combatHotPathsPrewarmed = true;
-        try
-        {
-            Type oneTimeInitialization = typeof(MegaCrit.Sts2.Core.Helpers.OneTimeInitialization);
-            MethodInfo direct = oneTimeInitialization.GetMethod("PrewarmCombatHotPaths", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-            if (direct != null)
-            {
-                direct.Invoke(null, null);
-                return;
-            }
-
-            PrepareMethods("MegaCrit.Sts2.Core.Runs.RunManager", "InitializeShared", "GenerateMap", "EnterMapPointInternal");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen", "SetMap", "LayOutPoints", "RecalculateTravelability", "Open");
-            PrepareMethods("MegaCrit.Sts2.Core.Combat.CombatManager", "StartCombatInternal", "StartTurn", "SetupPlayerTurn", "AfterAllPlayersReadyToEndTurn", "EndPlayerTurnPhaseOneInternal", "EndCombatInternal");
-            PrepareMethods("MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionQueueSynchronizer", "SetCombatState");
-            PrepareMethods("MegaCrit.Sts2.Core.Multiplayer.Game.RunLocationTargetedMessageBuffer", "OnLocationChanged");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen", "_Ready");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Cards.Holders.NGridCardHolder", "SetIsPreviewingUpgrade");
-            PrepareMethods("MegaCrit.Sts2.Core.Saves.Managers.ProgressSaveManager", "UpdateAfterCombatWon");
-            PrepareMethods("MegaCrit.Sts2.Core.GameActions.ActionExecutor", "ExecuteActions");
-            PrepareMethods("MegaCrit.Sts2.Core.GameActions.PlayCardAction", "ExecuteAction");
-            PrepareMethods("MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionQueueSet", "GetReadyAction", "EnqueueWithoutSynchronizing");
-            PrepareMethods("MegaCrit.Sts2.Core.Models.CardModel", "TryManualPlay", "OnPlayWrapper", "SpendResources");
-            PrepareMethods("MegaCrit.Sts2.Core.Commands.Builders.AttackCommand", "Execute", "ExecuteInternal");
-            PrepareMethods("MegaCrit.Sts2.Core.Commands.CreatureCmd", "Damage", "TriggerAnim", "GetDamageResults", "Kill", "KillWithoutCheckingWinCondition");
-            PrepareMethods("MegaCrit.Sts2.Core.Combat.CombatState", "GetCreatureAsync");
-            PrepareMethods("MegaCrit.Sts2.Core.Hooks.Hook", "BeforeAttack", "AfterAttack", "BeforeDamageReceived", "AfterDamageReceived", "ModifyDamage");
-            PrepareMethods("MegaCrit.Sts2.Core.Commands.SfxCmd", "Play");
-            PrepareMethods("MegaCrit.Sts2.Core.Commands.VfxCmd", "PlayOnCreatureCenter", "PlayOnCreature", "PlayOnSide", "PlayVfx");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NDamageNumVfx", "Create");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NHitSparkVfx", "Create");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NStabVfx", "Create");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NThinSliceVfx", "Create");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NPoisonImpactVfx", "Create");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NSmokePuffVfx", "Create");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NDaggerSprayFlurryVfx", "Create");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NDaggerSprayImpactVfx", "Create");
-            PrepareMethods("MegaCrit.Sts2.Core.Nodes.Vfx.NShivThrowVfx", "Create", "ApplyTint", "ApplyRotation", "PlaySequence");
-        }
-        catch (Exception exception)
-        {
-            PatchHelper.Log($"Combat hot-path prewarm skipped: {exception.Message}");
-        }
-    }
-
-    private static void PrepareMethods(string typeName, params string[] methodNames)
-    {
-        Type type = typeof(AssetLoadingSession).Assembly.GetType(typeName);
-        if (type == null)
-            return;
-        var names = new HashSet<string>(methodNames);
-        foreach (MethodInfo method in type.GetMethods(BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
-        {
-            if (!names.Contains(method.Name))
-                continue;
-            PrepareMethod(method);
-        }
-    }
-
-    private static void PrepareMethod(MethodInfo method)
-    {
-        try
-        {
-            FirstRunCodeWarmup.Compile(method);
-        }
-        catch
-        {
-        }
-        PrepareAsyncStateMachine(method);
-    }
-
-    private static void PrepareAsyncStateMachine(MethodInfo method)
-    {
-        AsyncStateMachineAttribute attribute = method.GetCustomAttribute<AsyncStateMachineAttribute>();
-        if (attribute == null)
-            return;
-        MethodInfo moveNext = attribute.StateMachineType.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-        if (moveNext == null)
-            return;
-        try
-        {
-            FirstRunCodeWarmup.Compile(moveNext);
-        }
-        catch
-        {
-        }
     }
 
     private readonly struct LoadingSnapshot

@@ -1,4 +1,3 @@
-#if STS2_TARGET_1130
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -15,7 +14,7 @@ using Cursor = System.Collections.Generic.List<MegaCrit.Sts2.Core.Models.Abstrac
 
 namespace STS2Mobile.Patches;
 
-// v0.115 builds a private list for each enumeration. Only the storage is
+// The game builds a private list for each enumeration. Only the storage is
 // reusable: the contents, Contains checks and MOD callbacks must stay live.
 internal static class CombatListenerSnapshots
 {
@@ -26,7 +25,7 @@ internal static class CombatListenerSnapshots
     internal static bool TryInstall(Harmony harmony)
     {
         var state = typeof(CombatState);
-        if (!FirstRunJitProfile.IsCompatible(state.Assembly)) return false;
+        if (!PerformanceGameBuild.IsCompatible(state.Assembly)) return false;
         var factory = state.GetMethod(nameof(CombatState.IterateHookListeners), Type.EmptyTypes);
         var iterator = factory?.GetCustomAttribute<IteratorStateMachineAttribute>()?.StateMachineType;
         if (iterator == null) return false;
@@ -68,15 +67,28 @@ internal static class CombatListenerSnapshots
         int start = code.FindIndex(c => c.Calls(players));
         int store = code.FindIndex(c => c.opcode == OpCodes.Stfld && c.operand is FieldInfo f && f.FieldType == typeof(Cursor));
         int end = code.FindIndex(c => c.opcode == OpCodes.Initobj && Equals(c.operand, typeof(Cursor)));
-        if (start < 0 || store <= start + 5 || end <= store + 6 || end + 3 >= code.Count ||
-            !code[start + 1].Calls(count) || !code[start + 2].LoadsConstant(50) || code[start + 3].opcode != OpCodes.Mul ||
-            code[start + 4].opcode != OpCodes.Newobj || !Equals(code[start + 4].operand, ctor) || !code[start + 5].IsStloc() ||
+        if (start < 0 || store <= start + 5 || end <= store + 7 || end + 3 >= code.Count) return code;
+        // Only the 0.106.1 reference hoists the list itself. Remove its final
+        // reference on exhaustion before handing the storage to another iterator.
+        var hoisted = code[start + 5].opcode == OpCodes.Stfld ? code[start + 5].operand as FieldInfo : null;
+        int cleanup = end, subscribers = end + 3;
+        if (hoisted != null)
+        {
+            if (hoisted.FieldType != typeof(List<AbstractModel>) || !code[store - 2].LoadsField(hoisted) ||
+                code[end - 3].opcode != OpCodes.Nop || code[end + 1].opcode != OpCodes.Nop || end + 5 >= code.Count ||
+                code.Skip(store).Any(i => Equals(i.operand, hoisted))) return code;
+            cleanup--;
+            subscribers += 2;
+        }
+        else if (!code[start + 5].IsStloc()) return code;
+        if (!code[start + 1].Calls(count) || !code[start + 2].LoadsConstant(50) || code[start + 3].opcode != OpCodes.Mul ||
+            code[start + 4].opcode != OpCodes.Newobj || !Equals(code[start + 4].operand, ctor) ||
             !code[store - 1].Calls(AccessTools.DeclaredMethod(typeof(List<AbstractModel>), nameof(List<AbstractModel>.GetEnumerator))) ||
-            !code[end - 6].Calls(AccessTools.DeclaredMethod(typeof(Cursor), nameof(Cursor.MoveNext))) ||
-            code[end - 5].opcode.FlowControl != FlowControl.Cond_Branch ||
-            code[end - 3].operand is not MethodInfo { Name: "<>m__Finally1" } ||
+            !code[cleanup - 6].Calls(AccessTools.DeclaredMethod(typeof(Cursor), nameof(Cursor.MoveNext))) ||
+            code[cleanup - 5].opcode.FlowControl != FlowControl.Cond_Branch ||
+            code[cleanup - 3].operand is not MethodInfo { Name: "<>m__Finally1" } ||
             code[end - 1].opcode != OpCodes.Ldflda || !Equals(code[end - 1].operand, code[store].operand) ||
-            !code[end + 3].Calls(AccessTools.DeclaredMethod(typeof(ModHelper), nameof(ModHelper.IterateAllCombatStateSubscribers))))
+            !code[subscribers].Calls(AccessTools.DeclaredMethod(typeof(ModHelper), nameof(ModHelper.IterateAllCombatStateSubscribers))))
             throw new InvalidOperationException("Unrecognized combat listener snapshot lifetime.");
 
         code[start].opcode = OpCodes.Call;
@@ -88,6 +100,8 @@ internal static class CombatListenerSnapshots
         }
         code[end].opcode = OpCodes.Call;
         code[end].operand = AccessTools.DeclaredMethod(typeof(CombatListenerSnapshots), nameof(Release));
+        if (hoisted != null)
+            code.InsertRange(end, [new(OpCodes.Ldarg_0), new(OpCodes.Ldnull), new(OpCodes.Stfld, hoisted)]);
         return code;
     }
 
@@ -110,4 +124,3 @@ internal static class CombatListenerSnapshots
         _spare = list;
     }
 }
-#endif

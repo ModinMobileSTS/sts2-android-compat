@@ -1,0 +1,264 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Assets;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace STS2Mobile.Patches;
+
+// The normal set subtraction and loading session always run first. Only the
+// additional run set survives the next eviction; a room's extras do not.
+internal static class TransitionWarmup
+{
+    private static readonly HashSet<string> Shared = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> Missing = new(StringComparer.Ordinal);
+    private static readonly HashSet<Type> Previewed = new();
+    private static HashSet<string> _visuals;
+    private static CombatRoom _combat;
+    private static ulong _visualBudget;
+    private static bool _firstCombat;
+    private static int _generation;
+    private static bool _installed;
+    private static AccessTools.FieldRef<AssetCache, HashSet<string>> _failed;
+
+    internal static void Install(Harmony harmony)
+    {
+        if (!PreloadPolicy.Optimized || !PerformanceGameBuild.IsCompatible(typeof(NGame).Assembly) || OS.GetName() != "Android") return;
+        var preload = typeof(PreloadManager);
+        var run = AccessTools.DeclaredMethod(preload, "LoadRunAssets");
+        var room = AccessTools.DeclaredMethod(preload, "LoadRoomAssets", [typeof(string), typeof(IEnumerable<string>)]);
+        if (room?.ReturnType != typeof(Task) || run?.ReturnType != typeof(Task) ||
+            AccessTools.DeclaredField(typeof(AssetCache), "_failedAssets")?.FieldType != typeof(HashSet<string>)) return;
+        if (Harmony.GetPatchInfo(room) is { } patches)
+            foreach (var owner in patches.Owners) if (owner != harmony.Id) return;
+        _failed = AccessTools.FieldRefAccess<AssetCache, HashSet<string>>("_failedAssets");
+        harmony.Patch(run, prefix: new HarmonyMethod(typeof(TransitionWarmup), nameof(BeginRun)));
+        harmony.Patch(room, postfix: new HarmonyMethod(typeof(TransitionWarmup), nameof(AfterRoomLoad)));
+        _installed = true;
+        var screen = preload.Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen");
+        if (screen != null && AccessTools.DeclaredMethod(screen, "_Ready", Type.EmptyTypes) is { } ready)
+            harmony.Patch(ready, postfix: new HarmonyMethod(typeof(TransitionWarmup), nameof(GameOverReady)));
+    }
+
+    internal static bool Retain(string path) => Shared.Contains(path);
+
+    internal static void Reset()
+    {
+        _generation++;
+        _combat = null;
+        _visuals = null;
+        Shared.Clear();
+        Missing.Clear();
+        Previewed.Clear();
+    }
+
+    private static void BeginRun()
+    {
+        Reset();
+        _firstCombat = true;
+    }
+
+    private static bool SinglePlayer() => RunManager.Instance.NetService?.Type == NetGameType.Singleplayer &&
+        !RunManager.Instance.IsCleaningUp && OS.GetThreadCallerId() == OS.GetMainThreadId();
+
+    private static bool Covered() => NGame.Instance?.Transition is { InTransition: true, MouseFilter: Control.MouseFilterEnum.Stop } fade &&
+        fade.IsVisibleInTree();
+
+    internal static Task PrepareRunAsync()
+    {
+        if (!_installed || !PreloadManager.Enabled || !SinglePlayer() || !Covered() ||
+            RunManager.Instance.DebugOnlyGetState() is not { } state) return Task.CompletedTask;
+        return PrepareAsync(state, null, _generation, 350_000);
+    }
+
+    private static void AfterRoomLoad(ref Task __result)
+    {
+        if (!_installed || !PreloadManager.Enabled || __result.IsCanceled || __result.IsFaulted || !SinglePlayer()) return;
+        var state = RunManager.Instance.DebugOnlyGetState();
+        var room = state?.CurrentRoom;
+        if (room != null) FrameTrace.Context("room.loading", room.GetType().Name);
+        if (room == null || room.GetType().Assembly != typeof(AbstractRoom).Assembly ||
+            room is CombatRoom { IsPreFinished: true } or CombatRoom { ParentEventId: not null }) return;
+        _combat = null;
+        _visuals = null;
+        __result = FinishRoomAsync(__result, state, room, ++_generation);
+    }
+
+    private static async Task FinishRoomAsync(Task loading, IRunState state, AbstractRoom room, int generation)
+    {
+        // Never recover a failed/cancelled stock load as a successful warmup.
+        await loading;
+        if (generation != _generation || state.CurrentRoom != room || !SinglePlayer() || !Covered()) return;
+        ulong budget = room is not CombatRoom ? 60_000UL : _firstCombat ? 320_000UL :
+            room.RoomType is RoomType.Elite or RoomType.Boss ? 240_000UL : 120_000UL;
+        if (room is CombatRoom) _firstCombat = false;
+        await PrepareAsync(state, room, generation, budget);
+    }
+
+    private static async Task PrepareAsync(IRunState state, AbstractRoom room, int generation, ulong budget)
+    {
+        bool Current() => generation == _generation && SinglePlayer() && !RunManager.Instance.IsAbandoned &&
+            RunManager.Instance.DebugOnlyGetState() == state && (room == null || state.CurrentRoom == room);
+        bool Active() => Current() && Covered();
+        ulong start = Time.GetTicksUsec();
+        string stage = room?.GetType().Name ?? "run";
+        var combat = room as CombatRoom;
+        if (combat != null) stage = combat.Encounter.GetType().Name;
+        FrameTrace.Context("preparing", stage);
+        try
+        {
+            bool visual = combat != null && PreloadPolicy.VfxEnabled;
+            // Reserve some of the extra transition time for the first draw.
+            ulong deadline = start + (visual ? budget * 2 / 3 : budget);
+            RoomAssetPlan plan;
+            using (FrameTrace.Measure("warmup.plan", stage))
+                plan = RoomAssetPlan.Collect(state, room);
+            if (PreloadPolicy.CombatCodeEnabled) FirstRunCodeWarmup.Prioritize(plan.Types);
+            var inputs = new HashSet<string>(StringComparer.Ordinal);
+            var cache = PreloadManager.Cache;
+            var failed = _failed(cache);
+            int loaded = 0, skipped = 0;
+            var slice = new WarmupSlice(Time.GetTicksUsec(), deadline);
+            foreach (var candidates in new[] { plan.Local, plan.Shared })
+            {
+                foreach (string path in candidates)
+                {
+                    if (Shared.Contains(path) || Missing.Contains(path) || !Allowed(path) || failed.Contains(path)) continue;
+                    if (!cache.ContainsKey(path))
+                    {
+                        if (slice.NeedsFrame(Time.GetTicksUsec()))
+                        {
+                            if (Time.GetTicksUsec() >= deadline) break;
+                            await RunEntryCollection.WaitForDraw();
+                            if (!Current()) throw new OperationCanceledException("Room changed while preparing assets.");
+                            if (!Covered()) return;
+                            slice.Restart(Time.GetTicksUsec());
+                        }
+                        if (Time.GetTicksUsec() >= deadline) break;
+                        // After yielding, another owner may have satisfied the request.
+                        if (!cache.ContainsKey(path))
+                        {
+                            using var trace = FrameTrace.Measure("warmup.load", path);
+                            if (!ResourceLoader.Exists(path))
+                            {
+                                Missing.Add(path);
+                                skipped++;
+                                continue;
+                            }
+                            if (!slice.Take(Time.GetTicksUsec())) break;
+                            var resource = ResourceLoader.Load<Resource>(path, null, ResourceLoader.CacheMode.Reuse);
+                            if (resource == null) { skipped++; continue; }
+                            cache.SetAsset(path, resource);
+                            loaded++;
+                        }
+                        if (GlesProgramWarmup.IsInput(path)) inputs.Add(path);
+                    }
+                    if (candidates == plan.Shared || plan.Shared.Contains(path)) Shared.Add(path);
+                }
+            }
+            if (inputs.Count != 0 && Active() && Time.GetTicksUsec() < deadline)
+                await GlesProgramWarmup.PrepareExtraAsync(inputs, deadline, Active);
+            ulong elapsed = Time.GetTicksUsec() - start;
+            if (visual && elapsed < budget && Active() && (loaded != 0 || !Previewed.Contains(combat.Encounter.GetType())))
+            {
+                // Keep paths only, never the scene or the live creature nodes.
+                plan.Local.UnionWith(plan.Shared);
+                plan.Local.RemoveWhere(path => !Allowed(path) || !cache.ContainsKey(path));
+                _visuals = plan.Local;
+                _combat = combat;
+                _visualBudget = budget - elapsed;
+            }
+            PatchHelper.Log($"Transition warmup: stage={stage} loaded={loaded} skipped={skipped} shared={Shared.Count} elapsed_us={elapsed} budget_us={budget} cutoff={elapsed >= deadline - start}");
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            PatchHelper.Log($"Transition warmup skipped ({stage}): {error.Message}");
+        }
+        finally
+        {
+            if (generation == _generation) FrameTrace.Context(room == null ? "run" : "room", stage);
+        }
+        if (!Current()) throw new OperationCanceledException("Run changed during transition warmup.");
+    }
+
+    private static bool Allowed(string path) => LifecycleAndPerformancePatches.IsLoadableWarmPath(path) &&
+        !path.StartsWith("res://mods/", StringComparison.OrdinalIgnoreCase) &&
+        !path.StartsWith("res://user/", StringComparison.OrdinalIgnoreCase) &&
+        (PreloadPolicy.VfxEnabled || !path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal));
+
+    internal static async Task DrawAsync(NCombatRoom scene, IRunState state, CombatRoom room)
+    {
+        if (_combat != room || _visuals == null) return;
+        var paths = _visuals;
+        _combat = null;
+        _visuals = null;
+        int generation = _generation;
+        bool Current() => generation == _generation && state.CurrentRoom == room && SinglePlayer() &&
+            !RunManager.Instance.IsAbandoned && GodotObject.IsInstanceValid(scene) && !scene.IsQueuedForDeletion() &&
+            scene.IsInsideTree() && NCombatRoom.Instance == scene;
+        if (!Current() || !Covered()) return;
+        ulong start = Time.GetTicksUsec();
+        try
+        {
+            FrameTrace.Context("combat.preview", room.Encounter.GetType().Name);
+            await RoomVisualWarmup.RunAsync(scene, paths, () => Current() && Covered(), start + _visualBudget);
+            if (Current() && Covered() && Time.GetTicksUsec() - start < _visualBudget)
+                Previewed.Add(room.Encounter.GetType());
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            PatchHelper.Log($"Transition preview skipped: {error.Message}");
+        }
+        if (!Current()) throw new OperationCanceledException("Combat changed during transition preview.");
+        PatchHelper.Log($"Transition preview: elapsed_us={Time.GetTicksUsec() - start} budget_us={_visualBudget}");
+    }
+
+    private static void GameOverReady(Node __instance)
+    {
+        if (!PreloadManager.Enabled || !SinglePlayer()) return;
+        int generation = ++_generation;
+        _ = PrepareMenuAsync(__instance, generation);
+    }
+
+    // One stock Godot request at a time, starting with the menu scene (which
+    // includes its backdrop). Never instantiate the menu, evict run assets or
+    // race the original loader by publishing a result after a fast exit.
+    private static async Task PrepareMenuAsync(Node owner, int generation)
+    {
+        bool Active() => generation == _generation && GodotObject.IsInstanceValid(owner) &&
+            owner.IsInsideTree() && !owner.IsQueuedForDeletion() && SinglePlayer();
+        try
+        {
+            await RunEntryCollection.WaitForDraw();
+            var cache = PreloadManager.Cache;
+            int loaded = 0;
+            foreach (var path in AssetSets.MainMenuEssentials)
+            {
+                if (!Active()) return;
+                if (cache.ContainsKey(path) || !Allowed(path) || _failed(cache).Contains(path) || !ResourceLoader.Exists(path)) continue;
+                using (FrameTrace.Measure("menu.request", path))
+                    if (ResourceLoader.LoadThreadedRequest(path) != Error.Ok) continue;
+                // Pair every accepted request with a get, even on a scene change.
+                do { await RunEntryCollection.WaitForDraw(); }
+                while (ResourceLoader.LoadThreadedGetStatus(path) == ResourceLoader.ThreadLoadStatus.InProgress);
+                Resource resource;
+                using (FrameTrace.Measure("menu.collect", path)) resource = ResourceLoader.LoadThreadedGet(path);
+                if (!Active()) return;
+                if (resource == null || cache.ContainsKey(path)) continue;
+                cache.SetAsset(path, resource);
+                loaded++;
+            }
+            PatchHelper.Log($"Game over menu preparation: loaded={loaded}");
+        }
+        catch (Exception error)
+        {
+            PatchHelper.Log($"Game over menu preparation skipped: {error.Message}");
+        }
+    }
+}

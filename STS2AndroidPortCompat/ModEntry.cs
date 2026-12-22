@@ -51,6 +51,8 @@ public static class ModEntry
         if (_applied)
             return;
         _applied = true;
+        FrameTrace.Context("startup.compat");
+        using var trace = FrameTrace.Measure("startup.compat");
 
         EnsureAndroidTempDirectory();
         LogRuntimeSnapshot("after_temp_directory");
@@ -64,6 +66,7 @@ public static class ModEntry
 
         ApplyPatchGroup("Critical platform patches", () => PlatformPatches.Apply(_harmony));
         ApplyPatchGroup("Critical save path patches", () => SavePathPatches.Apply(_harmony));
+        ApplyPatchGroup("Asynchronous save file writes", () => AsyncSavePatches.Apply(_harmony));
 
         // Keep the Java in-game panel bridge independent from the large feature
         // patch group below.  A version-specific UI/input patch can legitimately
@@ -146,13 +149,11 @@ public static class ModEntry
         });
 
         ApplyPatchGroup("Android idle frame pacing", () => IdleFramePacingPatches.Apply(_harmony));
-#if STS2_TARGET_1130
         ApplyPatchGroup("Android map segment indexing", () => MapSegmentPatches.Apply(_harmony));
         ApplyPatchGroup("Android run scene scheduling", () => RunScenePatches.Apply(_harmony));
         ApplyPatchGroup("Android GLES floor particles", () => FloorParticlePatches.Apply(_harmony));
         ApplyPatchGroup("Android card pool connections", () => PoolSignalPatches.Apply(_harmony));
         ApplyPatchGroup("Android replay buffer", () => ReplayBufferPatches.Apply(_harmony));
-#endif
 
         ApplyPatchGroup("LAN/mod-loader diagnostic patches", () =>
         {
@@ -170,6 +171,7 @@ public static class ModEntry
     {
         try
         {
+            using var trace = FrameTrace.Measure("startup.patch", label);
             apply();
             PatchHelper.Log($"{label} applied.");
         }

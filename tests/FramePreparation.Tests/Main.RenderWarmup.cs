@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Godot;
 using STS2Mobile.Patches;
@@ -24,6 +25,7 @@ public partial class Main
         try
         {
             await RenderWarmupFrame();
+            await CheckSteadyFrame(viewport);
             await CheckRenderWarmupOffTree(viewport);
             CheckRenderWarmupInheritance();
             CheckRenderWarmupProcessMaterial();
@@ -40,6 +42,87 @@ public partial class Main
     {
         await Frame();
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+    }
+
+    private async Task CheckSteadyFrame(SubViewport viewport)
+    {
+        using var script = new GDScript
+        {
+            SourceCode = """
+                extends Control
+                var events := ""
+                var phase := 0
+                func _process(_delta):
+                    events += "P"
+                    set_process(false)
+                func _notification(what):
+                    if what == NOTIFICATION_PROCESS:
+                        events += "N"
+                func _draw():
+                    var x := 8 + phase * 32
+                    var points := PackedVector2Array([Vector2(x, 8), Vector2(x + 24, 8), Vector2(x + 24, 32), Vector2(x, 32)])
+                    draw_colored_polygon(points, Color.RED if phase == 0 else Color.BLUE)
+                """
+        };
+        Require(script.Reload() == Error.Ok, "Process and polygon fixture must load.");
+        var group = new CanvasGroup();
+        var control = new Control { Size = new Vector2(80, 40) };
+        control.SetScript(script);
+        group.AddChild(control);
+        viewport.AddChild(group);
+        using var mesh = new ArrayMesh();
+        using var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        Vector2[] points = [new(8, 56), new(32, 56), new(32, 80), new(8, 80)];
+        arrays[(int)Mesh.ArrayType.Vertex] = points;
+        arrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2, 0, 2, 3 };
+        void CreateSurface() => mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays,
+            flags: Mesh.ArrayFormat.FlagUseDynamicUpdate);
+        CreateSurface();
+        var instance = new MeshInstance2D { Mesh = mesh, Modulate = Colors.Green };
+        viewport.AddChild(instance);
+        try
+        {
+            await RenderWarmupFrame();
+            await RenderWarmupFrame();
+            Require(control.Get("events").AsString() == "PN", "Disabling process in the callback must preserve its trailing notification, then stop.");
+            using (var first = viewport.GetTexture().GetImage())
+                Require(first.GetPixel(16, 16).R > 0.95f && first.GetPixel(16, 64).G > 0.95f,
+                    "The initial grouped polygon and indexed 2D mesh must both draw.");
+
+            control.Set("phase", 1);
+            control.QueueRedraw();
+            control.SetProcess(true);
+            for (var i = 0; i < points.Length; i++) points[i].X += 32;
+            var bytes = MemoryMarshal.AsBytes(points.AsSpan()).ToArray();
+            mesh.SurfaceUpdateVertexRegion(0, 0, bytes);
+            mesh.SurfaceUpdateVertexRegion(0, 0, bytes);
+            mesh.SurfaceUpdateVertexRegion(0, 8, BitConverter.GetBytes(96f));
+            await RenderWarmupFrame();
+            Require(control.Get("events").AsString() == "PNPN", "Re-enabling process must dispatch the next callback and notification in order.");
+            using (var changed = viewport.GetTexture().GetImage())
+                Require(changed.GetPixel(16, 16).A < 0.01f && changed.GetPixel(48, 16).B > 0.95f
+                    && changed.GetPixel(16, 64).A < 0.01f && changed.GetPixel(76, 64).G > 0.95f,
+                    "Redraw must replace polygon position/color and keep a partial vertex write after identical full writes.");
+
+            mesh.SurfaceUpdateVertexRegion(0, 0, bytes);
+            await RenderWarmupFrame();
+            using (var restored = viewport.GetTexture().GetImage())
+                Require(restored.GetPixel(48, 64).G > 0.95f && restored.GetPixel(76, 64).A < 0.01f,
+                    "The old full vertex payload must undo the partial write.");
+            mesh.ClearSurfaces();
+            CreateSurface();
+            mesh.SurfaceUpdateVertexRegion(0, 0, bytes);
+            await RenderWarmupFrame();
+            using var rebuilt = viewport.GetTexture().GetImage();
+            Require(rebuilt.GetPixel(16, 64).A < 0.01f && rebuilt.GetPixel(48, 64).G > 0.95f,
+                "Reusing a surface index must not reuse its previous VAO or cached bytes.");
+        }
+        finally
+        {
+            instance.Free();
+            group.Free();
+        }
     }
 
     private static ShaderMaterial RenderWarmupMaterial(int fixtureCase)
@@ -114,7 +197,13 @@ public partial class Main
     {
         var keys = new[] { "root_enter", "root_ready", "root_process", "child_enter", "child_ready", "child_process" };
         foreach (var key in keys) Engine.Singleton.SetMeta(WarmupProbePrefix + key, 0);
-        using var rootScript = new GDScript { SourceCode = RenderWarmupProbeScript("Node2D", "root") };
+        const string initKey = WarmupProbePrefix + "room_constructor";
+        Engine.Singleton.SetMeta(initKey, 0);
+        using var rootScript = new GDScript
+        {
+            SourceCode = RenderWarmupProbeScript("Node2D", "root")
+                + $"func _init():\n\tEngine.set_meta(\"{initKey}\", int(Engine.get_meta(\"{initKey}\")) + 1)\n",
+        };
         using var childScript = new GDScript { SourceCode = RenderWarmupProbeScript("ColorRect", "child") };
         Require(rootScript.Reload() == Error.Ok && childScript.Reload() == Error.Ok,
             "Off-tree callback probes must load as real native GDScripts.");
@@ -142,6 +231,49 @@ public partial class Main
         sourceAudio.Finished += () => finished++;
         try
         {
+            int initializations = Engine.Singleton.GetMeta(initKey).AsInt32();
+            int pins = RenderReplicaWarmup.PinnedResourceCount;
+            using (var session = new RenderReplicaWarmup(viewport, deadline: Time.GetTicksUsec() + 5_000_000))
+            {
+                await session.QueueResourceAsync(packed);
+                await session.QueueResourceAsync(packed);
+                await session.FlushAsync();
+                Require(session.Drawn == 1 && session.Reused == 1 && session.PostDraws > 0,
+                    "A transient scene must draw its material once without constructing its scripts.");
+                using var image = viewport.GetTexture().GetImage();
+                Require(image.GetPixel(48, 56).IsEqualApprox(Colors.Black),
+                    "Real room draws must remain behind an opaque black cover.");
+            }
+            RequireRenderWarmupHostRestored(viewport, baseline);
+            Require(initializations > 0 && Engine.Singleton.GetMeta(initKey).AsInt32() == initializations,
+                "Even off-tree constructors are forbidden during a room pass.");
+            Require(RenderReplicaWarmup.PinnedResourceCount == pins, "Room materials must not join the process-wide pin set.");
+            using (var expired = new RenderReplicaWarmup(viewport, deadline: Time.GetTicksUsec()))
+            {
+                await expired.QueueResourceAsync(packed);
+                await expired.WarmAsync(source);
+                Require(expired.PeakBatch == 0 && expired.PostDraws == 0, "An expired pass cannot submit work.");
+            }
+            using (var particles = new ParticleProcessMaterial())
+            using (var disabled = new RenderReplicaWarmup(viewport, deadline: Time.GetTicksUsec() + 5_000_000, includeVfx: false))
+            {
+                await disabled.QueueResourceAsync(particles);
+                await disabled.FlushAsync();
+                Require(disabled.PeakBatch == 0, "Disabled VFX cannot emit process-material replicas.");
+                var gravity = particles.Gravity;
+                bool disableZ = particles.ParticleFlagDisableZ;
+                bool current = true;
+                using var transient = new RenderReplicaWarmup(viewport, isActive: () => current, deadline: Time.GetTicksUsec() + 5_000_000);
+                await transient.QueueResourceAsync(particles);
+                var drawing = transient.FlushAsync();
+                Require(!drawing.IsCompleted && transient.Surface.GetChild(0) is GpuParticles2D,
+                    "An enabled process material must start a bounded native emitter.");
+                current = false;
+                await drawing;
+                Require(transient.Drawn == 0 && transient.Surface.GetChildCount() == 0
+                    && particles.Gravity == gravity && particles.ParticleFlagDisableZ == disableZ,
+                    "Changing rooms during a draw must free transient emitters and leave the original process resource unchanged.");
+            }
             using (var warmup = new RenderReplicaWarmup(viewport, mask: false))
             {
                 await warmup.WarmAsync(source);
@@ -166,6 +298,7 @@ public partial class Main
         finally
         {
             source.Free();
+            Engine.Singleton.RemoveMeta(initKey);
             foreach (var key in keys) Engine.Singleton.RemoveMeta(WarmupProbePrefix + key);
         }
     }

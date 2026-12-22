@@ -8,7 +8,9 @@ using System.Text.Json.Nodes;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Settings;
 using STS2Mobile.Android;
+using STS2Mobile.Patches;
 
 namespace STS2Mobile.DevTools;
 
@@ -85,7 +87,8 @@ public static class ReflectionInspector
             {
                 readError = exception.GetBaseException().Message;
             }
-            items.Add(MemberItem(prop.Name, "property", value, path + "/" + prop.Name, prop.CanWrite && IsEditableType(prop.PropertyType), EditKind(prop.PropertyType), prop.PropertyType, readError));
+            bool canEdit = prop.CanWrite && IsEditableType(prop.PropertyType) && !IsManagedPreload(target, prop.Name);
+            items.Add(MemberItem(prop.Name, "property", value, path + "/" + prop.Name, canEdit, EditKind(prop.PropertyType), prop.PropertyType, readError));
         }
         foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
         {
@@ -103,7 +106,8 @@ public static class ReflectionInspector
             {
                 readError = exception.GetBaseException().Message;
             }
-            items.Add(MemberItem(field.Name, "field", value, path + "/" + field.Name, !field.IsInitOnly && IsEditableType(field.FieldType), EditKind(field.FieldType), field.FieldType, readError));
+            bool canEdit = !field.IsInitOnly && IsEditableType(field.FieldType) && !IsManagedPreload(target, field.Name);
+            items.Add(MemberItem(field.Name, "field", value, path + "/" + field.Name, canEdit, EditKind(field.FieldType), field.FieldType, readError));
         }
         return new JsonObject { ["items"] = items, ["type"] = type.FullName };
     }
@@ -124,6 +128,8 @@ public static class ReflectionInspector
             var parent = ResolvePath(parentPath, out var error);
             if (parent == null)
                 return Fail(error ?? "Parent not found.");
+            if (IsManagedPreload(parent, member))
+                return Fail("Low-level optimization controls preloading for this launch.");
 
             var type = parent.GetType();
             var prop = type.GetProperty(member, BindingFlags.Public | BindingFlags.Instance);
@@ -154,6 +160,9 @@ public static class ReflectionInspector
             return Fail(exception.GetBaseException().Message);
         }
     }
+
+    private static bool IsManagedPreload(object target, string member) =>
+        member == "PreloadEnabled" && target is SettingsSave && PreloadPolicy.Optimized;
 
     private static JsonObject Fail(string message) => new JsonObject { ["ok"] = false, ["error"] = message };
 
@@ -510,7 +519,7 @@ public static class ReflectionInspector
         public bool DevToolsEnabled => AndroidSettingsBridge.GetBool("android_dev_tools_enabled", false);
         public bool InspectorWritable => AndroidSettingsBridge.GetBool("android_dev_inspector_writable", false);
         public string TooltipMode => AndroidSettingsBridge.GetString("mobile_tooltip_mode", "immediate");
-        public bool PreloadEnabled => AndroidSettingsBridge.GetBool("preload_enabled", true);
+        public bool PreloadEnabled => PreloadPolicy.Enabled;
         public string ScreenRotation => AndroidSettingsBridge.GetString("android_screen_rotation_mode", "user_landscape");
     }
 }

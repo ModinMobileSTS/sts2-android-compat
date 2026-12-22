@@ -88,7 +88,7 @@ public static class AndroidSettingsPatches
         SetOptionalProperty(settings, "FullscreenRenderSize", new Vector2I(renderSize.X, renderSize.Y));
         SetOptionalProperty(settings, "GlobalScale", AndroidSettingsBridge.GetFloat("global_scale", GetOptionalProperty(settings, "GlobalScale", 1f)));
         SetOptionalProperty(settings, "UiFontScalePercent", AndroidSettingsBridge.GetInt("ui_font_scale_percent", GetOptionalProperty(settings, "UiFontScalePercent", 100)));
-        SetOptionalProperty(settings, "PreloadEnabled", AndroidSettingsBridge.GetBool("preload_enabled", GetOptionalProperty(settings, "PreloadEnabled", true)));
+        SetOptionalProperty(settings, "PreloadEnabled", PreloadPolicy.Enabled);
         var screenRotationMode = DisplaySettingsPatches.GetAndroidScreenRotationMode();
         SetOptionalProperty(settings, "AndroidFlipScreen180", screenRotationMode == DisplaySettingsPatches.ScreenRotationReverseLandscape);
         SetOptionalProperty(settings, "AndroidScreenRotationMode", screenRotationMode);

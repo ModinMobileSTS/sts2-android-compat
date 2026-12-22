@@ -41,7 +41,7 @@ internal sealed class GlesProgramWarmup
     private static void AfterLoad(string __0, IEnumerable<string>[] __1, ref Task<AssetLoadingSession> __result)
     {
         if (_engine == null || __1.Length is < 2 or > 4 || ReferenceEquals(__1[1], AssetSets.MainMenuSet)
-            || !PreloadManager.Enabled || !AndroidSettingsBridge.GetBool("preload_runtime_enabled", true)) return;
+            || !PreloadManager.Enabled || !PreloadPolicy.RuntimeEnabled) return;
         __result = PrepareLoadedAsync(__result, __0, __1[^1], __1.Length == 2 && ReferenceEquals(__1[0], AssetSets.CommonAssets));
     }
 
@@ -52,14 +52,15 @@ internal sealed class GlesProgramWarmup
         try
         {
             var pass = new GlesProgramWarmup();
-            var inputs = new List<string>();
+            var inputs = new HashSet<string>(StringComparer.Ordinal);
             foreach (string path in paths)
                 if (IsInput(path) && ResourceLoader.HasCached(path)) inputs.Add(path);
-            // The disk scan uses temporary materials. Bind the actual common
-            // emitters once alongside the character set, before the first hit.
+            // Bind live common emitters along with the run set, not every
+            // resident VFX scene. Other sets are bound as the game needs them.
             if (enteringRun)
-                foreach (string path in LifecycleAndPerformancePatches.PinnedCombatEffects)
-                    if (ResourceLoader.HasCached(path) && !inputs.Contains(path)) inputs.Add(path);
+                foreach (string path in AssetSets.CommonAssets)
+                    if (path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal) && IsInput(path)
+                        && ResourceLoader.HasCached(path)) inputs.Add(path);
             if (inputs.Count != 0) await pass.RunAsync(phase, inputs, null, false);
         }
         catch (Exception error)
@@ -71,7 +72,7 @@ internal sealed class GlesProgramWarmup
 
     internal static async Task StartupAsync(AndroidStartupLoadingScreen screen, Func<string> contentContext)
     {
-        if (RenderingServer.GetCurrentRenderingMethod() != "gl_compatibility") return;
+        if (RenderingServer.GetCurrentRenderingMethod() != "gl_compatibility" || !PreloadPolicy.GlesEnabled) return;
         try
         {
             var engine = Engine.GetSingleton("Engine");
@@ -98,23 +99,26 @@ internal sealed class GlesProgramWarmup
                 PatchHelper.Log($"GLES precompile cache hit: skipped all startup scenes, elapsed_ms={Time.GetTicksMsec() - start} {Stats()}");
                 return;
             }
-            screen?.SetStatus("Preparing shaders...", "Checking combat effects", 0f);
+            screen?.SetStatus("Preparing shaders...", "Scanning scenes, materials and shaders", 0f);
             var paths = new SortedSet<string>(StringComparer.Ordinal);
             foreach (string path in AssetSets.CommonAssets)
                 if (IsInput(path)) paths.Add(path);
-            foreach (string directory in new[] { "vfx", "combat", "cards", "orbs" })
-                RenderWarmupPatches.CollectResources("res://scenes/" + directory, paths);
-            RenderWarmupPatches.CollectResources("res://materials", paths, materials: true);
+            RenderWarmupPatches.CollectResources("res://scenes", paths, scenesOnly: false);
+            RenderWarmupPatches.CollectResources("res://materials", paths, scenesOnly: false);
+            RenderWarmupPatches.CollectResources("res://shaders", paths, scenesOnly: false);
             var pass = new GlesProgramWarmup();
             await pass.RunAsync("startup", paths, screen, true);
             bool recorded = pass._failed == 0 && fingerprint != null &&
                 await Task.Run(() => GlesWarmupRecord.Publish(root, fingerprint, pass._files));
-            StartupMemory.ReleaseAllocatorSlack();
             PatchHelper.Log($"GLES precompile done: persisted={recorded} elapsed_ms={Time.GetTicksMsec() - start} {Stats()}");
         }
         catch (Exception error)
         {
             PatchHelper.Log($"GLES program preparation incomplete: {error}");
+        }
+        finally
+        {
+            StartupMemory.ReleaseAllocatorSlack();
         }
     }
 
@@ -137,10 +141,12 @@ internal sealed class GlesProgramWarmup
         }
     }
 
-    private static bool IsInput(string path) => path != null && path.StartsWith("res://", StringComparison.Ordinal)
+    internal static bool IsInput(string path) => path != null && path.StartsWith("res://", StringComparison.Ordinal)
         && !path.StartsWith("res://mods/", StringComparison.Ordinal) && !path.StartsWith("res://user/", StringComparison.Ordinal)
+        && !path.StartsWith("res://scenes/debug/", StringComparison.OrdinalIgnoreCase)
         && (path.EndsWith(".tscn", StringComparison.Ordinal) || path.EndsWith(".scn", StringComparison.Ordinal)
-            || path.EndsWith(".tres", StringComparison.Ordinal) || path.EndsWith(".gdshader", StringComparison.Ordinal));
+            || path.EndsWith(".tres", StringComparison.Ordinal) || path.EndsWith(".res", StringComparison.Ordinal)
+            || path.EndsWith(".gdshader", StringComparison.Ordinal));
 
     private static string Stats()
     {
@@ -148,8 +154,13 @@ internal sealed class GlesProgramWarmup
         return result.AsString();
     }
 
-    private async Task RunAsync(string phase, IReadOnlyCollection<string> paths, AndroidStartupLoadingScreen screen, bool startup)
+    internal static Task PrepareExtraAsync(IReadOnlyCollection<string> paths, ulong limit, Func<bool> active) =>
+        _engine == null ? Task.CompletedTask : new GlesProgramWarmup().RunAsync("targeted", paths, null, false, limit, active);
+
+    private async Task RunAsync(string phase, IReadOnlyCollection<string> paths, AndroidStartupLoadingScreen screen, bool startup,
+        ulong limit = ulong.MaxValue, Func<bool> active = null)
     {
+        bool Expired() => active != null && (Time.GetTicksUsec() >= limit || !active());
         ulong started = Time.GetTicksMsec();
         PatchHelper.Log($"GLES prepare begin: phase={phase} inputs={paths.Count} {Stats()}");
         var tree = (SceneTree)Engine.GetMainLoop();
@@ -167,16 +178,6 @@ internal sealed class GlesProgramWarmup
         // Only deduplicate the disk pass. Maleoon's scene-specific energy
         // override must see both uses even if the source material keys match.
         using var keys = startup && !_maleoon ? new Godot.Collections.Dictionary() : null;
-        if (keys != null)
-        {
-            // String paths and integer particle keys are distinct Variant keys.
-            foreach (string path in paths)
-            {
-                if (!path.EndsWith(".tscn", StringComparison.Ordinal)) continue;
-                using Variant file = path;
-                keys[file] = true;
-            }
-        }
         using Variant seen = keys == null ? default : keys;
         int done = 0;
         Godot.Collections.Array pending = null;
@@ -184,16 +185,19 @@ internal sealed class GlesProgramWarmup
         {
             foreach (string path in paths)
             {
-                using var source = _engine.Call(_inputs, path, startup, seen);
+                if (Expired()) return;
+                using var source = Inputs(path);
                 if (source.VariantType == Variant.Type.Nil)
                 {
                     if (startup) Miss(path);
+                    if (Time.GetTicksUsec() >= deadline) await Yield();
                     continue;
                 }
                 using var materials = source.AsGodotArray();
                 if (startup && materials.Count != 0) (pending ??= new()).Add(source);
                 for (int i = 0; i < materials.Count; i += 2)
                 {
+                    if (Expired()) return;
                     using var mode = materials[i];
                     using var value = materials[i + 1];
                     int uses = mode.AsInt32();
@@ -211,14 +215,16 @@ internal sealed class GlesProgramWarmup
         {
             ReleaseAfterUpdates();
         }
-        if (_canvas.Count != 0)
+        if (_canvas.Count != 0 && !Expired())
         {
             // ResourceLoader defers CanvasItemMaterial._update_shader on the
             // message queue, not its dirty list. ProcessFrame precedes flush.
             await Yield();
+            if (Expired()) return;
             await Yield();
             foreach (var material in _canvas)
             {
+                if (Expired()) return;
                 Prepare(material.GetRid(), Kind.Material, material.ResourcePath, _visited[material.GetInstanceId()]);
                 if (Time.GetTicksUsec() >= deadline) await Yield();
             }
@@ -237,10 +243,16 @@ internal sealed class GlesProgramWarmup
             pending = null;
         }
 
+        Variant Inputs(string path)
+        {
+            using var trace = FrameTrace.Measure("gles.inputs", path);
+            return _engine.Call(_inputs, path, startup, seen);
+        }
+
         async Task Yield()
         {
             ReleaseAfterUpdates();
-            screen?.SetStatus("Preparing shaders...", $"Combat effects {done}/{paths.Count} · {_files.Count} cache files", (float)done / paths.Count);
+            screen?.SetStatus("Preparing shaders...", $"Resources {done}/{paths.Count} · {_files.Count} cache files", 0.55f * done / paths.Count);
             await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
             deadline = Time.GetTicksUsec() + slice;
         }
@@ -278,11 +290,7 @@ internal sealed class GlesProgramWarmup
                 if (previous == 0) _canvas.Add(material);
                 break;
             case ShaderMaterial material when material.Shader != null:
-#if STS2_TARGET_1130
                 var shader = FloorParticlePatches.WarmupShader(material);
-#else
-                var shader = material.Shader;
-#endif
                 if (shader == null) return;
                 Visit(shader, uses);
                 var replacement = ShaderCompatibilityPatches.ResolveWarmupMaterial(material);
@@ -291,7 +299,15 @@ internal sealed class GlesProgramWarmup
                     using (replacement) Visit(((ShaderMaterial)replacement).Shader, uses);
                 }
                 break;
-            case Shader standalone when standalone.GetMode() is Shader.Mode.CanvasItem or Shader.Mode.Particles:
+            case Shader standalone:
+                // Spatial shaders are outside this GLES2D precompile contract.
+                // In particular, the stock floor shader is intentionally replaced
+                // on its checked particle materials and must never be submitted
+                // in its original sampler-heavy form.
+                if (standalone.GetMode() is not Shader.Mode.CanvasItem and not Shader.Mode.Particles)
+                    break;
+                if (standalone.ResourcePath == "res://shaders/vfx/particles_floor_collision.gdshader")
+                    break;
                 Prepare(standalone.GetRid(), Kind.Shader, standalone.ResourcePath, uses);
                 break;
         }
@@ -299,6 +315,7 @@ internal sealed class GlesProgramWarmup
 
     private void Prepare(Variant input, Kind kind, string path, int uses = 0)
     {
+        using var trace = FrameTrace.Measure("gles.prepare", path);
         using var result = _engine.Call(_prepare, input, (int)kind, uses);
         string file = result.AsString();
         if (string.IsNullOrEmpty(file)) Miss(path);

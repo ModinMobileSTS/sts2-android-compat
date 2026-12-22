@@ -18,6 +18,10 @@ internal sealed class RenderReplicaWarmup : IDisposable
     private readonly CanvasLayer _layer;
     private readonly Node2D _surface;
     private readonly Func<bool> _isActive;
+    private readonly ulong? _deadline;
+    private readonly bool _includeVfx;
+    private readonly HashSet<DrawKey> _submitted;
+    private bool _drawUnavailable;
     private readonly List<(CanvasItem Node, DrawKey Key)> _batch = new(BatchSize);
     private readonly HashSet<DrawKey> _pending = new();
     private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
@@ -32,11 +36,17 @@ internal sealed class RenderReplicaWarmup : IDisposable
     internal int Scripted { get; private set; }
     internal static int PinnedResourceCount => PinnedResources.Count;
 
-    internal RenderReplicaWarmup(Node host, bool mask = true, Func<bool> isActive = null)
+    internal Node2D Surface => _surface;
+
+    internal RenderReplicaWarmup(Node host, bool mask = true, Func<bool> isActive = null,
+        ulong? deadline = null, bool includeVfx = true)
     {
         _host = host;
         _tree = host.GetTree();
         _isActive = isActive;
+        _deadline = deadline;
+        _includeVfx = includeVfx;
+        _submitted = deadline.HasValue ? new HashSet<DrawKey>() : Submitted;
         _layer = new CanvasLayer { Name = "AndroidRenderReplicaWarmup", Layer = 100 };
         _surface = new Node2D();
         _layer.AddChild(_surface);
@@ -44,48 +54,61 @@ internal sealed class RenderReplicaWarmup : IDisposable
         {
             // Draw replicas first, then cover them. Hidden, transparent or
             // offscreen replicas would bypass the renderer we need to exercise.
-            var cover = new ColorRect { Color = Colors.Black, MouseFilter = Control.MouseFilterEnum.Stop };
+            var cover = new ColorRect
+            {
+                Color = Colors.Black, ZIndex = 4096,
+                MouseFilter = deadline.HasValue ? Control.MouseFilterEnum.Ignore : Control.MouseFilterEnum.Stop,
+            };
             cover.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             _layer.AddChild(cover);
-            var label = new Label
+            if (!deadline.HasValue)
             {
-                Text = "Preparing rendering resources…",
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                MouseFilter = Control.MouseFilterEnum.Ignore,
-            };
-            label.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-            _layer.AddChild(label);
+                var label = new Label
+                {
+                    Text = "Preparing rendering resources…",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ZIndex = cover.ZIndex, MouseFilter = Control.MouseFilterEnum.Ignore,
+                };
+                label.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+                _layer.AddChild(label);
+            }
         }
         host.AddChild(_layer);
     }
 
-    private bool Active => !_disposed && Valid(_host) && _host.IsInsideTree()
+    internal bool Active => !_disposed && !_drawUnavailable && (!_deadline.HasValue || Time.GetTicksUsec() < _deadline.Value)
+        && Valid(_host) && _host.IsInsideTree()
         && !_host.IsQueuedForDeletion() && Valid(_layer) && _layer.IsInsideTree()
         && (_isActive?.Invoke() ?? true);
 
-    internal async Task WarmAsync(Node source)
+    internal async Task WarmAsync(Node source, int maxNodes = int.MaxValue)
     {
         if (!Active || !Valid(source))
             return;
         var nodes = new Stack<Node>();
         nodes.Push(source);
         int visited = 0;
-        while (nodes.Count != 0 && Active)
+        while (nodes.Count != 0 && visited < maxNodes && Active)
         {
             Node node = nodes.Pop();
-            if (!Valid(node) || node.IsQueuedForDeletion() || node == _layer)
+            if (!Valid(node) || node.IsQueuedForDeletion() || node == _layer
+                || (!_includeVfx && (node is GpuParticles2D or CpuParticles2D || node.SceneFilePath.Contains("/vfx/", StringComparison.OrdinalIgnoreCase))))
                 continue;
             for (int i = node.GetChildCount() - 1; i >= 0; i--)
                 nodes.Push(node.GetChild(i));
-            using (var script = node.GetScript())
-                if (script.VariantType != Variant.Type.Nil)
-                    Scripted++;
+            if (!_deadline.HasValue)
+            {
+                using var script = node.GetScript();
+                if (script.VariantType != Variant.Type.Nil) Scripted++;
+            }
             if (node is CanvasItem item)
             {
                 CanvasItem replica = null;
                 try
                 {
+                    if (_deadline.HasValue && item is GpuParticles2D { ProcessMaterial: ShaderMaterial process }
+                        && process.Shader?.ResourcePath == "res://shaders/vfx/particles_floor_collision.gdshader") continue;
                     if (item is GpuParticles2D emitter && !emitter.SubEmitter.IsEmpty)
                         Report("subemitter_chain_not_replayed", item);
                     replica = CreateReplica(item, out string reason);
@@ -99,19 +122,10 @@ internal sealed class RenderReplicaWarmup : IDisposable
                     }
                     else
                     {
-                        var key = KeyFor(replica);
-                        if (Submitted.Contains(key) || !_pending.Add(key))
-                        {
-                            Reused++;
-                            replica.Free();
-                        }
-                        else
-                        {
-                            _batch.Add((replica, key));
-                            replica = null;
-                            if (_batch.Count == BatchSize)
-                                await FlushAsync();
-                        }
+                        Enqueue(replica);
+                        replica = null;
+                        if (_batch.Count == BatchSize)
+                            await FlushAsync();
                     }
                 }
                 catch (Exception exception)
@@ -123,13 +137,156 @@ internal sealed class RenderReplicaWarmup : IDisposable
                 }
             }
             // Bound even scans consisting entirely of containers/cache hits.
-            if (++visited % 32 == 0 && Active)
+            if (++visited % 32 == 0 && visited < maxNodes && Active)
                 await _tree.ToSignal(_tree, SceneTree.SignalName.ProcessFrame);
         }
         await FlushAsync();
     }
 
-    private async Task FlushAsync()
+    // Inspect serialized values only. Even off-tree PackedScene.Instantiate()
+    // would run constructors, _init and local-to-scene setup on game scripts.
+    internal async Task QueueResourceAsync(Resource resource)
+    {
+        if (!Active || !Valid(resource)) return;
+        if (resource is PackedScene scene)
+        {
+            var pending = new Stack<PackedScene>();
+            var visited = new HashSet<ulong>();
+            pending.Push(scene);
+            int scanned = 0;
+            while (pending.Count > 0 && Active && scanned < 128)
+            {
+                var current = pending.Pop();
+                if (!visited.Add(current.GetInstanceId())) continue;
+                var state = current.GetState();
+                string path = FrameTrace.Active ? current.ResourcePath : null;
+                int count = state.GetNodeCount();
+                for (int i = 0; i < count && scanned < 128 && Active; i++)
+                {
+                    if (state.GetNodeInstance(i) is PackedScene nested) pending.Push(nested);
+                    using (FrameTrace.Measure("room.visual.extract", path)) QueueSceneNode(state, i);
+                    if (_batch.Count == BatchSize) await FlushAsync();
+                    if (++scanned % 32 == 0 && Active)
+                        await _tree.ToSignal(_tree, SceneTree.SignalName.ProcessFrame);
+                }
+            }
+            return;
+        }
+        if (resource is Shader shader)
+        {
+            if (shader.GetMode() is not (Shader.Mode.CanvasItem or Shader.Mode.Particles)) return;
+            resource = new ShaderMaterial { Shader = shader };
+        }
+        if (resource is Texture2D texture) QueueVisual(texture, null, null);
+        else if (resource is Material material)
+        {
+            if (material is ParticleProcessMaterial || material is ShaderMaterial sm && sm.Shader?.GetMode() == Shader.Mode.Particles)
+                QueueVisual(null, null, material);
+            else QueueVisual(null, material, null);
+        }
+        if (_batch.Count == BatchSize) await FlushAsync();
+    }
+
+    private void QueueSceneNode(SceneState state, int index)
+    {
+        Texture2D texture = null;
+        Material canvas = null, process = null;
+        int count = state.GetNodePropertyCount(index);
+        for (int p = 0; p < count; p++)
+        {
+            using var name = state.GetNodePropertyName(index, p);
+            switch (name.ToString())
+            {
+                case "texture":
+                    using (var value = state.GetNodePropertyValue(index, p)) texture = value.AsGodotObject() as Texture2D;
+                    break;
+                case "material":
+                    using (var value = state.GetNodePropertyValue(index, p)) canvas = value.AsGodotObject() as Material;
+                    break;
+                case "process_material":
+                    using (var value = state.GetNodePropertyValue(index, p)) process = value.AsGodotObject() as Material;
+                    break;
+            }
+        }
+        if (texture == null && canvas == null && process == null) return;
+        using var type = state.GetNodeType(index);
+        QueueVisual(texture, canvas, process, type.ToString());
+    }
+
+    private void QueueVisual(Texture2D texture, Material canvas, Material process, string type = null)
+    {
+        if (HasScript(texture) || HasScript(canvas) || HasScript(process)) return;
+        if (canvas is not (null or CanvasItemMaterial) && !(canvas is ShaderMaterial draw && draw.Shader?.GetMode() == Shader.Mode.CanvasItem)) return;
+        if (process != null && (!_includeVfx || !(process is ParticleProcessMaterial || process is ShaderMaterial particles
+            && particles.Shader?.GetMode() == Shader.Mode.Particles
+            && particles.Shader.ResourcePath != "res://shaders/vfx/particles_floor_collision.gdshader"))) return;
+        if (type == "GPUParticles2D" && process == null || type == "CPUParticles2D" && !_includeVfx) return;
+        var material = ShaderCompatibilityPatches.ResolveWarmupMaterial(canvas);
+        CanvasItem replica;
+        if (process != null)
+        {
+            // The setter normalizes a default 3D process resource in place.
+            if (process is ParticleProcessMaterial original && !original.ParticleFlagDisableZ && original.Gravity == new Vector3(0, -9.8f, 0))
+                process = (ParticleProcessMaterial)original.Duplicate(false);
+            replica = new GpuParticles2D
+            {
+                Amount = 2, Lifetime = 0.1, Explosiveness = 1, FixedFps = 0,
+                VisibilityRect = new Rect2(-1024, -1024, 2048, 2048),
+                Texture = texture ?? WhiteTexture(), ProcessMaterial = process,
+            };
+        }
+        else if (type == "CPUParticles2D")
+            replica = new CpuParticles2D { Amount = 2, Lifetime = 0.1, Explosiveness = 1, Texture = texture ?? WhiteTexture() };
+        else if (type == "ColorRect" || texture == null)
+            replica = new ColorRect { Size = new Vector2(64, 64), MouseFilter = Control.MouseFilterEnum.Ignore };
+        else
+        {
+            var sprite = new Sprite2D { Texture = texture };
+            Fit(sprite, sprite.GetRect());
+            replica = sprite;
+        }
+        replica.Material = material;
+        Enqueue(replica);
+    }
+
+    private static bool HasScript(Resource resource)
+    {
+        if (resource == null) return false;
+        using var script = resource.GetScript();
+        return script.VariantType != Variant.Type.Nil;
+    }
+
+    private void Enqueue(CanvasItem replica)
+    {
+        var key = KeyFor(replica);
+        if (_submitted.Contains(key) || !_pending.Add(key))
+        {
+            Reused++;
+            replica.Free();
+            return;
+        }
+        _batch.Add((replica, key));
+    }
+
+    // A paused or minimized renderer can stop emitting FramePostDraw while
+    // SceneTree keeps ticking. Never make room entry depend on that signal.
+    internal async Task WaitForDrawAsync()
+    {
+        if (!Active) return;
+        bool drawn = false;
+        void AfterDraw() => drawn = true;
+        RenderingServer.FramePostDraw += AfterDraw;
+        try
+        {
+            for (int frame = 0; frame < 2 && !drawn && Active; frame++)
+                await _tree.ToSignal(_tree, SceneTree.SignalName.ProcessFrame);
+            if (drawn) PostDraws++;
+            else _drawUnavailable = true;
+        }
+        finally { RenderingServer.FramePostDraw -= AfterDraw; }
+    }
+
+    internal async Task FlushAsync()
     {
         if (_batch.Count == 0)
             return;
@@ -162,18 +319,23 @@ internal sealed class RenderReplicaWarmup : IDisposable
             // This is render submission evidence, NOT a GPU fence/cache flush.
             for (int frame = 0; frame < 2 && Active; frame++)
             {
-                await _tree.ToSignal(_tree, SceneTree.SignalName.ProcessFrame);
-                if (!Active)
-                    return;
-                await _tree.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
-                PostDraws++;
+                if (_deadline.HasValue)
+                    await WaitForDrawAsync();
+                else
+                {
+                    await _tree.ToSignal(_tree, SceneTree.SignalName.ProcessFrame);
+                    if (!Active)
+                        return;
+                    await _tree.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                    PostDraws++;
+                }
             }
             if (!Active)
                 return;
             foreach (var entry in _batch)
             {
-                PinVisual(entry.Node);
-                Submitted.Add(entry.Key);
+                if (!_deadline.HasValue) PinVisual(entry.Node);
+                _submitted.Add(entry.Key);
                 Drawn++;
             }
         }
@@ -471,7 +633,7 @@ internal sealed class RenderReplicaWarmup : IDisposable
 
     private void Report(string reason, CanvasItem source)
     {
-        if (_reported.Add(reason))
+        if (!_deadline.HasValue && _reported.Add(reason))
             PatchHelper.Log($"Render replica coverage gap: reason={reason} node={source.Name}; static extraction only.");
     }
 
@@ -495,6 +657,9 @@ internal sealed class RenderReplicaWarmup : IDisposable
         _batch.Clear();
         _pending.Clear();
         if (Valid(_layer))
-            _layer.QueueFree();
+        {
+            if (_deadline.HasValue) _layer.Free();
+            else _layer.QueueFree();
+        }
     }
 }

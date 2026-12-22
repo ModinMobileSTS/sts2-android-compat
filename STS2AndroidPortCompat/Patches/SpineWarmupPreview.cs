@@ -201,6 +201,30 @@ internal sealed class SpineWarmupPreview : IDisposable
         }
     }
 
+    // Pick at most one representative per pose; use the native clip names,
+    // never the game's trigger/state-machine or its audio/event callbacks.
+    internal static string[] SelectCombatClips(string[] names)
+    {
+        string attack = null, hit = null, death = null;
+        foreach (string name in names)
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            string lower = name.ToLowerInvariant();
+            if (lower.Contains("death") || lower.Contains("die") || lower.Contains("dead"))
+                death ??= name;
+            else if (lower.Contains("attack"))
+            {
+                if (attack == null || !attack.Contains("attack", StringComparison.OrdinalIgnoreCase)) attack = name;
+            }
+            else if (lower.Contains("hit") || lower.Contains("hurt") || lower.Contains("damage"))
+                hit ??= name;
+            else if (lower.Contains("cast") || lower.Contains("slash") || lower.Contains("bite") || lower.Contains("stab")
+                || lower.Contains("smash") || lower.Contains("swipe") || lower.Contains("shiv") || lower.Contains("strike"))
+                attack ??= name;
+        }
+        return [attack, hit, death];
+    }
+
     internal float Play(string animationName, bool loop)
     {
         EnsureAvailable();

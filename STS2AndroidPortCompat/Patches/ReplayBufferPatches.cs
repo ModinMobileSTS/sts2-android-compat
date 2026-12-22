@@ -1,4 +1,3 @@
-#if STS2_TARGET_1130
 using System;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Multiplayer.Replay;
@@ -14,10 +13,12 @@ internal static class ReplayBufferPatches
 
     internal static void Apply(Harmony harmony)
     {
-        if (!FirstRunJitProfile.IsCompatible(typeof(CombatReplayWriter).Assembly)) return;
+        if (!PerformanceGameBuild.IsCompatible(typeof(CombatReplayWriter).Assembly)) return;
         var resize = AccessTools.DeclaredMethod(typeof(PacketWriter), "ResizeBufferIfNecessary", new[] { typeof(int) });
-        var write = AccessTools.DeclaredMethod(typeof(CombatReplayWriter), nameof(CombatReplayWriter.WriteReplay));
-        if (resize == null || write == null || Harmony.GetPatchInfo(write)?.Owners.Count > 0 ||
+        var write = AccessTools.DeclaredMethod(typeof(CombatReplayWriter), nameof(CombatReplayWriter.WriteReplay),
+            [typeof(string), typeof(bool)]);
+        if (resize?.ReturnType != typeof(void) || resize.IsStatic || write?.ReturnType != typeof(void) || write.IsStatic ||
+            Harmony.GetPatchInfo(write)?.Owners.Count > 0 ||
             Harmony.GetPatchInfo(resize)?.Owners.Count > 0 ||
             AccessTools.DeclaredField(typeof(CombatReplayWriter), "_writer")?.FieldType != typeof(PacketWriter)) return;
         _reserveBits = resize.CreateDelegate<Action<PacketWriter, int>>();
@@ -38,4 +39,3 @@ internal static class ReplayBufferPatches
             _reserveBits(writer, (32 * 1024 - 1) * 8);
     }
 }
-#endif

@@ -10,11 +10,14 @@
     <DefineConstants Condition="'$(Sts2Target1130)' == 'true'">$(DefineConstants);STS2_TARGET_1130</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" Link="PerformanceGameBuild.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" Link="ShaderCompatibilityPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" Link="RenderReplicaWarmup.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" Link="CombatVfxPoolPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RuntimeAssetLoadingPatches.cs" Link="RuntimeAssetLoadingPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RunEntryCollection.cs" Link="RunEntryCollection.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/FrameTrace.cs" Link="FrameTrace.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/WarmupSlice.cs" Link="WarmupSlice.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" Link="PoolSignalVisitor.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/StartupMemory.cs" Link="StartupMemory.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/AndroidFontSizeScaler.cs" Link="AndroidFontSizeScaler.cs" />

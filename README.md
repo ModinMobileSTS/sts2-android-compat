@@ -237,20 +237,33 @@ Current implementation (`STS2AndroidPortCompat`):
   does not enqueue a threaded Common session. Later menu returns and gameplay
   keep the game's normal loading policy. Menu-only assets can be reclaimed
   during runs. Shared, explicit gameplay,
-  learned and runtime pins remain protected. `preload_combat_code_enabled` now
-  defaults on, requesting entry points for frequent map/card/combat dispatchers
-  after menu initialization, on the Godot thread. With Common preload on, GLES
-  also prepares built-in 2D particle materials from cached combat, card and VFX
-  scenes. No scene is instantiated for this or retained after normal eviction.
-  This trades additional startup work for less shader parsing on first use.
-  On v0.115.0, asynchronous act and room loads that finish a full collection
+  learned and runtime pins remain protected. Low-level optimizations default
+  on independently of the saved legacy preload settings. The four options
+  cover GLES program caching, all combat effect scenes (loaded, never played),
+  combat code compilation and missed-resource learning. After model and menu
+  initialization, the paired Mono VM confirms which model and Godot base
+  classes have finished initialization without triggering them. Run and combat
+  boundaries admit previously cold owners only after the same passive checks.
+  Generated dispatchers on six core scripts keep their bounded main-thread pass.
+  Both queues respect Harmony patches and use per-method, thread-local tokens.
+  The worker prioritizes the party's cards, their powers and current act enemies;
+  a pending job for the actual room or deck can still preempt that broad selection.
+  In optimized single-player transitions, add shared resources for the current run
+  and temporary resources for the actual room after normal eviction. Extra work
+  yields after eight loads or 2 ms and stops admitting work at its wall deadline.
+  With the effects cache enabled, draw isolated Spine poses and native material
+  replicas behind an opaque cover before handing back control. Never run a scene
+  constructor or a gameplay callback to preview an effect. Prepare menu essentials
+  during results, not as permanent pins. See `FramePreparation.Tests`,
+  `SpineWarmup.Tests` and `FirstRunJitProfile.Tests` for focused regressions.
+  On audited versions, asynchronous act and room loads that finish a full collection
   allow a draw before scene construction, including when the loader finishes
   after rendering. Waiting is bounded to two process frames.
 - Only the idle main menu and an interactive map may temporarily use 24 FPS.
   Wake on input, transitions, combat, loss of focus or a screen change. Honor
   lower caps and concurrent changes; never save the temporary limit. Test the
   ownership rules with `dotnet run --project tests/IdleFramePacing.Tests`.
-- On audited v0.113.1/v0.114.0/v0.115.0 assemblies, index map segments without
+- On audited game assemblies, index map segments without
   constructing keys for every occurrence. Retain the game's path traversal,
   final ordinal ordering and RNG, and opt out when other mods patch pruning.
   Compare with the original using `LD_PRELOAD=libgcc_s.so.1 dotnet run -c Release --project tests/MapSegment.Tests -p:CompatReferenceDir="$STS2_ORIGINAL_V1150_REFERENCE_DIR" -p:HarmonyReferenceDir="$PWD/../android/assets/dotnet_bcl"`.
@@ -324,7 +337,7 @@ export STS2_ORIGINAL_V1150_REFERENCE_DIR=/path/to/original-v0.115.0/data_sts2_wi
 ./tools/build-compat-matrix.sh --target v0.115.0
 ```
 
-The local family uses `compat_version=0.8.1-dev.1` and contains 12 active targets. It replaces the older v0.8.0 family during a local test install without claiming an official revision. The `v0.111.1` and `v0.111.0` targets keep their separate `public` and `public-beta` metadata while sharing the V1110 reference, `original-v0.111.0`, and `STS2_TARGET_1110`.
+The local performance family uses `compat_version=0.8.2-perf.1` and contains 12 active targets. It upgrades `0.8.1` but does not supersede stable `0.8.2` or claim an official revision. The `v0.111.1` and `v0.111.0` targets keep their separate `public` and `public-beta` metadata while sharing the V1110 reference, `original-v0.111.0`, and `STS2_TARGET_1110`.
 
 The v0.111.0/v0.111.1 managed API, runtime IL and dependencies are equivalent; build identities, release metadata and one patch-notes PCK resource differ. Separate metadata is still required: Workshop `auto` prefers a recorded Steam payload branch, then falls back to the selected target's `steam_branch` when an archive import has no such source. Keeping v0.111.1/`public` separate avoids incorrectly falling back to v0.111.0's `public-beta`. Desktop audit and native/headless ModelDb initialization do not certify Android UI/gameplay, ordinary MODs or LAN, nor establish v0.111.0/v0.111.1 cross-version LAN support. Each target continues using its actual payload's original handshake and message tables.
 

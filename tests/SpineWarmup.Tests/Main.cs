@@ -185,6 +185,11 @@ public partial class Main : Node2D
             for (var i = 0; i < 64; i++)
                 Require(preview.GetAnimationNames().OrderBy(name => name).SequenceEqual(new[] { "hit", "idle" }), "Enumerate exact native animation names.");
             Require(Connections(_data, InvalidationSignal) == enumerationConnections, "Animation enumeration must release temporary native wrappers immediately, before GC.");
+            Require(SpineWarmupPreview.SelectCombatClips(preview.GetAnimationNames()).SequenceEqual(new string[] { null, "hit", null }),
+                "Missing attack and death clips must not cause idle or nonexistent tracks to be played.");
+            Require(SpineWarmupPreview.SelectCombatClips(["Slash", "moves/AttackHit", "Hurt", "death_hit", "Dead", "idle"])
+                .SequenceEqual(new[] { "moves/AttackHit", "Hurt", "death_hit" }),
+                "Prefer a real attack over a fallback and never sample an attack or death as a hit reaction.");
             Require(Math.Abs(preview.Play("idle", true) - 1) < 0.0001f, "Return the native idle duration.");
             preview.Sample(0);
             var startBounds = Bounds(skeleton);

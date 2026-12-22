@@ -1,4 +1,3 @@
-#if STS2_TARGET_1130
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -13,7 +12,6 @@ using MegaCrit.Sts2.Core.Models.CardPools;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Runs;
-using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Timeline;
 using MegaCrit.Sts2.Core.Timeline.Epochs;
 using MegaCrit.Sts2.Core.Unlocks;
@@ -25,6 +23,10 @@ internal static class EpochFilterTest
 {
     private static int _reads;
     private static void ObserveCards() => ++_reads;
+
+    // Through 0.111 the player constructor reads optional character statistics.
+    // Exercise its no-profile branch without initializing Steam or touching disk.
+    private static bool NoProfile() => false;
 
     internal static void Run(Harmony harmony)
     {
@@ -47,16 +49,21 @@ internal static class EpochFilterTest
         var badges = AccessTools.Field(typeof(ModelDb), "_badges");
         var net = AccessTools.Field(typeof(RunManager), "<NetService>k__BackingField");
         var previousEncounters = encounters.GetValue(null);
-        var previousBadges = badges.GetValue(null);
+        var previousBadges = badges?.GetValue(null);
         var previousNet = RunManager.Instance.NetService;
         var mod = new Harmony("sts2.epoch-observer");
         try
         {
             encounters.SetValue(null, Array.Empty<EncounterModel>());
-            badges.SetValue(null, new List<BadgeModel>());
+            badges?.SetValue(null, Activator.CreateInstance(badges.FieldType));
             // Its constructor queries the native Godot platform; only identity is used here.
             net.SetValue(RunManager.Instance, RuntimeHelpers.GetUninitializedObject(typeof(NetSingleplayerGameService)));
-            Register(typeof(MultiplayerScalingModel));
+            var game = typeof(ModelDb).Assembly;
+            if (PerformanceGameBuild.Series(game) < 113)
+                harmony.Patch(AccessTools.PropertyGetter(game.GetType("MegaCrit.Sts2.Core.Saves.SaveManager"), "Instance"),
+                    prefix: new HarmonyMethod(typeof(EpochFilterTest), nameof(NoProfile)));
+            Register(game.GetType("MegaCrit.Sts2.Core.Models.MultiplayerScalingModel") ??
+                game.GetType("MegaCrit.Sts2.Core.Models.Singleton.MultiplayerScalingModel", throwOnError: true));
             var comparisons = new List<Action>();
             foreach (var (pool, hero) in classes)
             {
@@ -74,7 +81,7 @@ internal static class EpochFilterTest
                     comparisons.Add(() => {
                         var actual = Draw(pool, hero, state);
                         if (!actual.Candidates.SequenceEqual(expected.Candidates, ReferenceEqualityComparer.Instance) ||
-                            !actual.Rewards.SequenceEqual(expected.Rewards) || actual.Rng != expected.Rng)
+                            !actual.Rewards.SequenceEqual(expected.Rewards) || !Equals(actual.Rng, expected.Rng))
                             throw new InvalidOperationException($"Changed {pool.Id} candidates, rewards or RNG: {state.EpochUnlockCount()} unlocks.");
                     });
                 }
@@ -124,13 +131,13 @@ internal static class EpochFilterTest
         {
             mod.UnpatchAll(mod.Id);
             net.SetValue(RunManager.Instance, previousNet);
-            badges.SetValue(null, previousBadges);
+            badges?.SetValue(null, previousBadges);
             encounters.SetValue(null, previousEncounters);
             foreach (var id in added) content.Remove(id);
         }
     }
 
-    private static (CardModel[] Candidates, ModelId[] Rewards, SerializableRng Rng) Draw(CardPoolModel pool, CharacterModel hero, UnlockState state)
+    private static (CardModel[] Candidates, ModelId[] Rewards, object Rng) Draw(CardPoolModel pool, CharacterModel hero, UnlockState state)
     {
         var player = (Player)typeof(Player).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single()
             .Invoke([hero, 1UL, 60, 60, 3, 0, 3, 0, new RelicGrabBag(), state, null, null, null, null, null]);
@@ -139,7 +146,11 @@ internal static class EpochFilterTest
         var options = CardCreationOptions.ForNonCombatWithUniformOdds([pool]);
         var candidates = options.GetPossibleCards(player).ToArray();
         var rewards = CardFactory.CreateForReward(player, 3, options).Select(r => r.Card.Id).ToArray();
-        return (candidates, rewards, player.PlayerRng.Rewards.ToSerializable());
+        var rng = player.PlayerRng.Rewards;
+        // Before SerializableRng the game saved a seed and a draw counter.
+        object snapshot = rng.GetType().GetMethod("ToSerializable", Type.EmptyTypes)?.Invoke(rng, null) ??
+            (rng.GetType().GetProperty("Seed").GetValue(rng), rng.GetType().GetProperty("Counter").GetValue(rng));
+        return (candidates, rewards, snapshot);
     }
 
     private static long Measure(CardPoolModel pool)
@@ -149,4 +160,3 @@ internal static class EpochFilterTest
         return GC.GetAllocatedBytesForCurrentThread() - start;
     }
 }
-#endif

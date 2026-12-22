@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Assets;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves.Managers;
+
+namespace STS2Mobile.Patches;
+
+// Context is a breadcrumb, never a timer. Measure only synchronous methods or
+// individual MoveNext calls: the time between two continuations is not work.
+internal static class GameFrameTracing
+{
+    private static Harmony _pending;
+    private static bool _listening;
+    private static FrameTrace.Scope _draw;
+    private static readonly Dictionary<MethodBase, string> Phases = new();
+
+    internal static void Ready(Harmony harmony)
+    {
+        _pending = harmony;
+        Resume();
+    }
+
+    private static void BeforeDraw() => _draw = FrameTrace.Measure("godot.draw");
+    private static void AfterDraw()
+    {
+        _draw.Dispose();
+        _draw = default;
+    }
+
+    internal static void Resume()
+    {
+        bool recording = FrameTrace.Active;
+        if (_listening != recording)
+        {
+            _listening = recording;
+            if (recording)
+            {
+                RenderingServer.FramePreDraw += BeforeDraw;
+                RenderingServer.FramePostDraw += AfterDraw;
+            }
+            else
+            {
+                RenderingServer.FramePreDraw -= BeforeDraw;
+                RenderingServer.FramePostDraw -= AfterDraw;
+                _draw = default;
+            }
+        }
+        var harmony = _pending;
+        if (harmony == null || !recording) return;
+        _pending = null;
+        using var trace = FrameTrace.Measure("trace.install");
+        var game = typeof(NGame).Assembly;
+        Observe(typeof(AssetCache), "LoadAsset", "asset.miss", nameof(Asset), [typeof(string)]);
+        Observe(typeof(AssetCache), "UnloadAssets", "asset.evict");
+        Observe(typeof(AssetCache), "UnloadMissedCacheAssets", "asset.evict_misses");
+        Observe(typeof(AssetLoadingSession), "Process", "asset.session");
+        Observe(typeof(PreloadManager), "LoadAssetSets", "asset.sets");
+        Observe(typeof(NMainMenu), "Create", "menu.create");
+        Observe(typeof(NSceneContainer), "SetCurrentScene", "scene.attach");
+        Observe(typeof(NRun), "Create", "run.create");
+        Observe(typeof(RunManager), "GenerateMap", "run.map");
+        Observe(game.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen"), "Open", "map.open");
+        Observe(game.GetType("MegaCrit.Sts2.Core.Nodes.Combat.NCombatUi"), "ShowRewards", "combat.rewards");
+        Observe(typeof(RunManager), "EnterMapPointInternal", "run.enter_map_point");
+        Observe(typeof(RunManager), "OnEnded", "run.end");
+        Observe(typeof(RunManager), "CleanUp", "run.cleanup");
+        Observe(typeof(NCombatRoom), "Create", "combat.create");
+        Observe(typeof(NCombatRoom), "AddCreature", "combat.add_creature");
+        Observe(typeof(NCombatRoom), "SetUpBackground", "combat.background");
+        Observe(typeof(CombatRoom), "StartCombat", "combat.start");
+        Observe(typeof(CombatManager), "SetUpCombat", "combat.setup");
+        Observe(typeof(CombatManager), "SetupPlayerTurn", "combat.player_turn");
+        Observe(typeof(CardModel), "OnPlayWrapper", "card.play", nameof(Card));
+        Observe(game.GetType("MegaCrit.Sts2.Core.GameActions.ActionExecutor"), "ExecuteActions", "combat.actions");
+        Observe(game.GetType("MegaCrit.Sts2.Core.Nodes.Orbs.NOrb"), "UpdateVisuals", "combat.orb");
+        Observe(typeof(NRun), "ShowGameOverScreen", "game_over.show");
+        var summary = game.GetType("MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen");
+        Observe(summary, "_Ready", "game_over.ready");
+        Observe(summary, "AddScoreLine", "game_over.score");
+        Observe(typeof(RunManager), "ToSave", "save.snapshot");
+        Observe(typeof(RunSaveManager), "SaveRun", "save.run");
+        Observe(typeof(ProgressSaveManager), "SaveProgress", "save.progress");
+        PatchHelper.Log($"Frame trace: {Phases.Count} synchronous game probes installed.");
+
+        void Observe(Type owner, string name, string phase, string prefix = nameof(Begin), Type[] parameters = null)
+        {
+            if (owner == null) return;
+            try
+            {
+                var method = AccessTools.DeclaredMethod(owner, name, parameters);
+                if (method == null || method.ContainsGenericParameters || method.IsAbstract) return;
+                // The card entry carries the concrete card. Measure its initial
+                // dispatch there; never reflect a boxed state machine per frame.
+                if (prefix == nameof(Begin) && method.GetCustomAttribute<AsyncStateMachineAttribute>() is { } state)
+                    method = AccessTools.DeclaredMethod(state.StateMachineType, nameof(IAsyncStateMachine.MoveNext));
+                if (method == null || method.ContainsGenericParameters) return;
+                if (Harmony.GetPatchInfo(method) is { } patches)
+                    foreach (var id in patches.Owners) if (id != harmony.Id) return;
+                Phases[method] = phase;
+                harmony.Patch(method, prefix: new HarmonyMethod(typeof(GameFrameTracing), prefix),
+                    finalizer: new HarmonyMethod(typeof(GameFrameTracing), nameof(End)));
+            }
+            catch (Exception error)
+            {
+                PatchHelper.Log($"Frame trace probe unavailable ({phase}): {error.Message}");
+            }
+        }
+    }
+
+    private static void Begin(MethodBase __originalMethod, out FrameTrace.Scope __state)
+    {
+        __state = default;
+        if (!FrameTrace.Active || !Phases.TryGetValue(__originalMethod, out string phase)) return;
+        if (phase is "run.end" or "game_over.show" or "game_over.ready" or "menu.create" or "map.open" or "combat.rewards")
+            FrameTrace.Context(phase);
+        __state = FrameTrace.Measure(phase);
+    }
+
+    private static void Asset(string __0, out FrameTrace.Scope __state) =>
+        __state = FrameTrace.Measure("asset.miss", __0?.StartsWith("res://", StringComparison.Ordinal) == true ? __0 : null);
+
+    private static void Card(CardModel __instance, out FrameTrace.Scope __state) =>
+        __state = FrameTrace.Active ? FrameTrace.Measure("card.play", __instance.GetType().Name) : default;
+
+    private static void End(FrameTrace.Scope __state) => __state.Dispose();
+}

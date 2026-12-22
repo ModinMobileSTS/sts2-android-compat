@@ -44,11 +44,9 @@ internal static class RuntimeAssetLoadingPatches
                     transpiler: new HarmonyMethod(typeof(RuntimeAssetLoadingPatches), nameof(Transpiler)));
             }
             PatchHelper.Log("Runtime resource sessions share a cooperative frame budget: up to 2ms, 24 items, eight per phase with a reserved first item.");
-#if STS2_TARGET_1130
             var loader = typeof(AssetLoadingSession).Assembly;
-            if (loader.ManifestModule.ModuleVersionId == new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd")) // 0.115.0
-                RunEntryCollection.Install(_harmony, loader.GetType("MegaCrit.Sts2.Core.Assets.PreloadManager"));
-#endif
+            if (PerformanceGameBuild.IsCompatible(loader) && loader.GetType("MegaCrit.Sts2.Core.Assets.PreloadManager") is { } manager)
+                RunEntryCollection.Install(_harmony, manager);
         }
         catch (Exception exception)
         {

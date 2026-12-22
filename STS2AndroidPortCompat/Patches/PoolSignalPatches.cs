@@ -1,4 +1,3 @@
-#if STS2_TARGET_1130
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -13,7 +12,7 @@ using MegaCrit.Sts2.Core.Nodes.Pooling;
 
 namespace STS2Mobile.Patches;
 
-// This hook is deliberately limited to the v0.115 NCard pool. The generic
+// This hook is deliberately limited to the NCard pool. The generic
 // NodePool<T> implementation is not detoured: Mono may share its code between
 // closed instantiations, making a generic Harmony patch unsafe.
 internal static class PoolSignalPatches
@@ -37,7 +36,7 @@ internal static class PoolSignalPatches
             return;
 
         Assembly sts2 = typeof(NCard).Assembly;
-        if (!FirstRunJitProfile.IsCompatible(sts2))
+        if (!PerformanceGameBuild.IsCompatible(sts2))
         {
             PatchHelper.Log("Pool signal optimization skipped: unsupported sts2 assembly identity.");
             return;
@@ -53,7 +52,7 @@ internal static class PoolSignalPatches
         _harmony = harmony;
         harmony.Patch(ready, postfix: new HarmonyMethod(typeof(PoolSignalPatches), nameof(GameReadyPostfix)));
         _installed = true;
-        PatchHelper.Log("Pool signal optimization armed for v0.115; waiting for NGame._Ready native-helper probe.");
+        PatchHelper.Log("Pool signal optimization armed; waiting for NGame._Ready native-helper probe.");
     }
 
     private static void GameReadyPostfix(NGame __instance)
@@ -84,7 +83,9 @@ internal static class PoolSignalPatches
         }
 
         _nativeSignalConnectionsMethod = new StringName(NativeSignalConnectionsMethod);
-        _visitor = Variant.From(PoolSignalVisitor.Create());
+        // Before 0.111 the stock cleanup ignores callables with neither a
+        // target nor a method, even if they carry a managed delegate.
+        _visitor = Variant.From(PoolSignalVisitor.Create(PerformanceGameBuild.Series(typeof(NCard).Assembly) >= 111));
         try
         {
             _harmony.Patch(free, prefix: new HarmonyMethod(typeof(PoolSignalPatches), nameof(FreePrefix)));
@@ -165,4 +166,3 @@ internal static class PoolSignalPatches
         }
     }
 }
-#endif

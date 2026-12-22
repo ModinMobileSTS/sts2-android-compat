@@ -20,8 +20,8 @@ internal static class Program
     private static int Main()
     {
         Assembly sts2 = typeof(NodePool).Assembly;
-        if (!FirstRunJitProfile.IsCompatible(sts2))
-            throw new InvalidOperationException($"Expected v0.115 sts2 MVID, got {sts2.ManifestModule.ModuleVersionId}.");
+        if (!PerformanceGameBuild.IsCompatible(sts2))
+            throw new InvalidOperationException($"Unknown sts2 MVID: {sts2.ManifestModule.ModuleVersionId}.");
 
         CheckGlesWarmupRecord();
         var harmony = new Harmony("sts2.pool-signal.strategy-test");
@@ -55,7 +55,7 @@ internal static class Program
             CheckListenerSnapshots(harmony);
             HandAnimationStepsTest.Run(harmony);
             EpochFilterTest.Run(harmony);
-            Console.WriteLine("PASS: v0.115 delayed pool hook, invalid poolable fallback, replay bytes, reset and growth beyond reservation.");
+            Console.WriteLine("PASS: delayed pool hook, invalid poolable fallback, replay bytes, reset and growth beyond reservation.");
             return 0;
         }
         finally
@@ -212,7 +212,7 @@ internal static class Program
             mod.Patch(move, postfix: observer);
             Require(!CombatListenerSnapshots.TryInstall(harmony), "existing iterator owner must opt out");
             mod.UnpatchAll(mod.Id);
-            Require(CombatListenerSnapshots.TryInstall(harmony), "v0.115 iterator contract did not match");
+            Require(CombatListenerSnapshots.TryInstall(harmony), "Iterator contract did not match");
             Measure();
             long after = Measure();
             Require(after < before, "full enumerations still allocate the original snapshot and sizing lists");

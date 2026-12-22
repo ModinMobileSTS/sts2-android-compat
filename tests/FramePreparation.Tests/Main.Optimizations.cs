@@ -241,6 +241,15 @@ public partial class Main
 
     private static async Task CheckRuntimeResidency(Harmony harmony)
     {
+        var budget = new WarmupSlice(1000, 20_000);
+        Require(budget.Take(1000) && !budget.NeedsFrame(2999) && budget.NeedsFrame(3000),
+            "A single expensive load must force the next one into a new frame.");
+        budget.Restart(4000);
+        for (int i = 0; i < 8; i++)
+            Require(!budget.NeedsFrame(4000) && budget.Take(4000), "Short loads should fit the shared batch.");
+        Require(budget.NeedsFrame(4001), "Never admit a ninth item in the same slice.");
+        budget.Restart(20_001);
+        Require(!budget.Take(20_001), "A late resume must not extend the total black-screen allowance.");
         RunEntryCollection.Install(harmony, typeof(EntryAssets));
         var tree = (SceneTree)Engine.GetMainLoop();
         var synchronousRoom = EntryAssets.LoadRoomAssets(Task.CompletedTask);

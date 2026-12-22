@@ -22,6 +22,7 @@ internal static class StartupMemory
     internal static void ReleaseAllocatorSlack()
     {
         if (OS.GetName() != "Android") return;
+        using var trace = FrameTrace.Measure("memory.purge");
         try { MallOpt(Purge, 0); }
         catch (EntryPointNotFoundException) { } // API 24–26 have no mallopt.
     }

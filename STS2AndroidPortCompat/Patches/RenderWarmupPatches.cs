@@ -13,7 +13,7 @@ internal static class RenderWarmupPatches
     // changes scenes while the deferred startup pass is still yielding.
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
-    internal static bool IsEnabled => AndroidSettingsBridge.GetBool("preload_enabled", true)
+    internal static bool IsEnabled => PreloadPolicy.LegacyEnabled
         && AndroidSettingsBridge.GetBool("preload_render_warmup_enabled", false);
 
     internal static async Task RunStartupAsync(Node owner)
@@ -26,7 +26,7 @@ internal static class RenderWarmupPatches
             ulong started = Time.GetTicksMsec();
             using var warmup = new RenderReplicaWarmup(owner, isActive: () => IsEnabled);
             var paths = new SortedSet<string>(AndroidStartupLoadingScreen.GetWarmupScenePathsForMode("full"), StringComparer.Ordinal);
-            CollectResources("res://scenes/vfx", paths);
+            CollectResources("res://scenes/vfx", paths, scenesOnly: true);
             int loaded = 0, failed = 0, missing = 0;
             foreach (string path in paths)
             {
@@ -103,20 +103,21 @@ internal static class RenderWarmupPatches
     private static bool Alive(Node node) => node != null && GodotObject.IsInstanceValid(node)
         && node.IsInsideTree() && !node.IsQueuedForDeletion();
 
-    internal static void CollectResources(string path, ISet<string> paths, bool materials = false)
+    internal static void CollectResources(string path, ISet<string> paths, bool scenesOnly)
     {
+        if (path.Equals("res://scenes/debug", StringComparison.OrdinalIgnoreCase)) return;
         using var directory = DirAccess.Open(path);
-        if (directory == null)
-            return;
+        if (directory == null) return;
         foreach (string file in directory.GetFiles())
         {
             string logical = file.EndsWith(".remap", StringComparison.OrdinalIgnoreCase) ? file[..^6] : file;
-            if (materials ? logical.EndsWith(".tres", StringComparison.OrdinalIgnoreCase)
-                : logical.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase) || logical.EndsWith(".scn", StringComparison.OrdinalIgnoreCase))
-                paths.Add(path + "/" + logical);
+            if (scenesOnly && !logical.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase)
+                && !logical.EndsWith(".scn", StringComparison.OrdinalIgnoreCase)) continue;
+            string resource = path + "/" + logical;
+            if (scenesOnly || GlesProgramWarmup.IsInput(resource)) paths.Add(resource);
         }
         foreach (string child in directory.GetDirectories())
-            if (!child.StartsWith(".", StringComparison.Ordinal))
-                CollectResources(path + "/" + child, paths, materials);
+            if (!child.StartsWith('.'))
+                CollectResources(path + "/" + child, paths, scenesOnly);
     }
 }

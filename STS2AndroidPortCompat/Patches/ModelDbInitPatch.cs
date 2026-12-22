@@ -67,6 +67,11 @@ public static class ModelDbInitPatch
     private static int _earlyInitIdSkipCount;
     private static readonly HashSet<Type> _loggedEarlyInitIdTypes = new();
 
+    internal static bool ReadyForCombatWarmup
+    {
+        get { lock (_phaseLock) return _phase2Completed && _modelIdSerializationCacheReady; }
+    }
+
     public static void Apply(Harmony harmony)
     {
         _patchHarmony = harmony;
@@ -453,12 +458,14 @@ public static class ModelDbInitPatch
             return true;
         }
 
+        FrameTrace.Context("startup.essential");
+        using var trace = FrameTrace.Measure("startup.essential");
         PatchHelper.Log("Running patched OneTimeInitialization.ExecuteEssential.");
         stateField.SetValue(null, Enum.Parse(stateField.FieldType, "Essential"));
         var atlasResourceLoader = new AtlasResourceLoader();
         atlasField.SetValue(null, atlasResourceLoader);
         ResourceLoader.AddResourceFormatLoader(atlasResourceLoader, true);
-        AtlasManager.LoadEssentialAtlases();
+        using (FrameTrace.Measure("startup.atlases")) AtlasManager.LoadEssentialAtlases();
 
         // Register VANILLA model placeholders (idempotent). This normally already
         // ran in ModLoaderPatches before mods loaded; repeat here as a safety net in
@@ -475,6 +482,7 @@ public static class ModelDbInitPatch
         RefreshModTypeCache("before LocManager.Initialize mod hooks");
         // LocManager hooks can still PatchAll after TryLoadMod returned (e.g. Loadout/BaseLib).
         // Keep the same early-unsafe target guard active until ModelDb phase 1.
+        using (FrameTrace.Measure("startup.localization"))
         using (DeferredModPatchQueue.BeginModInitialization("LocManager.Initialize hooks"))
             LocManager.Initialize();
         InvokeOptionalStaticInit("MegaCrit.Sts2.Core.Modding.AssemblyInfo", "AssemblyInfo");
@@ -509,7 +517,8 @@ public static class ModelDbInitPatch
         InvokeOptionalStaticInit("MegaCrit.Sts2.Core.Saves.Runs.SavedPropertiesTypeCache", "SavedPropertiesTypeCache");
         ModelDb.InitIds();
         InitializeNetworkTypeCaches();
-        DeferredModPatchQueue.FlushDeferredPatches("after ModelDb.InitIds");
+        using (FrameTrace.Measure("startup.mod_patches"))
+            DeferredModPatchQueue.FlushDeferredPatches("after ModelDb.InitIds");
         return false;
     }
 
@@ -614,7 +623,7 @@ public static class ModelDbInitPatch
 
         // Phase 2: run the real static + instance constructors in place over the
         // placeholders.
-        RunPreRegisteredModelConstructors();
+        using (FrameTrace.Measure("startup.models")) RunPreRegisteredModelConstructors();
     }
 
     private static bool _phase1Completed;

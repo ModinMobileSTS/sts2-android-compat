@@ -57,14 +57,7 @@ public static class LifecycleAndPerformancePatches
         "res://materials/cards/frames/card_frame_curse_mat.tres",
         "res://materials/cards/frames/card_frame_quest_mat.tres",
         "res://scenes/ui/multiplayer_vote_icon.tscn",
-        "res://scenes/vfx/vfx_block.tscn",
-        "res://scenes/vfx/hit_spark_vfx.tscn",
-        "res://scenes/vfx/vfx_damage_num.tscn",
-        "res://scenes/vfx/vfx_attack_slash.tscn",
-        "res://scenes/vfx/vfx_attack_blunt.tscn",
     };
-    internal static IEnumerable<string> PinnedCombatEffects => AndroidRuntimePinnedAssetPaths.Where(
-        static path => path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal));
 
     // Publish a new snapshot only when pinning new resources, not on every room change.
     private static volatile HashSet<string> _protectedPaths = AndroidRuntimePinnedAssetPaths;
@@ -73,9 +66,7 @@ public static class LifecycleAndPerformancePatches
     private static bool _learnedWarmAssetSaveScheduled;
     private static bool _learnedWarmAssetSaveDirty;
     private const int MaxLearnedWarmAssetPaths = 512;
-#if STS2_TARGET_1130
     private static Harmony _pendingCombatPatches;
-#endif
 
     public static void Apply(Harmony harmony)
     {
@@ -85,10 +76,8 @@ public static class LifecycleAndPerformancePatches
         // Godot 4.5 with StringName refcount errors (_recognize_path/_reset_state).
         // Start a visible, serialized preload later from NMainMenu._Ready instead.
         PatchHelper.Log("Android startup Harmony overrides disabled; safe deferred preload will run after scene startup.");
-#if STS2_TARGET_1130
         // Wait for MOD initializers and deferred patch jobs before inspecting ownership.
         _pendingCombatPatches = harmony;
-#endif
         PatchHelper.Patch(harmony, typeof(NMainMenu), "_Ready", postfix: PatchHelper.Method(typeof(LifecycleAndPerformancePatches), nameof(MainMenuReadyPostfix)));
         PatchHelper.Patch(harmony, typeof(PreloadManager), "LoadCommonAndMainMenuAssets", prefix: PatchHelper.Method(typeof(LifecycleAndPerformancePatches), nameof(LoadCommonAndMainMenuAssetsPrefix)));
         // Gate only the load operation, after the original LoadAssetSets eviction.
@@ -130,10 +119,29 @@ public static class LifecycleAndPerformancePatches
 
     public static void MainMenuReadyPostfix(NMainMenu __instance)
     {
-#if STS2_TARGET_1130
+        FrameTrace.Context("menu");
+        TransitionWarmup.Reset();
         if (_pendingCombatPatches is { } harmony)
         {
             _pendingCombatPatches = null;
+            using var trace = FrameTrace.Measure("menu.install");
+            try
+            {
+                TransitionWarmup.Install(harmony);
+            }
+            catch (Exception error)
+            {
+                PatchHelper.Log($"Transition warmup unavailable: {error.Message}");
+            }
+            try
+            {
+                if (PreloadPolicy.Optimized) CardHotPathPatches.Apply(harmony);
+                if (IsCombatCodeWarmupEnabled()) FirstRunCodeWarmup.Install(harmony);
+            }
+            catch (Exception error)
+            {
+                PatchHelper.Log($"Combat hot path hooks unavailable: {error.Message}");
+            }
             try
             {
                 if (CombatListenerSnapshots.TryInstall(harmony))
@@ -170,8 +178,8 @@ public static class LifecycleAndPerformancePatches
             {
                 PatchHelper.Log($"Sine text optimization unavailable: {error.Message}");
             }
+            GameFrameTracing.Ready(harmony);
         }
-#endif
         StartSafeDeferredPreload("MainMenuReady", __instance);
     }
 
@@ -202,25 +210,22 @@ public static class LifecycleAndPerformancePatches
     private static async Task RunSafeDeferredPreloadAsync(string reason, Node owner)
     {
         AndroidStartupLoadingScreen loadingScreen = null;
+        CombatJitPlan jit = null;
         try
         {
             await Task.Yield();
             await WaitForFramesAsync(2);
+            FrameTrace.Context("startup.preload");
             loadingScreen = await ShowDeferredPreloadScreenAsync(owner);
-            if (IsCombatCodeWarmupEnabled())
-            {
-                using var phase = EnterPreloadPhase("combat-code-warmup");
-                await FirstRunCodeWarmup.RunAsync(loadingScreen);
-                AndroidStartupLoadingScreen.PrewarmCombatHotPaths();
-                await WaitForFramesAsync(1);
-            }
             if (ShouldRunCommonMainMenuResourcePreload())
             {
-                // Keep the compiler's transient allocations out of the common/menu
-                // texture peak. A previously started load still owns its session.
+                // A previously started load still owns its session. Otherwise
+                // release transient compiler memory before loading textures.
                 if (_serializedStartup != null) await _serializedStartup;
-                if (IsStartupCommonPreloadEnabled())
+                if (PreloadPolicy.GlesEnabled)
                     await GlesProgramWarmup.StartupAsync(loadingScreen, GetLearnedWarmAssetContext);
+                if (PreloadPolicy.VfxEnabled)
+                    await CacheAllVfxScenesAsync(loadingScreen);
                 await (_serializedStartup ??= RunSerializedAndroidPreloadAsync(loadingScreen));
             }
             var vfxMode = GetVfxWarmupMode();
@@ -233,6 +238,13 @@ public static class LifecycleAndPerformancePatches
             if (IsMenuHotspotPreloadEnabled())
                 await WarmMainMenuHotspotsAsync(FindGameNode(owner), loadingScreen);
             ProtectWarmCacheIfEnabled();
+            if (IsCombatCodeWarmupEnabled())
+            {
+                using var phase = EnterPreloadPhase("combat-code-warmup");
+                bool menuReady = owner is NMainMenu && GodotObject.IsInstanceValid(owner) && owner.IsInsideTree() && owner.IsNodeReady();
+                jit = await FirstRunCodeWarmup.PrepareAsync(loadingScreen, menuReady && ModelDbInitPatch.ReadyForCombatWarmup);
+            }
+            if (PreloadPolicy.Optimized) await ChineseGlyphWarmup.PrepareAsync(loadingScreen);
             await StartupMemory.TrimAsync();
             if (loadingScreen != null)
             {
@@ -240,6 +252,7 @@ public static class LifecycleAndPerformancePatches
                 await WaitForFramesAsync(2);
             }
             MarkStartupPreloadCompleted(reason);
+            FrameTrace.Context("menu");
             LogResourceStats($"android safe preload complete ({reason})");
         }
         catch (Exception exception)
@@ -255,6 +268,9 @@ public static class LifecycleAndPerformancePatches
             if (loadingScreen != null && GodotObject.IsInstanceValid(loadingScreen))
                 loadingScreen.QueueFree();
         }
+        // NMainMenu is ready, and the loading screen no longer owns any work.
+        if (_startup == Startup.Complete && jit != null)
+            FirstRunCodeWarmup.Start(jit);
     }
 
     private static async Task<AndroidStartupLoadingScreen> ShowDeferredPreloadScreenAsync(Node owner)
@@ -299,6 +315,8 @@ public static class LifecycleAndPerformancePatches
 
     public static bool LoadCommonAndMainMenuAssetsPrefix(ref Task __result)
     {
+        TransitionWarmup.Reset();
+        FrameTrace.Context("menu.loading");
         if (!OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase) || !ShouldRunAnyStartupPreload()
             || (_startup != Startup.NotStarted && ShouldUseOriginalCommonMainMenuPreload()))
         {
@@ -314,6 +332,7 @@ public static class LifecycleAndPerformancePatches
     {
         if (!OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase))
             return true;
+        if (name != "Common") FrameTrace.Context("assets", name);
         // The first Common call only enqueues work; it does not wait for a session.
         // Keep the game's atlas setup and set eviction, but let the scheduled screen
         // load on the Godot thread. A worker entering Mono during script loading
@@ -365,7 +384,7 @@ public static class LifecycleAndPerformancePatches
         try
         {
             var protectedPaths = GetAndroidProtectedAssetPaths();
-            __0 = __0.Where(path => !protectedPaths.Contains(path));
+            __0 = __0.Where(path => !protectedPaths.Contains(path) && !TransitionWarmup.Retain(path));
         }
         catch (Exception exception)
         {
@@ -382,7 +401,8 @@ public static class LifecycleAndPerformancePatches
             var field = AccessTools.Field(typeof(AssetCache), "_missedCacheAssets");
             if (field?.GetValue(__instance) is not HashSet<string> missedAssets || missedAssets.Count == 0)
                 return;
-            int removed = missedAssets.RemoveWhere(GetAndroidProtectedAssetPaths().Contains);
+            var protectedPaths = GetAndroidProtectedAssetPaths();
+            int removed = missedAssets.RemoveWhere(path => protectedPaths.Contains(path) || TransitionWarmup.Retain(path));
             if (removed > 0 && IsPreloadDebugEnabled())
                 PatchHelper.Log($"[PreloadDiag] protected Android runtime cache kept {removed:N0} missed cache asset(s).");
         }
@@ -463,6 +483,65 @@ public static class LifecycleAndPerformancePatches
         }
     }
 
+    private static async Task CacheAllVfxScenesAsync(AndroidStartupLoadingScreen loadingScreen)
+    {
+        var paths = new SortedSet<string>(StringComparer.Ordinal);
+        RenderWarmupPatches.CollectResources("res://scenes/vfx", paths, scenesOnly: true);
+        if (paths.Count == 0)
+        {
+            PatchHelper.Log("Optimized VFX cache: no PackedScene resources found.");
+            return;
+        }
+
+        int loaded = 0;
+        int cached = 0;
+        int failed = 0;
+        ulong started = Time.GetTicksMsec();
+        foreach (string path in paths)
+        {
+            try
+            {
+                if (PreloadManager.Cache.ContainsKey(path))
+                {
+                    cached++;
+                }
+                else
+                {
+                    using var trace = FrameTrace.Measure("startup.vfx", path);
+                    PackedScene scene = ResourceLoader.Load<PackedScene>(path, null, ResourceLoader.CacheMode.Reuse);
+                    if (scene == null)
+                    {
+                        failed++;
+                    }
+                    else
+                    {
+                        // Cache the resource only. Never instantiate or enter the
+                        // tree: VFX scripts and constructors are not a warmup API.
+                        PreloadManager.Cache.SetAsset(path, scene);
+                        loaded++;
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                failed++;
+                if (failed <= 8)
+                    PatchHelper.Log($"Optimized VFX cache skipped {path}: {exception.Message}");
+            }
+
+            int completed = loaded + cached + failed;
+            if ((completed & 7) == 0)
+            {
+                loadingScreen?.SetStatus("Preparing combat effects...", $"Caching VFX scenes {completed}/{paths.Count}",
+                    0.55f + 0.25f * completed / paths.Count);
+                await WaitForFramesAsync(1);
+            }
+        }
+
+        PinWarmAssets(paths.Where(PreloadManager.Cache.ContainsKey), "optimized all-VFX PackedScene cache");
+        PatchHelper.Log($"Optimized VFX cache complete: discovered={paths.Count:N0} loaded={loaded:N0} cached={cached:N0} failed={failed:N0} elapsed_ms={Time.GetTicksMsec() - started}");
+    }
+
     private static async Task RunSerializedAndroidPreloadAsync(AndroidStartupLoadingScreen loadingScreen)
     {
         using var phase = EnterPreloadPhase("startup-common-main-menu");
@@ -472,7 +551,8 @@ public static class LifecycleAndPerformancePatches
         PatchHelper.Log($"Android common/main-menu preload begin: {assetPaths.Count:N0} resources.");
         if (IsPreloadDebugEnabled())
             LogAssetPathSummary("common/main-menu collection", assetPaths);
-        loadingScreen?.SetStatus("Optimizing startup...", $"Preparing {assetPaths.Count:N0} resources", 0.05f);
+        float startProgress = PreloadPolicy.Optimized ? 0.8f : 0.05f;
+        loadingScreen?.SetStatus("Optimizing startup...", $"Preparing {assetPaths.Count:N0} resources", startProgress);
         int loaded = 0;
         int cachedBefore = 0;
         int loadedNow = 0;
@@ -489,6 +569,7 @@ public static class LifecycleAndPerformancePatches
                 }
                 else
                 {
+                    using var trace = FrameTrace.Measure("startup.asset", path);
                     Resource resource = ResourceLoader.Load<Resource>(path, null, ResourceLoader.CacheMode.Reuse);
                     if (resource != null)
                     {
@@ -510,12 +591,12 @@ public static class LifecycleAndPerformancePatches
             loaded++;
             if ((loaded % 8) == 0)
             {
-                float progress = assetPaths.Count == 0 ? 1f : 0.05f + (0.9f * loaded / assetPaths.Count);
+                float progress = startProgress + (0.92f - startProgress) * loaded / assetPaths.Count;
                 loadingScreen?.SetStatus("Optimizing startup...", $"Preloading {loaded:N0}/{assetPaths.Count:N0}: {GetResourceDisplayName(path)}", progress);
                 await WaitForFramesAsync(1);
             }
         }
-        loadingScreen?.SetStatus("Optimizing startup...", $"Preloaded {loaded:N0}/{assetPaths.Count:N0} resources", 0.98f);
+        loadingScreen?.SetStatus("Optimizing startup...", $"Preloaded {loaded:N0}/{assetPaths.Count:N0} resources", 0.92f);
         PatchHelper.Log($"Android common/main-menu preload complete: visited={loaded:N0}/{assetPaths.Count:N0} loaded_now={loadedNow:N0} cached_before={cachedBefore:N0} null={nullLoads:N0} failed={failed:N0} elapsed={Time.GetTicksMsec() - started:N0}ms.");
         if (IsPreloadDebugEnabled())
             LogResourceStats("common/main-menu serialized preload detailed");
@@ -555,11 +636,7 @@ public static class LifecycleAndPerformancePatches
         {
             "res://images/packed/sprite_fonts/star_icon.png",
             "res://images/packed/sprite_fonts/regent_energy_icon.png",
-            "res://scenes/combat/power.tscn",
-            "res://scenes/vfx/power_applied_vfx.tscn",
-            "res://scenes/vfx/ui/vfx_debuff_applied.tscn",
-            "res://scenes/vfx/ui/vfx_buff_applied.tscn",
-            "res://scenes/vfx/thin_slice_vfx.tscn"
+            "res://scenes/combat/power.tscn"
         })
             if (ResourceLoader.Exists(path)) yield return path;
     }
@@ -577,7 +654,7 @@ public static class LifecycleAndPerformancePatches
         PatchHelper.Log($"Android gameplay warm cache preload begin: {assetPaths.Count:N0} resources.");
         if (IsPreloadDebugEnabled())
             LogAssetPathSummary("gameplay warm cache collection", assetPaths);
-        await LoadAndCacheAssetsAsync(assetPaths, loadingScreen, "Preloading gameplay resources...", 0.82f, 0.985f);
+        await LoadAndCacheAssetsAsync(assetPaths, loadingScreen, "Preloading gameplay resources...", 0.92f, 0.96f);
         if (IsProtectWarmCacheEnabled())
             PinWarmAssets(assetPaths, "gameplay warm cache");
     }
@@ -617,6 +694,7 @@ public static class LifecycleAndPerformancePatches
                 }
                 else
                 {
+                    using var trace = FrameTrace.Measure("startup.asset", path);
                     Resource resource = ResourceLoader.Load<Resource>(path, null, ResourceLoader.CacheMode.Reuse);
                     if (resource != null)
                     {
@@ -771,13 +849,14 @@ public static class LifecycleAndPerformancePatches
         }
     }
 
-    private static bool IsLoadableWarmPath(string path)
+    internal static bool IsLoadableWarmPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || !path.StartsWith("res://", StringComparison.Ordinal))
             return false;
         if (path.Contains("..", StringComparison.Ordinal))
             return false;
         return path.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".scn", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".tres", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".res", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
@@ -1039,7 +1118,7 @@ public static class LifecycleAndPerformancePatches
         if (ShouldRunStartupWarmupScreen())
         {
             AssetLoadingSession session = await StartAndroidStartupWarmupAsync();
-            await startupLoadingScreen.RunWarmup(session, IsCombatCodeWarmupEnabled(), GetVfxWarmupMode());
+            await startupLoadingScreen.RunWarmup(session, GetVfxWarmupMode());
             LogResourceStats("startup warmup complete");
         }
         else
@@ -1286,31 +1365,31 @@ public static class LifecycleAndPerformancePatches
         }
     }
 
-    private static bool IsMasterPreloadEnabled() => AndroidSettingsBridge.GetBool("preload_enabled", true);
+    private static bool IsMasterPreloadEnabled() => PreloadPolicy.Enabled;
 
-    private static bool IsStartupCommonPreloadEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_startup_common_enabled", true);
+    private static bool IsStartupCommonPreloadEnabled() => PreloadPolicy.CommonEnabled;
 
-    private static bool IsStartupMainMenuPreloadEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_startup_main_menu_enabled", true);
+    private static bool IsStartupMainMenuPreloadEnabled() => PreloadPolicy.MainMenuEnabled;
 
-    private static bool IsMenuHotspotPreloadEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_menu_hotspots_enabled", false);
+    private static bool IsMenuHotspotPreloadEnabled() => PreloadPolicy.LegacyEnabled && AndroidSettingsBridge.GetBool("preload_menu_hotspots_enabled", false);
 
-    private static bool IsCombatCodeWarmupEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_combat_code_enabled", true);
+    private static bool IsCombatCodeWarmupEnabled() => PreloadPolicy.CombatCodeEnabled;
 
-    private static bool IsRuntimePreloadEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_runtime_enabled", true);
+    private static bool IsRuntimePreloadEnabled() => PreloadPolicy.RuntimeEnabled;
 
-    private static bool IsPreloadDebugEnabled() => AndroidSettingsBridge.GetBool("preload_debug_enabled", false);
+    private static bool IsPreloadDebugEnabled() => PreloadPolicy.LegacyEnabled && AndroidSettingsBridge.GetBool("preload_debug_enabled", false);
 
-    private static bool IsVfxTreeWarmupEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_vfx_tree_warmup_enabled", false);
+    private static bool IsVfxTreeWarmupEnabled() => PreloadPolicy.LegacyEnabled && AndroidSettingsBridge.GetBool("preload_vfx_tree_warmup_enabled", false);
 
-    private static bool IsVfxWarmupRetainCacheEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_vfx_retain_cache_enabled", false);
+    private static bool IsVfxWarmupRetainCacheEnabled() => PreloadPolicy.LegacyEnabled && AndroidSettingsBridge.GetBool("preload_vfx_retain_cache_enabled", false);
 
-    private static bool IsProtectWarmCacheEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_protect_warm_cache_enabled", true);
+    private static bool IsProtectWarmCacheEnabled() => PreloadPolicy.ProtectCache;
 
-    private static bool IsGameplayAssetPreloadEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_gameplay_assets_enabled", false);
+    private static bool IsGameplayAssetPreloadEnabled() => PreloadPolicy.LegacyEnabled && AndroidSettingsBridge.GetBool("preload_gameplay_assets_enabled", false);
 
-    private static bool IsLearnedWarmListEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_learned_assets_enabled", true);
+    private static bool IsLearnedWarmListEnabled() => PreloadPolicy.LearningEnabled;
 
-    private static bool IsCombatHitEffectWarmupEnabled() => IsMasterPreloadEnabled() && AndroidSettingsBridge.GetBool("preload_combat_hit_effect_warmup_enabled", false);
+    private static bool IsCombatHitEffectWarmupEnabled() => PreloadPolicy.LegacyEnabled && AndroidSettingsBridge.GetBool("preload_combat_hit_effect_warmup_enabled", false);
 
     private static int GetVfxTreeWarmupFrames()
     {
@@ -1329,7 +1408,7 @@ public static class LifecycleAndPerformancePatches
 
     private static string GetVfxWarmupMode()
     {
-        if (!IsMasterPreloadEnabled())
+        if (!PreloadPolicy.LegacyEnabled)
             return "off";
         var value = AndroidSettingsBridge.GetString("preload_vfx_mode", "off").Trim().ToLowerInvariant();
         return value == "hot" || value == "full" ? value : "off";
@@ -1337,7 +1416,7 @@ public static class LifecycleAndPerformancePatches
 
     private static string GetShaderWarmupMode()
     {
-        if (!IsMasterPreloadEnabled())
+        if (!PreloadPolicy.LegacyEnabled)
             return "off";
         var value = AndroidSettingsBridge.GetString("preload_shader_mode", "off").Trim().ToLowerInvariant();
         return value == "load_resources" ? value : "off";
@@ -1379,25 +1458,24 @@ public static class LifecycleAndPerformancePatches
 
     private static void LogPreloadSettings(string context)
     {
-        if (IsPreloadDebugEnabled())
-            PatchHelper.Log($"[PreloadDiag] settings at {context}: {GetPreloadSettingsSummary()} path={AndroidSettingsBridge.SettingsPath}");
+        PatchHelper.Log($"[PreloadDiag] PreloadPolicy at {context}: {GetPreloadSettingsSummary()}");
     }
 
     private static string GetPreloadSettingsSummary()
     {
-        return $"master={IsMasterPreloadEnabled()} startupCommon={IsStartupCommonPreloadEnabled()} startupMain={IsStartupMainMenuPreloadEnabled()} runtime={IsRuntimePreloadEnabled()} menuHotspots={IsMenuHotspotPreloadEnabled()} vfx={GetVfxWarmupMode()} combatCode={IsCombatCodeWarmupEnabled()} combatAnim={GetCombatAnimationWarmupMode()} combatAnimFrames={GetCombatAnimationWarmupFrames()} combatHitEffects={IsCombatHitEffectWarmupEnabled()} shader={GetShaderWarmupMode()} debug={IsPreloadDebugEnabled()} vfxTree={IsVfxTreeWarmupEnabled()} vfxTreeScope={GetVfxTreeWarmupScope()} vfxFrames={GetVfxTreeWarmupFrames()} vfxRetain={IsVfxWarmupRetainCacheEnabled()} protectWarmCache={IsProtectWarmCacheEnabled()} gameplayAssets={IsGameplayAssetPreloadEnabled()} learnedAssets={IsLearnedWarmListEnabled()}";
+        return $"policy={PreloadPolicy.Snapshot()} master={IsMasterPreloadEnabled()} startupCommon={IsStartupCommonPreloadEnabled()} startupMain={IsStartupMainMenuPreloadEnabled()} runtime={IsRuntimePreloadEnabled()} menuHotspots={IsMenuHotspotPreloadEnabled()} vfx={GetVfxWarmupMode()} combatCode={IsCombatCodeWarmupEnabled()} combatAnim={GetCombatAnimationWarmupMode()} combatAnimFrames={GetCombatAnimationWarmupFrames()} combatHitEffects={IsCombatHitEffectWarmupEnabled()} shader={GetShaderWarmupMode()} debug={IsPreloadDebugEnabled()} vfxTree={IsVfxTreeWarmupEnabled()} vfxTreeScope={GetVfxTreeWarmupScope()} vfxFrames={GetVfxTreeWarmupFrames()} vfxRetain={IsVfxWarmupRetainCacheEnabled()} protectWarmCache={IsProtectWarmCacheEnabled()} gameplayAssets={IsGameplayAssetPreloadEnabled()} learnedAssets={IsLearnedWarmListEnabled()}";
     }
 
     private static string GetCombatAnimationWarmupMode()
     {
-        if (!IsMasterPreloadEnabled())
+        if (!PreloadPolicy.LegacyEnabled)
             return "off";
         return AndroidSettingsBridge.GetString("preload_combat_animation_warmup_mode", "off").Trim().ToLowerInvariant();
     }
 
     private static int GetCombatAnimationWarmupFrames()
     {
-        if (!IsMasterPreloadEnabled())
+        if (!PreloadPolicy.LegacyEnabled)
             return 0;
         return Math.Max(1, Math.Min(12, AndroidSettingsBridge.GetInt("preload_combat_animation_warmup_frames", 1)));
     }

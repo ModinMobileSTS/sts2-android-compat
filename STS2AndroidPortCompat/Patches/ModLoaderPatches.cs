@@ -108,6 +108,7 @@ public static class ModLoaderPatches
 
     private static bool TryBeginAndroidModInitialization(IModManagerFileIo fileIo, ModSettings settings, object[] args)
     {
+        using var trace = FrameTrace.Measure("startup.mods");
         // v0.115.0 records the original Godot log path before even a skipped startup.
         // Share the game's guard so its ResetForTests also resets this replacement.
         typeof(ModHelper).GetMethod("RecordLogPath", BindingFlags.NonPublic | BindingFlags.Static)?.Invoke(null, null);
@@ -177,6 +178,7 @@ public static class ModLoaderPatches
 
     private static void CompleteAndroidModInitialization(ModSettings settings)
     {
+        using var trace = FrameTrace.Measure("startup.mods");
         var mods = GetMods();
         if (mods.Count == 0)
         {

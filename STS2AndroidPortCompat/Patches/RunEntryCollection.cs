@@ -83,6 +83,13 @@ internal static class RunEntryCollection
             code.FindLastIndex(i => i.Calls(collect)) != gc || code[gc].labels.Count != 0 || code[gc].blocks.Count != 0 ||
             !code[wait + 1].Calls(AccessTools.Method(typeof(Task), nameof(Task.GetAwaiter)))) return code;
         int result = gc - 1;
+        // The 0.106.1 class state machine clears the hoisted session after
+        // GetResult. Keep that store and require the very same receiver field.
+        if (wait > 0 && result >= wait + 4 && code[result].opcode == OpCodes.Stfld && code[result].operand is FieldInfo session &&
+            code[wait - 1].LoadsField(session) && code[result - 1].opcode == OpCodes.Ldnull &&
+            code[result - 2].opcode == OpCodes.Ldarg_0 && code[result].labels.Count == 0 &&
+            code[result - 1].labels.Count == 0 && code[result - 2].labels.Count == 0)
+            result -= 3;
         while (result > wait && code[result].opcode == OpCodes.Nop) result--;
         if (!code[result].Calls(AccessTools.Method(typeof(TaskAwaiter), nameof(TaskAwaiter.GetResult)))) return code;
         code.RemoveAt(gc);
@@ -107,9 +114,14 @@ internal static class RunEntryCollection
         }
 
         int ticket = -1;
+        string detail = stage switch { Stage.Run => "run", Stage.Act => "act", _ => "room" };
         if (_useConcurrent && OS.GetThreadCallerId() == OS.GetMainThreadId() && Engine.GetMainLoop() is SceneTree tree)
         {
-            try { ticket = CollectStep(0, 0); }
+            try
+            {
+                using var trace = FrameTrace.Measure("gc.start", detail);
+                ticket = CollectStep(0, 0);
+            }
             catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
             {
                 _useConcurrent = false; // Original template VM.
@@ -123,12 +135,17 @@ internal static class RunEntryCollection
                 do
                 {
                     await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+                    using var trace = FrameTrace.Measure("gc.step", detail);
                     ticket = CollectStep(ticket, ++frames >= 8 ? 1 : 0);
                 } while (ticket > 0);
                 PatchHelper.Log($"SGen {stage} asset collection completed in {frames} frame(s).");
             }
         }
-        if (ticket < 0) GC.Collect();
+        if (ticket < 0)
+        {
+            using var trace = FrameTrace.Measure("gc.full", detail);
+            GC.Collect();
+        }
         if (stage == Stage.Run)
         {
             _firstRoom = true;

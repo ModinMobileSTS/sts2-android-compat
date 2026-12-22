@@ -572,7 +572,7 @@ public static class CombatAnimationWarmupPatches
 
     private static string GetWarmupMode()
     {
-        if (!AndroidSettingsBridge.GetBool("preload_enabled", true))
+        if (!PreloadPolicy.LegacyEnabled)
             return ModeOff;
         string value = AndroidSettingsBridge.GetString("preload_combat_animation_warmup_mode", ModeOff).Trim().ToLowerInvariant();
         return value switch
@@ -585,7 +585,7 @@ public static class CombatAnimationWarmupPatches
 
     private static int GetWarmupFrames()
     {
-        if (!AndroidSettingsBridge.GetBool("preload_enabled", true))
+        if (!PreloadPolicy.LegacyEnabled)
             return 0;
         int frames = AndroidSettingsBridge.GetInt("preload_combat_animation_warmup_frames", 1);
         return Math.Max(1, Math.Min(12, frames));
@@ -593,11 +593,11 @@ public static class CombatAnimationWarmupPatches
 
     private static bool IsCombatHitEffectWarmupEnabled()
     {
-        return AndroidSettingsBridge.GetBool("preload_enabled", true)
+        return PreloadPolicy.LegacyEnabled
             && AndroidSettingsBridge.GetBool("preload_combat_hit_effect_warmup_enabled", false);
     }
 
-    private static bool IsPreloadDebugEnabled() => AndroidSettingsBridge.GetBool("preload_debug_enabled", false);
+    private static bool IsPreloadDebugEnabled() => !PreloadPolicy.Optimized && AndroidSettingsBridge.GetBool("preload_debug_enabled", false);
 
     private static string DescribeCreature(NCreature creature)
     {

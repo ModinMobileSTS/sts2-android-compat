@@ -66,8 +66,8 @@ public static class CompanionSettingsRuntime
                 DisplaySettingsPatches.ApplyRuntimeDisplaySettings();
             if (applyTooltip)
                 MobileTooltipPatches.RefreshModeFromSettings();
-            if (applyPreload || keys == null || keys.Count == 0)
-                PreloadManager.Enabled = AndroidSettingsBridge.GetBool("preload_enabled", true);
+            if ((applyPreload || keys == null || keys.Count == 0) && !PreloadPolicy.Optimized)
+                PreloadManager.Enabled = PreloadPolicy.Enabled;
             if (applyHand)
             {
                 try

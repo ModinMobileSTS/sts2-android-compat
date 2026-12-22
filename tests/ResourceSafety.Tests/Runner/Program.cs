@@ -165,16 +165,18 @@ internal static class Program
         var landscape = new Vector2I(2400, 1080);
         var portrait = new Vector2I(1080, 2400);
         static void Expect(Vector2I native, int width, int height, Vector2I request = default,
-            bool portraitMode = false, bool enabled = true, Vector2I? window = null)
+            bool portraitMode = false, bool enabled = true, int scalePercent = 80, Vector2I? window = null)
         {
-            var target = CombatBackgroundPatches.GetCombatRenderTarget(native, request, window ?? native, portraitMode, enabled).Size;
+            var target = CombatBackgroundPatches.GetCombatRenderTarget(native, request, window ?? native, portraitMode, enabled, scalePercent).Size;
             Check(target.X == width && target.Y == height, $"unexpected combat target: {target.X}x{target.Y} instead of {width}x{height}");
         }
-        Expect(landscape, 2000, 900);
-        Expect(new Vector2I(2560, 1600), 1440, 900);
-        Expect(new Vector2I(2341, 1080), 1951, 900);
-        Expect(new Vector2I(1600, 900), 1600, 900);
-        Expect(new Vector2I(1280, 720), 1280, 720);
+        Expect(landscape, 1920, 864);
+        Expect(landscape, 1800, 810, scalePercent: 75);
+        Expect(landscape, 1200, 540, scalePercent: 20); // clamped to 50%
+        Expect(landscape, 2400, 1080, scalePercent: 100);
+        Expect(landscape, 2400, 1080, scalePercent: 150); // clamped to 100%
+        Expect(new Vector2I(2560, 1600), 2048, 1280, scalePercent: 80);
+        Expect(new Vector2I(1280, 720), 960, 540, scalePercent: 75);
         Expect(landscape, 2400, 1080, enabled: false);
         Expect(landscape, 2400, 1080, request: new Vector2I(1920, 1080));
         Expect(landscape, 2400, 1080, request: new Vector2I(0, 720));

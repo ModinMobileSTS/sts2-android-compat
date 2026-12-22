@@ -66,20 +66,31 @@ public static class CombatBackgroundPatches
 
     private static void CombatResetPrefix() => _active?.Finish("combat-reset");
 
+    internal const int DefaultCombatRenderScalePercent = 80;
+    internal const int MinCombatRenderScalePercent = 50;
+    internal const int MaxCombatRenderScalePercent = 100;
+
+    internal static int NormalizeCombatRenderScalePercent(int percent) =>
+        Math.Clamp(percent, MinCombatRenderScalePercent, MaxCombatRenderScalePercent);
+
     internal static (Vector2I Size, string Status) GetCombatRenderTarget(
-        Vector2I native, Vector2I request, Vector2I window, bool portraitMode, bool enabled)
+        Vector2I native, Vector2I request, Vector2I window, bool portraitMode, bool enabled,
+        int scalePercent = DefaultCombatRenderScalePercent)
     {
-        const int shortEdge = 900;
         if (!enabled)
             return (native, "disabled");
         if (request.X != 0 || request.Y != 0)
             return (native, "explicit-request");
         if (portraitMode || window.X <= window.Y || native.X <= native.Y)
             return (native, "not-landscape");
-        if (native.Y <= shortEdge)
-            return (native, "within-cap");
-        int width = (int)Math.Round((double)native.X * shortEdge / native.Y);
-        return (new Vector2I(width, shortEdge), "capped");
+        int percent = NormalizeCombatRenderScalePercent(scalePercent);
+        if (percent >= MaxCombatRenderScalePercent)
+            return (native, "full-scale");
+        int width = Math.Max(1, (int)Math.Round((double)native.X * percent / 100.0));
+        int height = Math.Max(1, (int)Math.Round((double)native.Y * percent / 100.0));
+        if (width >= native.X && height >= native.Y)
+            return (native, "full-scale");
+        return (new Vector2I(width, height), $"scaled-{percent}pct");
     }
 
     public static void Apply(Harmony harmony)

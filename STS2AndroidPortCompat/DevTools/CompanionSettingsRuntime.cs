@@ -43,6 +43,8 @@ public static class CompanionSettingsRuntime
                         case "ui_font_scale_percent":
                         case "global_scale":
                         case "fullscreen_render_size":
+                        case "android_combat_render_scale_enabled":
+                        case "android_combat_render_scale_percent":
                         case "aspect_ratio":
                         case "vsync":
                         case "msaa":

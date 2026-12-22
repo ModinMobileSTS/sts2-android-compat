@@ -337,7 +337,7 @@ export STS2_ORIGINAL_V1150_REFERENCE_DIR=/path/to/original-v0.115.0/data_sts2_wi
 ./tools/build-compat-matrix.sh --target v0.115.0
 ```
 
-The local performance family uses `compat_version=0.8.2-perf.1` and contains 12 active targets. It upgrades `0.8.1` but does not supersede stable `0.8.2` or claim an official revision. The `v0.111.1` and `v0.111.0` targets keep their separate `public` and `public-beta` metadata while sharing the V1110 reference, `original-v0.111.0`, and `STS2_TARGET_1110`.
+The local matrix family uses `compat_version=0.8.2-dev.1` and contains 12 active targets. It upgrades `0.8.1` without superseding stable `0.8.2` or claiming an official revision. The `v0.111.1` and `v0.111.0` targets keep their separate `public` and `public-beta` metadata while sharing the V1110 reference, `original-v0.111.0`, and `STS2_TARGET_1110`.
 
 The v0.111.0/v0.111.1 managed API, runtime IL and dependencies are equivalent; build identities, release metadata and one patch-notes PCK resource differ. Separate metadata is still required: Workshop `auto` prefers a recorded Steam payload branch, then falls back to the selected target's `steam_branch` when an archive import has no such source. Keeping v0.111.1/`public` separate avoids incorrectly falling back to v0.111.0's `public-beta`. Desktop audit and native/headless ModelDb initialization do not certify Android UI/gameplay, ordinary MODs or LAN, nor establish v0.111.0/v0.111.1 cross-version LAN support. Each target continues using its actual payload's original handshake and message tables.
 

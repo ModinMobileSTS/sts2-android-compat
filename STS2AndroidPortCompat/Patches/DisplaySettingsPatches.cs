@@ -392,7 +392,8 @@ public static class DisplaySettingsPatches
         var (combatSize, combatScale) = CombatBackgroundPatches.IsCombatActive
             ? CombatBackgroundPatches.GetCombatRenderTarget(nativeSize, renderRequest, window.Size,
                 _contentScaleOwner == ContentScaleOwner.PortraitCompat,
-                AndroidSettingsBridge.GetBool("android_combat_render_scale_enabled", true))
+                AndroidSettingsBridge.GetBool("android_combat_render_scale_enabled", false),
+                AndroidSettingsBridge.GetInt("android_combat_render_scale_percent", CombatBackgroundPatches.DefaultCombatRenderScalePercent))
             : (nativeSize, "inactive");
         var plan = combatSize == nativeSize
             ? BuildRenderTargetPlan(nativeSize, renderRequest)

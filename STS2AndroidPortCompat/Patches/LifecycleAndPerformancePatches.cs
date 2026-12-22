@@ -135,7 +135,7 @@ public static class LifecycleAndPerformancePatches
             }
             try
             {
-                if (PreloadPolicy.Optimized) CardHotPathPatches.Apply(harmony);
+                if (PreloadPolicy.Optimized && OS.GetName() == "Android") CardHotPathPatches.Apply(harmony);
                 if (IsCombatCodeWarmupEnabled()) FirstRunCodeWarmup.Install(harmony);
             }
             catch (Exception error)
@@ -178,6 +178,23 @@ public static class LifecycleAndPerformancePatches
             {
                 PatchHelper.Log($"Sine text optimization unavailable: {error.Message}");
             }
+            if (PreloadPolicy.Optimized && OS.GetName() == "Android" && PerformanceGameBuild.IsCompatible(typeof(NGame).Assembly))
+            {
+                Install(BestiaryPatches.Install);
+                Install(LibraryGridPatches.Install);
+                Install(CollectionListPatches.Install);
+                Install(OrbReusePatches.Install);
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+                Install(HandBatchPatches.Install);
+                Install(CombatSpineVisibility.Install);
+#endif
+            }
+
+            void Install(Action<Harmony> install)
+            {
+                try { install(harmony); }
+                catch (Exception error) { PatchHelper.Log($"{install.Method.DeclaringType?.Name} unavailable: {error.Message}"); }
+            }
             GameFrameTracing.Ready(harmony);
         }
         StartSafeDeferredPreload("MainMenuReady", __instance);
@@ -210,13 +227,18 @@ public static class LifecycleAndPerformancePatches
     private static async Task RunSafeDeferredPreloadAsync(string reason, Node owner)
     {
         AndroidStartupLoadingScreen loadingScreen = null;
-        CombatJitPlan jit = null;
         try
         {
             await Task.Yield();
             await WaitForFramesAsync(2);
             FrameTrace.Context("startup.preload");
             loadingScreen = await ShowDeferredPreloadScreenAsync(owner);
+            if (IsCombatCodeWarmupEnabled() && ModelDbInitPatch.ReadyForCombatWarmup && owner is NMainMenu &&
+                GodotObject.IsInstanceValid(owner) && owner.IsInsideTree() && owner.IsNodeReady())
+            {
+                using var phase = EnterPreloadPhase("combat-code-warmup");
+                await FirstRunCodeWarmup.StartAsync(loadingScreen, GetLearnedWarmAssetContext);
+            }
             if (ShouldRunCommonMainMenuResourcePreload())
             {
                 // A previously started load still owns its session. Otherwise
@@ -225,7 +247,7 @@ public static class LifecycleAndPerformancePatches
                 if (PreloadPolicy.GlesEnabled)
                     await GlesProgramWarmup.StartupAsync(loadingScreen, GetLearnedWarmAssetContext);
                 if (PreloadPolicy.VfxEnabled)
-                    await CacheAllVfxScenesAsync(loadingScreen);
+                    await CacheCombatEffectsAsync(loadingScreen);
                 await (_serializedStartup ??= RunSerializedAndroidPreloadAsync(loadingScreen));
             }
             var vfxMode = GetVfxWarmupMode();
@@ -238,12 +260,6 @@ public static class LifecycleAndPerformancePatches
             if (IsMenuHotspotPreloadEnabled())
                 await WarmMainMenuHotspotsAsync(FindGameNode(owner), loadingScreen);
             ProtectWarmCacheIfEnabled();
-            if (IsCombatCodeWarmupEnabled())
-            {
-                using var phase = EnterPreloadPhase("combat-code-warmup");
-                bool menuReady = owner is NMainMenu && GodotObject.IsInstanceValid(owner) && owner.IsInsideTree() && owner.IsNodeReady();
-                jit = await FirstRunCodeWarmup.PrepareAsync(loadingScreen, menuReady && ModelDbInitPatch.ReadyForCombatWarmup);
-            }
             if (PreloadPolicy.Optimized) await ChineseGlyphWarmup.PrepareAsync(loadingScreen);
             await StartupMemory.TrimAsync();
             if (loadingScreen != null)
@@ -268,9 +284,7 @@ public static class LifecycleAndPerformancePatches
             if (loadingScreen != null && GodotObject.IsInstanceValid(loadingScreen))
                 loadingScreen.QueueFree();
         }
-        // NMainMenu is ready, and the loading screen no longer owns any work.
-        if (_startup == Startup.Complete && jit != null)
-            FirstRunCodeWarmup.Start(jit);
+        if (_startup == Startup.Complete) FirstRunCodeWarmup.BeginLearning();
     }
 
     private static async Task<AndroidStartupLoadingScreen> ShowDeferredPreloadScreenAsync(Node owner)
@@ -362,7 +376,7 @@ public static class LifecycleAndPerformancePatches
         try
         {
             bool postStartupPreload = _startup == Startup.Complete;
-            string category = CategorizeAssetPath(path);
+            string category = debugEnabled ? CategorizeAssetPath(path) : null;
             int postMissCount = 0;
             if (postStartupPreload && debugEnabled)
                 postMissCount = RegisterPostPreloadCacheMiss(path, category);
@@ -483,15 +497,9 @@ public static class LifecycleAndPerformancePatches
         }
     }
 
-    private static async Task CacheAllVfxScenesAsync(AndroidStartupLoadingScreen loadingScreen)
+    private static async Task CacheCombatEffectsAsync(AndroidStartupLoadingScreen loadingScreen)
     {
-        var paths = new SortedSet<string>(StringComparer.Ordinal);
-        RenderWarmupPatches.CollectResources("res://scenes/vfx", paths, scenesOnly: true);
-        if (paths.Count == 0)
-        {
-            PatchHelper.Log("Optimized VFX cache: no PackedScene resources found.");
-            return;
-        }
+        var paths = WarmAssetPolicy.CombatEffects;
 
         int loaded = 0;
         int cached = 0;
@@ -507,6 +515,7 @@ public static class LifecycleAndPerformancePatches
                 }
                 else
                 {
+                    if (!ResourceLoader.Exists(path)) continue; // Not present in every payload version.
                     using var trace = FrameTrace.Measure("startup.vfx", path);
                     PackedScene scene = ResourceLoader.Load<PackedScene>(path, null, ResourceLoader.CacheMode.Reuse);
                     if (scene == null)
@@ -538,7 +547,7 @@ public static class LifecycleAndPerformancePatches
             }
         }
 
-        PinWarmAssets(paths.Where(PreloadManager.Cache.ContainsKey), "optimized all-VFX PackedScene cache");
+        PinWarmAssets(paths.Where(PreloadManager.Cache.ContainsKey), "common combat effects");
         PatchHelper.Log($"Optimized VFX cache complete: discovered={paths.Count:N0} loaded={loaded:N0} cached={cached:N0} failed={failed:N0} elapsed_ms={Time.GetTicksMsec() - started}");
     }
 
@@ -559,6 +568,7 @@ public static class LifecycleAndPerformancePatches
         int nullLoads = 0;
         int failed = 0;
         ulong started = Time.GetTicksMsec();
+        ulong sliceStarted = Time.GetTicksUsec();
         foreach (string path in assetPaths)
         {
             try
@@ -589,11 +599,16 @@ public static class LifecycleAndPerformancePatches
                 PatchHelper.Log($"Android preload skipped {path}: {exception.Message}");
             }
             loaded++;
-            if ((loaded % 8) == 0)
+            // A cache hit is cheap, but a cold scene can enqueue arbitrary
+            // MessageQueue work. Yield on elapsed work, not an item count, so
+            // eight fast hits do not buy a frame while one slow item can still
+            // monopolize the UI thread.
+            if (Time.GetTicksUsec() - sliceStarted >= 2_000 && loaded < assetPaths.Count)
             {
                 float progress = startProgress + (0.92f - startProgress) * loaded / assetPaths.Count;
                 loadingScreen?.SetStatus("Optimizing startup...", $"Preloading {loaded:N0}/{assetPaths.Count:N0}: {GetResourceDisplayName(path)}", progress);
                 await WaitForFramesAsync(1);
+                sliceStarted = Time.GetTicksUsec();
             }
         }
         loadingScreen?.SetStatus("Optimizing startup...", $"Preloaded {loaded:N0}/{assetPaths.Count:N0} resources", 0.92f);
@@ -612,6 +627,15 @@ public static class LifecycleAndPerformancePatches
         }
         if (IsStartupMainMenuPreloadEnabled())
             AddAssetSet(result, "MainMenuSet", () => AssetSets.MainMenuSet);
+        if (PreloadPolicy.Optimized)
+        {
+            foreach (string path in new[] { "res://scenes/screens/singleplayer_submenu.tscn", "res://scenes/screens/compendium_submenu.tscn",
+                "res://scenes/screens/capstone_submenu_stack.tscn", "res://scenes/cards/card.tscn",
+                "res://scenes/cards/holders/grid_card_holder.tscn",
+                "res://scenes/screens/bestiary/bestiary_label_divider.tscn", "res://scenes/screens/bestiary/bestiary_move_button.tscn",
+                "res://scenes/screens/bestiary/bestiary_character_filter.tscn", "res://scenes/screens/card_library/card_library_stats.tscn" })
+                if (!result.Contains(path) && ResourceLoader.Exists(path)) result.Add(path);
+        }
         if (IsShaderResourcePreloadEnabled())
             AddAssetSet(result, "ShaderResources", GetShaderWarmupPaths);
         return result.Where(path => !string.IsNullOrWhiteSpace(path)).OrderBy(path => path, StringComparer.Ordinal).ToArray();
@@ -621,21 +645,18 @@ public static class LifecycleAndPerformancePatches
     // Feed these through the normal common loader and shared-cache protection.
     private static IEnumerable<string> CombatIcons()
     {
-        foreach (var power in ModelDb.AllPowers)
-        {
-            if (power.GetType().Assembly == typeof(ModelDb).Assembly && power.Id.Entry is
-                "VULNERABLE_POWER" or "WEAK_POWER" or "STRENGTH_POWER" or "DEXTERITY_POWER" or "FRAIL_POWER"
-                or "POISON_POWER" or "ARTIFACT_POWER" or "THORNS_POWER" or "ENERGY_NEXT_TURN_POWER"
-                or "STAR_NEXT_TURN_POWER" or "RETAIN_HAND_POWER" or "DRAW_CARDS_NEXT_TURN_POWER")
-            {
-                string path = power.ResolvedBigIconPath;
-                if (ResourceLoader.Exists(path)) yield return path;
-            }
-        }
+        foreach (string path in WarmAssetPolicy.CombatPowerIcons)
+            if (ResourceLoader.Exists(path)) yield return path;
         foreach (string path in new[]
         {
             "res://images/packed/sprite_fonts/star_icon.png",
+            "res://images/packed/sprite_fonts/ironclad_energy_icon.png",
+            "res://images/packed/sprite_fonts/silent_energy_icon.png",
             "res://images/packed/sprite_fonts/regent_energy_icon.png",
+            "res://images/packed/sprite_fonts/necrobinder_energy_icon.png",
+            "res://images/packed/sprite_fonts/defect_energy_icon.png",
+            "res://images/packed/sprite_fonts/fool_energy_icon.png",
+            "res://images/packed/sprite_fonts/colorless_energy_icon.png",
             "res://scenes/combat/power.tscn"
         })
             if (ResourceLoader.Exists(path)) yield return path;
@@ -672,7 +693,7 @@ public static class LifecycleAndPerformancePatches
         {
             AddAssetSet(result, "LearnedWarmAssets", GetLearnedWarmAssetPaths);
         }
-        return result.Where(IsLoadableWarmPath).OrderBy(path => path, StringComparer.Ordinal).ToArray();
+        return result.Where(CanPin).OrderBy(path => path, StringComparer.Ordinal).ToArray();
     }
 
     private static async Task LoadAndCacheAssetsAsync(IReadOnlyList<string> assetPaths, AndroidStartupLoadingScreen loadingScreen, string title, float progressStart, float progressEnd)
@@ -876,13 +897,9 @@ public static class LifecycleAndPerformancePatches
             return;
         try
         {
-            // The game's RunSet retains what it still needs. Keeping the entire
-            // character selector / compendium alive in addition defeats eviction.
-            // Explicit gameplay, learned and runtime pins remain independent.
             var loaded = PreloadManager.Cache.GetLoadedCacheAssets();
-            var common = AssetSets.CommonAssets;
-            var menu = AssetSets.MainMenuSet;
-            PinWarmAssets(loaded.Where(path => !menu.Contains(path) || common.Contains(path)), "shared startup cache");
+            PinWarmAssets(loaded.Where(path => PreloadPolicy.Optimized || !AssetSets.MainMenuSet.Contains(path)
+                || AssetSets.CommonAssets.Contains(path)), "shared startup cache");
         }
         catch (Exception exception)
         {
@@ -890,11 +907,15 @@ public static class LifecycleAndPerformancePatches
         }
     }
 
+    private static bool CanPin(string path) => IsLoadableWarmPath(path) && (!PreloadPolicy.Optimized ||
+        WarmAssetPolicy.CanPin(path, PreloadPolicy.VfxEnabled) && (!AssetSets.MainMenuSet.Contains(path)
+            || AssetSets.CommonAssets.Contains(path) || WarmAssetPolicy.MenuShell(path)));
+
     private static void PinWarmAssets(IEnumerable<string> paths, string reason)
     {
         try
         {
-            var pathList = paths.Where(IsLoadableWarmPath).Distinct(StringComparer.Ordinal).ToArray();
+            var pathList = paths.Where(CanPin).Distinct(StringComparer.Ordinal).ToArray();
             if (pathList.Length == 0)
                 return;
             lock (ProtectedWarmCacheLock)
@@ -941,7 +962,7 @@ public static class LifecycleAndPerformancePatches
         {
             _learnedWarmAssetContext = GetLearnedWarmAssetContext();
             LearnedWarmAssetPaths.UnionWith(LearnedWarmAssetStore.Read(
-                GetLearnedWarmAssetsPath(), _learnedWarmAssetContext, MaxLearnedWarmAssetPaths, IsLoadableWarmPath));
+                GetLearnedWarmAssetsPath(), _learnedWarmAssetContext, MaxLearnedWarmAssetPaths, CanPin));
             PatchHelper.Log($"Loaded {LearnedWarmAssetPaths.Count:N0} learned warm asset path(s) for current payload/profile/MOD context.");
         }
         catch (Exception exception)
@@ -961,7 +982,9 @@ public static class LifecycleAndPerformancePatches
 
     private static void RecordLearnedWarmAsset(string path)
     {
-        if (!IsLoadableWarmPath(path))
+        // Rejected room-local misses must not crowd out usable entries in the
+        // bounded snapshot or schedule a JSON rewrite on every first visit.
+        if (!CanPin(path))
             return;
         try
         {

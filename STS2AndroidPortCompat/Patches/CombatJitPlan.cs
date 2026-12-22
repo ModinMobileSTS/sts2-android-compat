@@ -7,238 +7,254 @@ using System.Threading;
 
 namespace STS2Mobile.Patches;
 
-// Reflection, VM probes and Harmony ownership checks belong to the game thread.
-// The sole compiler receives only handles and tokens, never scenes or callbacks.
+// Only stock Type snapshots cross the selection boundary. The workers use CLR
+// metadata and the paired compile-only entry point, never Godot or Harmony.
 internal sealed class CombatJitPlan
 {
+    internal const int DefaultStartupBudget = 5000;
+    internal const int DefaultTotalBudget = 7000;
+    internal const int PoolBudget = 500;
+    internal const int RoomBudget = 200;
     internal readonly record struct Work(int Token, RuntimeMethodHandle Handle);
-    private readonly List<Work> _mainDispatchers = new();
-    private readonly List<Work> _critical = new();
-    private readonly object _gate = new();
-    private readonly Queue<Work> _urgent = new();
-    private readonly Queue<int> _play = new();
-    private readonly Queue<int> _remaining = new();
-    // Broad run/act selections reference slots rather than consuming them.
-    // A later, narrower room selection can still move a pending job to urgent.
-    private readonly Queue<int> _pool = new();
-    private readonly Dictionary<Type, List<int>> _byOwner = new();
-    private readonly List<Work> _slots = new();
-    private Thread _worker;
-    private int _planned;
-    internal int Count => ForegroundCount + _planned;
-    internal int ForegroundCount => _mainDispatchers.Count + _critical.Count;
-    internal int MainDispatchers => _mainDispatchers.Count;
-    internal int BackgroundDispatchers { get; private set; }
-    internal int Dispatchers => MainDispatchers + BackgroundDispatchers;
-    internal int Power { get; private set; }
-    internal int Monster { get; private set; }
-    internal int Relic { get; private set; }
-    internal int Orb { get; private set; }
-    internal string Coverage => $"power={Power} monster={Monster} relic={Relic} orb={Orb} dispatchers={Dispatchers} main_dispatchers={MainDispatchers} background_dispatchers={BackgroundDispatchers} unsafe_dispatchers={RejectedDispatchers}";
-    internal int RejectedDispatchers { get; private set; }
-    internal int Patched { get; private set; }
-    internal int BackgroundCompiled { get; private set; }
-    internal List<Type> Deferred { get; } = new();
-    internal Type[] Types { get; private set; }
 
-    [DllImport("libmonosgen-2.0.so", EntryPoint = "mono_sts2_warm_token_v1")]
-    private static extern void SetWarmToken(int token);
-
-    [DllImport("libmonosgen-2.0.so", EntryPoint = "mono_sts2_cctor_completed_v1")]
-    private static extern int CctorCompleted(IntPtr method);
-
-    internal static bool IsInitialized(Type type)
+    private sealed class Selection(Type[] owners, int budget)
     {
-        for (Type current = type; current != null; current = current.BaseType)
-            if (current.TypeInitializer is { } ctor && CctorCompleted(ctor.MethodHandle.Value) == 0)
-                return false;
-        return true;
+        internal readonly Type[] Owners = owners;
+        internal int At;
+        internal int Remaining = budget;
     }
+
+    private readonly object _gate = new();
+    private readonly Queue<Selection> _rooms = new(), _pools = new();
+    private readonly PriorityQueue<Work, (int Rank, int Order)> _startup = new();
+    private readonly HashSet<RuntimeMethodHandle> _claimed = new();
+    private readonly HashSet<Type> _scanned = new();
+    // At most the tail of an interrupted owner, not every method of a pool.
+    private readonly Dictionary<Type, Queue<Work>> _pending = new();
+    private FirstRunJitProfile _profile;
+    private HashSet<int> _patched;
+    private bool _selecting;
+    private int _workers, _compiled, _attempted, _startupAttempts;
+    private int _learned, _dispatchers;
+
+    internal CombatJitPlan(Assembly game, HashSet<int> patched, int startupBudget = DefaultStartupBudget, int totalBudget = DefaultTotalBudget)
+    {
+        _profile = new FirstRunJitProfile(game);
+        _patched = patched;
+        TotalBudget = totalBudget;
+        StartupBudget = Math.Min(startupBudget, totalBudget);
+    }
+
+    internal int StartupBudget { get; }
+    internal int TotalBudget { get; }
+    internal int Count { get; private set; }
+    internal int Patched { get; private set; }
+    internal int StartupAttempts => Volatile.Read(ref _startupAttempts);
+    internal int BackgroundCompiled => Volatile.Read(ref _compiled);
+    internal int BackgroundAttempted => Volatile.Read(ref _attempted);
+    internal bool Exhausted => BackgroundAttempted >= TotalBudget;
+    internal int ScannedOwners { get { lock (_gate) return _scanned.Count; } }
+    internal string Coverage => $"dispatchers={_dispatchers} learned={_learned} patched={Patched}";
+    internal RuntimeMethodHandle GameAnchor { get; private set; }
+
+    [DllImport("libmonosgen-2.0.so", EntryPoint = "mono_sts2_prejit_method_v1")]
+    private static extern int Prejit(IntPtr method);
 
     [DllImport("libc", EntryPoint = "setpriority", SetLastError = true)]
     private static extern int SetPriority(int which, int who, int priority);
 
     internal static bool Supported()
     {
-        try { SetWarmToken(0); return true; }
+        try { return Prejit(IntPtr.Zero) == 0; }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
     }
 
-    // Incremental discovery is restricted to newly admitted owners. It never
-    // adds foreground work or replays an already scheduled method family.
-    internal IEnumerable<int> Discover(Assembly assembly, HashSet<int> patched, IReadOnlySet<Type> ready,
-        IEnumerable<Type> incremental = null, Action<MethodInfo> indexPowers = null)
+    internal static bool Compile(RuntimeMethodHandle method) => Prejit(method.Value) != 0;
+
+    private bool PatchedEntry(FirstRunJitProfile.Candidate item) => _patched.Contains(item.Target.MetadataToken) ||
+        (item.Entry != item.Target && _patched.Contains(item.Entry.MetadataToken));
+
+    // Startup discovery finishes before publication. A MethodDef token never
+    // identifies a closed generic method or the type argument of a node pool.
+    internal void Discover(LearnedJitProfile learned = null)
     {
-        int scanned = 0;
-        // Some runtimes share MoveNext handles across closed reference types.
-        // Preserve every owner index, but schedule the physical body only once.
-        var shared = new Dictionary<RuntimeMethodHandle, int>();
-        Types ??= FirstRunJitProfile.GameTypes(assembly);
-        if (incremental == null) Deferred.AddRange(FirstRunJitProfile.PoolTypes(assembly, Types));
-        foreach (var (entry, target, group) in FirstRunJitProfile.FirstPlayMethods(assembly, ready,
-            () => RejectedDispatchers++, Types, Deferred, incremental))
+        var seen = new HashSet<RuntimeMethodHandle>();
+        foreach (var item in _profile.StartupMethods(learned?.Tokens ?? Array.Empty<int>()))
         {
-            int token = target.MetadataToken;
-            if (patched.Contains(token) || (entry != target && patched.Contains(entry.MetadataToken)))
-                Patched++;
-            else
-            {
-                var work = new Work(token, target.MethodHandle);
-                switch (group)
-                {
-                    case FirstRunJitProfile.Group.Power: Power++; break;
-                    case FirstRunJitProfile.Group.Monster: Monster++; break;
-                    case FirstRunJitProfile.Group.Relic: Relic++; break;
-                    case FirstRunJitProfile.Group.Orb: Orb++; break;
-                }
-                if (group == FirstRunJitProfile.Group.MainDispatcher)
-                {
-                    if (_mainDispatchers.Count < 6 * 7) _mainDispatchers.Add(work);
-                    else RejectedDispatchers++;
-                }
-                else if (incremental == null && _critical.Count < 8 && entry.Name is "ExecuteAction" or "ExecuteActions" or "TryManualPlay" or "OnPlayWrapper")
-                    _critical.Add(work);
-                else
-                {
-                    if (entry != target && (entry.Name is "OnPlay" or "OnUse" ||
-                        group is FirstRunJitProfile.Group.Monster or FirstRunJitProfile.Group.Relic))
-                        indexPowers?.Invoke(target);
-                    if (FirstRunJitProfile.IsDispatcher(target)) BackgroundDispatchers++;
-                    bool generic = target.IsGenericMethod || target.DeclaringType.IsConstructedGenericType;
-                    if (incremental != null)
-                    {
-                        if (!generic || shared.TryAdd(work.Handle, 0)) EnqueueReady(work);
-                    }
-                    else
-                    {
-                        int index = _slots.Count;
-                        if (generic && !shared.TryAdd(work.Handle, index)) index = shared[work.Handle];
-                        Type owner = entry.IsGenericMethod ? entry.GetGenericArguments()[0] : FirstRunJitProfile.Root(entry.DeclaringType);
-                        if (owner.Namespace is "MegaCrit.Sts2.Core.Models.Cards" or "MegaCrit.Sts2.Core.Models.Powers" or
-                            "MegaCrit.Sts2.Core.Models.Monsters" or "MegaCrit.Sts2.Core.Models.Orbs" or "MegaCrit.Sts2.Core.Models.Relics" or
-                            "MegaCrit.Sts2.Core.Models.Potions" or "MegaCrit.Sts2.Core.Models.Encounters")
-                        {
-                            if (!_byOwner.TryGetValue(owner, out var indices)) _byOwner.Add(owner, indices = new List<int>());
-                            indices.Add(index);
-                        }
-                        if (index == _slots.Count)
-                        {
-                            bool play = FirstRunJitProfile.IsDispatcher(target) || entry.Name is "OnPlay" or "OnUse" ||
-                                entry.DeclaringType.Namespace is "MegaCrit.Sts2.Core.Commands" or "MegaCrit.Sts2.Core.Combat" or "MegaCrit.Sts2.Core.Hooks";
-                            (play ? _play : _remaining).Enqueue(index);
-                            _slots.Add(work);
-                            _planned++;
-                        }
-                    }
-                }
-            }
-            yield return ++scanned;
+            MethodBase target = item.Target;
+            if (!seen.Add(target.MethodHandle)) continue;
+            if (PatchedEntry(item)) { Patched++; continue; }
+            if (Count == 0) GameAnchor = target.MethodHandle;
+            int cost = target.IsGenericMethod || target.DeclaringType.IsGenericType ? 0 : learned?.Cost(target.MetadataToken) ?? 0;
+            if (cost > 0) _learned++;
+            if (FirstRunJitProfile.IsDispatcher(target)) _dispatchers++;
+            _startup.Enqueue(new(target.MetadataToken, target.MethodHandle),
+                (cost > 0 ? -cost : FirstRunJitProfile.Priority(item.Entry), Count++));
         }
     }
 
-    internal void EnqueueCompat(MethodInfo method) => EnqueueReady(new Work(method.MetadataToken, method.MethodHandle));
+    internal void EnqueueCompat(MethodInfo method) =>
+        _startup.Enqueue(new(method.MetadataToken, method.MethodHandle), (0, Count++));
 
-    private void EnqueueReady(Work work)
+    // Materialize outside _gate: the render thread can submit a narrower
+    // request without waiting on reflection, IL decoding or native compilation.
+    private Queue<Work> Expand(Type owner)
     {
-        lock (_gate)
+        var jobs = new Queue<Work>();
+        foreach (var item in _profile.MethodsForOwner(owner))
         {
-            _urgent.Enqueue(work);
-            _planned++;
+            if (PatchedEntry(item)) continue;
+            jobs.Enqueue(new(item.Target.MetadataToken, item.Target.MethodHandle));
         }
+        return jobs;
     }
 
-    internal bool HasPendingModels { get { lock (_gate) return _byOwner.Count != 0; } }
-
-    internal int Promote(IEnumerable<Type> owners, bool pool = false)
+    private void ReleaseLocked()
     {
-        int promoted = 0;
-        lock (_gate)
-        {
-            foreach (Type owner in owners)
-            {
-                if (!_byOwner.TryGetValue(owner, out var indices)) continue;
-                if (!pool) _byOwner.Remove(owner);
-                foreach (int index in indices)
-                {
-                    Work job = _slots[index];
-                    if (job.Token == 0) continue;
-                    if (pool) _pool.Enqueue(index);
-                    else
-                    {
-                        _urgent.Enqueue(job);
-                        _slots[index] = default;
-                    }
-                    promoted++;
-                }
-            }
-        }
-        return promoted;
+        _rooms.Clear();
+        _pools.Clear();
+        _startup.Clear();
+        _startup.TrimExcess();
+        _pending.Clear();
+        _scanned.Clear();
+        _claimed.Clear();
+        _claimed.TrimExcess();
+        _profile = null;
+        _patched = null;
+    }
+
+    // Budgets count unique attempts, not requests. Promoting an already queued
+    // card cannot spend two grants or charge the remaining startup budget.
+    private bool ClaimLocked(Work work)
+    {
+        if (!_claimed.Add(work.Handle)) return false;
+        if (++_attempted == TotalBudget) ReleaseLocked();
+        return true;
     }
 
     internal bool TryTake(out Work job)
     {
-        lock (_gate)
+        while (true)
         {
-            if (_urgent.TryDequeue(out job)) return true;
-            while (_pool.TryDequeue(out int i) || _play.TryDequeue(out i) || _remaining.TryDequeue(out i))
+            Type owner;
+            lock (_gate)
             {
-                job = _slots[i];
-                if (job.Token == 0) continue;
-                _slots[i] = default;
-                return true;
+                while (_selecting) Monitor.Wait(_gate);
+                job = default;
+                if (_attempted == TotalBudget) return false;
+                // Room > learned > compat > character/act > remaining core.
+                if (_rooms.Count == 0 && _startup.TryPeek(out _, out var priority) &&
+                    (priority.Rank <= 0 || _pools.Count == 0))
+                {
+                    job = _startup.Dequeue();
+                    if (!ClaimLocked(job)) continue;
+                    if (++_startupAttempts == StartupBudget || _startup.Count == 0)
+                    {
+                        _startup.Clear();
+                        _startup.TrimExcess();
+                    }
+                    return true;
+                }
+                var batches = _rooms.Count != 0 ? _rooms : _pools;
+                if (!batches.TryPeek(out var batch)) return false;
+                if (batch.At == batch.Owners.Length || batch.Remaining == 0)
+                {
+                    batches.Dequeue();
+                    continue;
+                }
+                owner = batch.Owners[batch.At];
+                if (_pending.TryGetValue(owner, out var jobs))
+                {
+                    job = jobs.Dequeue();
+                    if (jobs.Count == 0) _pending.Remove(owner);
+                    if (!ClaimLocked(job)) continue;
+                    batch.Remaining--;
+                    return true;
+                }
+                if (!_scanned.Add(owner)) { batch.At++; continue; }
+                _selecting = true;
             }
-            _byOwner.Clear();
-            _slots.Clear();
-            _worker = null;
-            return false;
+
+            Queue<Work> selected = null;
+            try { selected = Expand(owner); }
+            catch (Exception error) when (error is TypeLoadException or MissingMemberException or ArgumentException or NotSupportedException)
+            {
+                Console.Error.WriteLine($"[STS2Mobile] Combat JIT skipped {owner.Name}: {error.Message}");
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (selected?.Count > 0) _pending.Add(owner, selected);
+                    _selecting = false;
+                    Monitor.PulseAll(_gate);
+                }
+            }
         }
     }
 
-    // PrepareMethod validates but does not compile on Mono. Never call the
-    // entry point, and clear the thread-local warm token before taking more work.
-    private static bool Compile(Work work)
-    {
-        try
-        {
-            SetWarmToken(work.Token);
-            try { return work.Handle.GetFunctionPointer() != IntPtr.Zero; }
-            finally { SetWarmToken(0); }
-        }
-        catch (Exception e) when (e is NotSupportedException or InvalidProgramException or MemberAccessException
-            or ArgumentException or TypeLoadException or System.IO.FileNotFoundException or System.IO.FileLoadException
-            or BadImageFormatException)
-        {
-            return false;
-        }
-    }
-
-    internal bool CompileForeground(int index) => Compile(index < MainDispatchers
-        ? _mainDispatchers[index] : _critical[index - MainDispatchers]);
-
-    internal Thread StartBackground()
+    internal Thread[] EnqueueOwners(HashSet<Type> owners, bool room)
     {
         lock (_gate)
         {
-            if (_worker != null || _urgent.Count + _pool.Count + _play.Count + _remaining.Count == 0) return _worker;
-            _worker = new Thread(CompileRemaining)
+            if (_attempted == TotalBudget) return Array.Empty<Thread>();
+            Type[] snapshot = null;
+            int count = 0;
+            foreach (Type owner in owners)
             {
-                Name = "STS2 Combat JIT", IsBackground = true, Priority = ThreadPriority.BelowNormal
-            };
-            _worker.Start();
-            return _worker;
+                if (owner == null || (_scanned.Contains(owner) && !_pending.ContainsKey(owner) && !_selecting)) continue;
+                snapshot ??= new Type[owners.Count];
+                snapshot[count++] = owner;
+            }
+            if (snapshot == null) return Array.Empty<Thread>();
+            Array.Resize(ref snapshot, count);
+            (room ? _rooms : _pools).Enqueue(new(snapshot, room ? RoomBudget : PoolBudget));
+            return StartWorkersLocked();
         }
     }
 
-    private void CompileRemaining()
+    internal Thread[] StartBackground()
     {
-        int niceness = SetPriority(0, 0, 10);
+        lock (_gate) return StartWorkersLocked();
+    }
+
+    private Thread[] StartWorkersLocked()
+    {
+        if (_workers != 0 || !HasWorkLocked()) return Array.Empty<Thread>();
+        _workers = Environment.ProcessorCount >= 8 ? 2 : 1;
+        var threads = new Thread[_workers];
         long start = Stopwatch.GetTimestamp();
-        int planned = 0, compiled = 0;
-        while (TryTake(out var job))
+        for (int i = 0; i < threads.Length; i++)
         {
-            planned++;
-            if (Compile(job)) { compiled++; BackgroundCompiled++; }
+            threads[i] = new Thread(() => CompileRemaining(start))
+            {
+                Name = $"STS2 JIT {i + 1}", IsBackground = true, Priority = ThreadPriority.BelowNormal
+            };
+            threads[i].Start();
         }
-        Console.Error.WriteLine($"[STS2Mobile] Background combat JIT complete: planned={planned} compiled={compiled} failed={planned - compiled} nice_applied={niceness == 0} elapsed_ms={(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds}");
+        return threads;
+    }
+
+    private bool HasWorkLocked() => _rooms.Count != 0 || _pools.Count != 0 || _startup.Count != 0;
+
+    private void CompileRemaining(long start)
+    {
+        bool nice = SetPriority(0, 0, 10) == 0;
+        int compiled = 0;
+        while (true)
+        {
+            while (TryTake(out var job))
+                if (Compile(job.Handle)) compiled++;
+            lock (_gate)
+            {
+                // Retire under the same lock as submissions. A late selection
+                // must either wake this cohort or start the next one.
+                if (HasWorkLocked()) continue;
+                _compiled += compiled;
+                if (--_workers != 0) return;
+                break;
+            }
+        }
+        Console.Error.WriteLine($"[STS2Mobile] Background combat JIT complete: startup={StartupAttempts}/{StartupBudget} attempted={BackgroundAttempted} compiled={BackgroundCompiled} total_budget={TotalBudget} nice_applied={nice} elapsed_ms={(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds}");
     }
 }

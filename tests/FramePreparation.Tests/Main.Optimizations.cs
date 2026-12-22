@@ -256,18 +256,18 @@ public partial class Main
         Require(!synchronousRoom.IsCompleted, "A synchronously completed preload must still yield before room construction.");
         await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
         Require(synchronousRoom.IsCompletedSuccessfully, "A synchronous preload boundary must complete on the next Godot frame.");
-        await EntryAssets.LoadActAssets(); // Compile before measuring the short pair.
+        await EntryAssets.LoadActAssets();
+        await EntryAssets.LoadRunAssets();
         int start = GC.CollectionCount(GC.MaxGeneration);
-        await EntryAssets.LoadRunAssets();
-        await EntryAssets.LoadActAssets();
-        Require(GC.CollectionCount(GC.MaxGeneration) == start + 1, "Run/act should share exactly one full collection.");
-        await EntryAssets.LoadActAssets();
-        Require(GC.CollectionCount(GC.MaxGeneration) == start + 2, "A standalone act must keep its collection.");
-        await EntryAssets.LoadRunAssets();
         GC.Collect(0);
-        start = GC.CollectionCount(GC.MaxGeneration);
         await EntryAssets.LoadActAssets();
-        Require(GC.CollectionCount(GC.MaxGeneration) > start, "A nursery collection invalidates the adjacency window.");
+        for (int i = 0; i < 3; ++i) await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        Require(GC.CollectionCount(GC.MaxGeneration) == start, "Light run/act/room loads repeated a full collection.");
+        await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        Require(GC.CollectionCount(GC.MaxGeneration) == start + 1, "A long run must eventually release old rooms.");
+        await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        await EntryAssets.LoadActAssets();
+        Require(GC.CollectionCount(GC.MaxGeneration) == start + 2, "A later act must collect outgoing room assets.");
 
         var pending = new TaskCompletionSource();
         var room = EntryAssets.LoadRoomAssets(pending.Task);
@@ -311,7 +311,15 @@ public partial class Main
         catch (TaskCanceledException) { }
         Require(GC.CollectionCount(GC.MaxGeneration) == start, "Failed or cancelled sessions must not collect.");
         await EntryAssets.LoadRoomAssets(Task.CompletedTask);
-        Require(GC.CollectionCount(GC.MaxGeneration) == start + 1, "A successful room must still finish a full GC.");
+        Require(GC.CollectionCount(GC.MaxGeneration) == start, "A failed load advanced the room counter.");
+        GC.Collect(); // an unrelated collector also resets the budget
+        start = GC.CollectionCount(GC.MaxGeneration);
+        await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        Require(GC.CollectionCount(GC.MaxGeneration) == start, "Redundant GC immediately after a natural major.");
+        var live = new byte[30 * 1024 * 1024];
+        await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        Require(GC.CollectionCount(GC.MaxGeneration) > start, "Heap growth should collect before room four.");
+        GC.KeepAlive(live);
 
         using var image = Image.CreateEmpty(512, 512, false, Image.Format.Rgba8);
         image.Fill(Colors.OrangeRed);

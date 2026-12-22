@@ -5,6 +5,38 @@ using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using STS2Mobile.Patches;
+#if STS2_TARGET_1110 || STS2_TARGET_1130
+using System.Reflection.Emit;
+
+// Examine the rewritten game IL without entering Godot. A continuation must
+// preserve already published rows, and an empty filter must clear stale focus
+// without entering the factory loop. Both paths differ from a synchronous grid.
+var grid = typeof(NCardGrid);
+var init = AccessTools.DeclaredMethod(grid, "InitGrid", Type.EmptyTypes);
+var splitRows = AccessTools.DeclaredMethod(typeof(LibraryGridPatches), "SplitRows")
+    .CreateDelegate<Func<IEnumerable<CodeInstruction>, ILGenerator, IEnumerable<CodeInstruction>>>();
+var stock = PatchProcessor.GetOriginalInstructions(init, out var generator);
+var rewritten = splitRows(stock, generator).ToList();
+var rows = typeof(List<List<NGridCardHolder>>);
+var focus = AccessTools.DeclaredField(grid, "_lastFocusedHolder");
+var clearRows = rows.GetMethod("Clear");
+var addRow = rows.GetMethod("Add");
+var position = AccessTools.DeclaredMethod(grid, "UpdateGridPositions");
+int clear = rewritten.FindIndex(i => i.Calls(clearRows));
+int reset = rewritten.FindIndex(i => i.StoresField(focus));
+int publish = rewritten.FindIndex(i => i.Calls(addRow));
+int layout = rewritten.FindIndex(i => i.Calls(position));
+if (clear < 0 || reset <= clear || rewritten[reset - 1].opcode != OpCodes.Ldnull ||
+    rewritten.Count(i => i.StoresField(focus)) != 1 || rewritten[2].opcode != OpCodes.Brtrue ||
+    rewritten[2].operand is not Label resume)
+    throw new Exception("Grid rebuild lost its focus reset or continuation");
+int cursor = rewritten.FindIndex(i => i.labels.Contains(resume));
+if (cursor <= reset || cursor >= publish || publish >= layout || rewritten[cursor - 1].opcode != OpCodes.Brfalse ||
+    rewritten[cursor - 1].operand is not Label empty ||
+    rewritten.FindIndex(publish + 1, layout - publish - 1, i => i.labels.Contains(empty)) < 0)
+    throw new Exception("Grid continuation clears earlier rows or an empty filter builds holders");
+Console.WriteLine("PASS: library grid resumes past cleanup and skips empty rows.");
+#endif
 
 // Compare actual markup, not a frame or a hash. Include same-length preview
 // changes, tags, empty descriptions, and non-BMP localized text.
@@ -33,6 +65,27 @@ foreach (bool oversize in new[] { false, true })
         else probes.Remember(size, expected);
     }
 }
+
+// Recycled labels can have new input despite matching dimensions and text length.
+var layouts = new TextLayoutPatches.SizeCache(2);
+var title = new TextLayoutPatches.LayoutKey("厚甲", "zhs", "", 1, new(90, 26), 0, 12, 26, 0, 1, 1, default, default, false, true, true, false);
+var description = title with { Text = "厚甲", Rich = true, Bbcode = true };
+layouts.Store(title, 24);
+layouts.Store(description, 18);
+foreach (var other in new[] {
+    title with { Text = "護甲" }, title with { Locale = "zht" }, title with { Language = "zh" },
+    title with { FontVersion = 2 }, title with { Bounds = new(90.001f, 26) }, title with { Bounds = new(90, 25) },
+    title with { Spacing = -1 }, title with { Minimum = 24 }, title with { Maximum = 32 },
+    title with { Previous = 22 }, title with { Scale = 1.2f }, title with { Oversampling = 1.5f },
+    title with { Wrap = Godot.TextServer.AutowrapMode.Word }, title with { Direction = Godot.Control.TextDirection.Rtl },
+    description with { Horizontal = false }, description with { Vertical = false }, description with { Bbcode = false }
+})
+    if (layouts.TryGet(other, out _)) throw new Exception($"Stale label size for {other}");
+if (!layouts.TryGet(title with { Text = new string(title.Text.ToCharArray()) }, out var titleSize) || titleSize != 24)
+    throw new Exception("Equivalent localized titles failed to share layout");
+layouts.Store(title with { Text = "護甲" }, 21);
+if (layouts.TryGet(description, out _) || !layouts.TryGet(title, out var sizeAfterEviction) || sizeAfterEviction != 24)
+    throw new Exception("A frequently drawn title was evicted before a cold description");
 
 // Exercise the actual exit-side event removals without constructing Godot
 // nodes. Duplicate subscriptions are legal: each exit removes exactly one.

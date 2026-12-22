@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using STS2Mobile.Patches;
 
 internal static class Program
@@ -23,36 +25,40 @@ internal static class Program
         Type Stock(string path) => game.GetType(Core + path, throwOnError: true);
         MethodInfo Method(string path, string name) => Stock(path).GetMethod(name, Declared) ??
             throw new MissingMethodException(path, name);
-        if (FirstRunJitProfile.FirstPlayMethods(typeof(Program).Assembly).Any())
-            throw new InvalidOperationException("Selected methods from a non-game assembly");
-
-        Assembly godot = Stock("Nodes.Cards.NCard").BaseType.Assembly;
-        var ready = FirstRunJitProfile.MenuBases(game, godot).ToHashSet();
-        var coreNodes = new[] { "Nodes.Cards.NCard", "Nodes.Combat.NPlayerHand", "Nodes.Rooms.NCombatRoom",
-            "Nodes.Combat.NCreature", "Nodes.Screens.Map.NMapScreen", "Nodes.Vfx.NDamageNumVfx" }.Select(Stock).ToHashSet();
-        Type spark = Stock("Nodes.Vfx.NHitSparkVfx"), weak = Stock("Models.Powers.WeakPower");
-        if (FirstRunJitProfile.FirstPlayMethods(game).Any(c => c.Group != FirstRunJitProfile.Group.Other ||
-            c.Entry.DeclaringType == spark || c.Entry.DeclaringType == weak))
-            throw new InvalidOperationException("Relaxed owner checks before initialization");
-
-        // Model the completed menu boundary for metadata checks only. The
-        // stand-alone compiler below has no scene tree and uses cold rules.
-        int rejected = 0;
-        var entries = new HashSet<MethodInfo>();
-        var bodies = new HashSet<MethodInfo>();
-        var main = new HashSet<MethodInfo>();
-        var handles = new HashSet<RuntimeMethodHandle>();
-        foreach (var (entry, target, group) in FirstRunJitProfile.FirstPlayMethods(game, ready, () => rejected++))
+        var profile = new FirstRunJitProfile(game);
+        var dependencies = new ModelWarmupDependencies(Stock("Models.PowerModel"), Stock("Commands.OrbCmd"));
+        foreach ((string owner, string power) in new[] { ("Cards.EchoForm", "EchoFormPower"), ("Potions.FocusPotion", "FocusPower"),
+            ("Relics.DataDisk", "FocusPower"), ("Monsters.ShrinkerBeetle", "ShrinkPower") })
         {
-            handles.Add(target.MethodHandle);
-            if (group == FirstRunJitProfile.Group.MainDispatcher)
-            {
-                if (entry != target || !FirstRunJitProfile.IsDispatcher(target) || !coreNodes.Contains(target.DeclaringType) ||
-                    FirstRunJitProfile.IsSafeMethod(target, game, ready) || !main.Add(target))
-                    throw new InvalidOperationException($"Wrong main-thread assignment: {target.DeclaringType}.{target.Name}");
-                continue;
-            }
-            if (!FirstRunJitProfile.IsSafeMethod(target, game, ready) || target.ContainsGenericParameters ||
+            Type model = Stock("Models." + owner);
+            var links = dependencies.For(model);
+            if (links.Powers?.Contains(Stock("Models.Powers." + power)) != true || links.UsesOrbs ||
+                !ReferenceEquals(links.Powers, dependencies.For(model).Powers))
+                throw new InvalidOperationException("Missing or uncacheable power dependency: " + owner);
+        }
+        foreach (string owner in new[] { "Cards.Zap", "Cards.Capacitor", "Relics.CrackedCore" })
+            if (!dependencies.For(Stock("Models." + owner)).UsesOrbs) throw new InvalidOperationException("Missing orb source: " + owner);
+        if (profile.MethodsForOwner(typeof(Program)).Any() || dependencies.For(typeof(Program)) != default)
+            throw new InvalidOperationException("Indexed non-game methods");
+
+        foreach (Type owner in game.GetTypes().Where(t => !t.IsNested && t.Namespace is Core + "Models.Cards" or
+            Core + "Models.Potions" or Core + "Models.Monsters" or Core + "Models.Relics"))
+        {
+            if (FirstRunJitProfile.MetadataBodies(owner).Any(m => m.DeclaringType != owner && m.DeclaringType.DeclaringType != owner))
+                throw new InvalidOperationException("Metadata from a different owner");
+            _ = dependencies.For(owner);
+        }
+        var entries = new HashSet<MethodBase>();
+        var bodies = new HashSet<MethodBase>();
+        // This exhaustive contract check is test-only. The game enumerates
+        // methods on the selected core and the owners of this room, not all content.
+        foreach (Type owner in game.GetTypes())
+        foreach (var (entry, target) in profile.MethodsForOwner(owner))
+        {
+            if (entry.DeclaringType != owner && !(entry.IsGenericMethod && entry.GetGenericArguments() is [Type arg] && arg == owner) &&
+                !(entry.DeclaringType.IsConstructedGenericType && entry.DeclaringType.GetGenericArguments() is [Type poolArg] && poolArg == owner))
+                throw new InvalidOperationException($"Unrelated host {entry.DeclaringType} was expanded for {owner}");
+            if (!FirstRunJitProfile.IsSafeMethod(target, game) || target.ContainsGenericParameters || target.Name == ".cctor" ||
                 target.ReflectedType != target.DeclaringType || target.Module != game.ManifestModule ||
                 (target.GetMethodImplementationFlags() & MethodImplAttributes.Synchronized) != 0 ||
                 target.IsDefined(typeof(UnmanagedCallersOnlyAttribute), false))
@@ -74,15 +80,15 @@ internal static class Program
             bodies.Add(entry);
         }
 
-        void Require(MethodInfo entry, bool asyncBody = false)
+        void Require(MethodBase entry, bool asyncBody = false)
         {
             if (!entries.Contains(entry) || (asyncBody && !bodies.Contains(entry)))
                 throw new InvalidOperationException($"Missing {(asyncBody ? "async body" : "entry")}: {entry.DeclaringType}.{entry}");
         }
-        void Reject(MethodInfo method)
+        void Reject(MethodBase method)
         {
             ArgumentNullException.ThrowIfNull(method);
-            if (FirstRunJitProfile.IsSafeMethod(method, game, ready) || entries.Contains(method) || bodies.Contains(method) || main.Contains(method))
+            if (FirstRunJitProfile.IsSafeMethod(method, game) || entries.Contains(method) || bodies.Contains(method))
                 throw new InvalidOperationException($"Allowed unsafe method: {method.DeclaringType}.{method}");
         }
 
@@ -137,34 +143,24 @@ internal static class Program
         Require(Method("Nodes.Vfx.NHitSparkVfx", "FlashAndFree"), true);
         foreach (string owner in new[] { "Nodes.CommonUi.NGlobalUi", "Nodes.Vfx.NHitSparkVfx", "RichTextTags.RichTextGold" })
             Require(Method(owner, "InvokeGodotClassMethod"));
-        foreach (Type script in coreNodes)
-            if (!main.Contains(script.GetMethod("InvokeGodotClassMethod", Declared)) ||
-                !main.Contains(script.GetMethod("SetGodotClassPropertyValue", Declared)))
-                throw new InvalidOperationException($"Missing main-thread dispatch on {script}");
-
-        // Own, enclosing, intermediate game, and non-approved framework .cctors
-        // must each still veto the method even after other ancestors are ready.
-        Reject(Method("Combat.CombatManager", "DebugOnlyGetState"));
-        Reject(Method("Nodes.Cards.NCard", "Reload"));
-        Reject(Method("Nodes.NActBanner", "InvokeGodotClassMethod"));
-        Reject(Method("Nodes.Screens.StatsScreen.NStatEntry", "InvokeGodotClassMethod"));
-        Reject(Method("Nodes.Screens.Settings.NSettingsGradientMask", "InvokeGodotClassMethod"));
-        var unsafePower = Method("Models.Powers.ShrinkPower", "AfterSideTurnEnd");
-        Reject(unsafePower);
-        Reject(unsafePower.GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType
-            .GetMethod(nameof(IAsyncStateMachine.MoveNext), Declared));
-        var unconfirmed = new HashSet<Type>(ready);
-        unconfirmed.Remove(Stock("Models.PowerModel"));
-        unconfirmed.Remove(spark.BaseType);
-        Type damage = Stock("Nodes.Vfx.NDamageNumVfx");
-        if (FirstRunJitProfile.IsSafeMethod(Method("Models.Powers.WeakPower", "ModifyDamageMultiplicative"), game, unconfirmed) ||
-            FirstRunJitProfile.IsSafeMethod(Method("Nodes.Vfx.NHitSparkVfx", "InvokeGodotClassMethod"), game, unconfirmed) ||
-            FirstRunJitProfile.FirstPlayMethods(game, unconfirmed).Any(c => c.Entry.DeclaringType == damage))
-            throw new InvalidOperationException("A ready grandparent bypassed an unconfirmed base");
-
+        foreach (string owner in new[] { "Nodes.Cards.NCard", "Nodes.Combat.NPlayerHand", "Nodes.Rooms.NCombatRoom",
+            "Nodes.Combat.NCreature", "Nodes.Screens.Map.NMapScreen", "Nodes.Vfx.NDamageNumVfx", "Nodes.NActBanner",
+            "Nodes.Screens.StatsScreen.NStatEntry", "Nodes.Screens.Settings.NSettingsGradientMask", "Nodes.Screens.MainMenu.NMainMenu" })
+            Require(Method(owner, "InvokeGodotClassMethod"));
+        Require(Method("Nodes.Cards.NCard", "Reload"));
+        Require(Method("Models.Powers.ShrinkPower", "AfterSideTurnEnd"), true);
+        Require(Method("Multiplayer.Serialization.PacketWriter", "get_BitPosition"));
+        Type card = Stock("Nodes.Cards.NCard");
+        Require(card.GetConstructors(Declared).First(c => !c.IsStatic));
+        Reject(card.TypeInitializer);
+        foreach (string prefix in new[] { "add_", "remove_", "set_" })
+            if (!entries.Any(m => m.IsSpecialName && m.Name.StartsWith(prefix, StringComparison.Ordinal)))
+                throw new InvalidOperationException("Missing accessors: " + prefix);
+        if (!entries.Any(m => m.DeclaringType.IsConstructedGenericType && m.DeclaringType.Name == "NodePool`1" &&
+            m.DeclaringType.GetGenericArguments()[0] == card && m.Name == "Get"))
+            throw new InvalidOperationException("Closed card pool not planned");
         Reject(Method("AutoSlay.MemoryProfiler", "Reset"));
         Reject(Method("Modding.AssemblyInfo", "Init"));
-        Reject(Method("Multiplayer.Serialization.PacketWriter", "get_BitPosition"));
         Reject(Method("Multiplayer.Serialization.IPacketSerializable", "Serialize"));
         Reject(Method("GameActions.Multiplayer.PlayerChoiceDelegate", "Invoke"));
         Reject(Stock("Multiplayer.Serialization.ContentSorter`1").GetMethods(Declared).First(m => m.Name == "Sort"));
@@ -180,126 +176,196 @@ internal static class Program
             .DefineDynamicModule("ExternalMod").DefineType("ExternalReplay", TypeAttributes.Public, replay).CreateType();
         MethodInfo inherited = external.GetMethod("Serialize");
         if (inherited?.ReflectedType != external || inherited.DeclaringType != replay ||
-            FirstRunJitProfile.IsSafeMethod(inherited, game, ready))
+            FirstRunJitProfile.IsSafeMethod(inherited, game))
             throw new InvalidOperationException("Allowed a mod-owned reflected method");
         Reject(Method("Multiplayer.Serialization.PacketWriter", "Write").MakeGenericMethod(external));
 
-        var plan = new CombatJitPlan();
-        int scanned = plan.Discover(game, new HashSet<int>(), ready).Last();
-        if (scanned != entries.Count + bodies.Count + main.Count || plan.Count != handles.Count ||
-            plan.MainDispatchers != main.Count || plan.ForegroundCount > 6 * 7 + 8 ||
-            plan.BackgroundDispatchers != entries.Count(FirstRunJitProfile.IsDispatcher) || plan.BackgroundDispatchers == 0 ||
-            plan.RejectedDispatchers != rejected || rejected == 0)
-            throw new InvalidOperationException($"Incorrect plan: {scanned} scanned, {plan.Count} planned; {plan.Coverage}");
-        void CheckFamily(string name, int count)
+        var plan = new CombatJitPlan(game, new());
+        plan.Discover();
+        var compat = typeof(Program).GetMethod(nameof(ForegroundOnly), Declared);
+        plan.EnqueueCompat(compat);
+        if (!plan.TryTake(out var firstCompat) || firstCompat.Handle != compat.MethodHandle)
+            throw new InvalidOperationException("Compat JIT queue was placed behind core work");
+        var startup = new HashSet<RuntimeMethodHandle>();
+        while (plan.TryTake(out var job))
+            if (!startup.Add(job.Handle)) throw new InvalidOperationException("Startup duplicate");
+        if (plan.StartupAttempts != Math.Min(plan.StartupBudget, plan.Count) ||
+            entries.Any(m => m.DeclaringType.Namespace?.StartsWith(Core + "Models.", StringComparison.Ordinal) == true && startup.Contains(m.MethodHandle)))
+            throw new InvalidOperationException("Startup admitted cold content or lost budget");
+        void Hot(MethodBase method)
         {
-            Type model = Stock("Models." + name + "Model");
-            int actual = entries.Concat(bodies).Count(m => m.DeclaringType.IsSubclassOf(model));
-            if (actual == 0 || actual != count) throw new InvalidOperationException($"{name}: {actual} methods, reported {count}");
+            if (!startup.Contains(method.MethodHandle)) throw new InvalidOperationException($"Not scheduled: {method.DeclaringType}.{method}");
         }
-        CheckFamily("Power", plan.Power);
-        CheckFamily("Monster", plan.Monster);
-        CheckFamily("Relic", plan.Relic);
-        CheckFamily("Orb", plan.Orb);
-        Console.WriteLine($"profile ok: entries={entries.Count} async={bodies.Count} {plan.Coverage}");
+        foreach (string node in new[] { "Combat.NCombatUi", "Combat.NMouseCardPlay", "Cards.Holders.NHandCardHolder", "Cards.NCardGrid",
+            "Screens.CardLibrary.NCardLibraryGrid", "Events.NAncientEventLayout", "CommonUi.NGlobalUi", "CommonUi.NTopBar",
+            "Screens.Map.NMapPoint", "Vfx.NThoughtBubbleVfx", "Ftue.NCannotPlayCardFtue", "Screens.CardSelection.NDeckTransformSelectScreen",
+            "Screens.CardSelection.NCardRewardSelectionScreen", "Screens.Shops.NMerchantInventory", "Rooms.NRestSiteRoom", "Rooms.NTreasureRoom",
+            "Relics.NRelicInventoryHolder", "Vfx.NRelicFlashVfx", "Vfx.Forms.NEchoFormVfx" })
+            Hot(Method("Nodes." + node, "InvokeGodotClassMethod"));
+        foreach (var method in entries.Where(m => m.DeclaringType.Namespace == Core + "Nodes.Screens.GameOverScreen" &&
+            !m.DeclaringType.IsNested && !FirstRunJitProfile.IsDispatcher(m))) Hot(method);
+        Hot(Method("Nodes.Vfx.NThoughtBubbleVfx", "_Ready"));
+        Hot(Method("Nodes.Vfx.NThoughtBubbleVfx", "AnimateThoughtBubble").GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared));
+        Hot(Method("GameActions.ActionExecutor", "ExecuteActions"));
+        Hot(Method("Hooks.Hook", "BeforeAttack"));
+        Hot(Method("Entities.Creatures.Creature", "DamageBlockInternal"));
+        Hot(Method("Combat.CombatState", "CloneCard"));
+        Hot(Method("Saves.Managers.RunHistorySaveManager", "SaveHistory"));
+        Hot(Method("Saves.JsonSerializationUtility", "ToJson").MakeGenericMethod(Stock("Runs.RunHistory")));
+        foreach (string area in new[] { "Combat", "Commands", "Hooks", "Runs.History", "Runs", "Map", "Saves", "Entities", "Rooms", "GameActions", "Rewards", "CardSelection", "Models" })
+            if (!entries.Any(m => m.DeclaringType.Namespace.StartsWith(Core + area, StringComparison.Ordinal) && startup.Contains(m.MethodHandle)))
+                throw new InvalidOperationException("Core startup starved: " + area);
+        Console.WriteLine($"profile ok: entries={entries.Count} async={bodies.Count} startup={plan.StartupAttempts}/{plan.Count} {plan.Coverage}");
 
-        // The same veto covers both dispatcher queues and an async entry's body.
+        // Learned priorities cannot override Harmony exclusions, including MoveNext.
         var patched = new HashSet<int> { Method("Models.Cards.Bash", "OnPlay").MetadataToken,
             Method("Nodes.Cards.NCard", "InvokeGodotClassMethod").MetadataToken,
             Method("Nodes.Vfx.NHitSparkVfx", "InvokeGodotClassMethod").MetadataToken };
-        var filtered = new CombatJitPlan();
-        if (filtered.Discover(game, patched, ready).Last() != scanned || filtered.Count != plan.Count - 4 || filtered.Patched != 4 ||
-            filtered.MainDispatchers != main.Count - 1 || filtered.BackgroundDispatchers != plan.BackgroundDispatchers - 1)
-            throw new InvalidOperationException($"Incorrect veto: {filtered.Count} planned, {filtered.Patched} vetoed");
-        CheckIncremental(game, ready, plan, Stock("Nodes.Cards.NCard"), Method("Models.Cards.Bash", "OnPlay"));
-        if (args.Length == 2) ExerciseMono(game, entries, patched);
+        string directory = Directory.CreateTempSubdirectory("sts2-prejit-").FullName;
+        try
+        {
+            string path = Path.Combine(directory, "jit.json");
+            int slow = Method("Nodes.Cards.NCard", "Reload").MetadataToken;
+            int fast = Method("Multiplayer.Serialization.PacketWriter", "get_BitPosition").MetadataToken;
+            var patchedBody = Method("Models.Cards.Bash", "OnPlay").GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared);
+            var cold = Method("Models.Cards.EchoForm", "OnPlay");
+            var firstRun = new LearnedJitProfile(path, "current");
+            if (firstRun.Load() != "missing" || !firstRun.Save(new[] { (30L << 32) | (uint)patched.First(),
+                (35L << 32) | (uint)patchedBody.MetadataToken, (25L << 32) | (uint)cold.MetadataToken,
+                (2L << 32) | (uint)fast, (20L << 32) | (uint)slow, (1L << 32) | (uint)slow }))
+                throw new InvalidOperationException("Cold launch did not persist misses");
+            var stale = new LearnedJitProfile(path, "stale");
+            stale.Load();
+            if (stale.Cost(slow) != 0) throw new InvalidOperationException("Cross-context token leak");
+            var learned = new LearnedJitProfile(path, "current");
+            if (learned.Load() != "loaded" || learned.Cost(slow) != 20) throw new InvalidOperationException("Lost learning after restart");
+            var filtered = new CombatJitPlan(game, patched);
+            filtered.Discover(learned);
+            if (!filtered.TryTake(out var learnedModel) || learnedModel.Handle != cold.MethodHandle ||
+                !filtered.TryTake(out var first) || first.Token != slow ||
+                !filtered.TryTake(out var second) || second.Token != fast || filtered.Patched == 0)
+                throw new InvalidOperationException($"Incorrect learned priority/veto: {filtered.Count} planned, {filtered.Patched} vetoed");
+            if (args.Length == 2) ExerciseMono(game, patched, path);
+        }
+        finally { Directory.Delete(directory, true); }
         return 0;
     }
 
-    private static void CheckIncremental(Assembly game, HashSet<Type> ready, CombatJitPlan plan, Type card, MethodInfo play)
+    private static void Join(Thread[] workers)
     {
-        var pool = plan.Deferred.Single(t => t.IsConstructedGenericType && t.GetGenericArguments()[0] == card);
-        var completed = new HashSet<Type>(ready) { card, pool };
-        var owners = new[] { card, pool };
-        var methods = FirstRunJitProfile.FirstPlayMethods(game, completed, incremental: owners).ToArray();
-        if (FirstRunJitProfile.FirstPlayMethods(game, ready, incremental: owners).Any() ||
-            !methods.Any(m => m.Target.Name == "UpdateVisuals" && m.Target.DeclaringType == card) ||
-            !methods.Any(m => m.Target.Name == "Get" && m.Target.DeclaringType == pool) ||
-            methods.Any(m => FirstRunJitProfile.IsDispatcher(m.Target) || m.Target.ContainsGenericParameters))
-            throw new InvalidOperationException("Cold/closed owner or foreground dispatch crossed the incremental boundary");
-        var promoted = new[] { play.DeclaringType };
-        var poolSelection = new[] { game.GetType(Core + "Models.Cards.Acrobatics", true), play.DeclaringType };
-        if (!plan.TryTake(out _) || plan.Promote(poolSelection, pool: true) < 4 ||
-            plan.Promote(promoted) < 2 || plan.Promote(promoted) != 0)
-            throw new InvalidOperationException("Cannot promote after the worker started, or promoted a job twice");
-        var seen = new HashSet<RuntimeMethodHandle>();
-        var body = play.GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared);
-        while (plan.TryTake(out var job))
-        {
-            if (!seen.Add(job.Handle)) throw new InvalidOperationException("Queued duplicate work");
-            if (seen.Count == 2 && (!seen.Contains(play.MethodHandle) || !seen.Contains(body.MethodHandle)))
-                throw new InvalidOperationException("Selected play and its continuation must preempt outstanding normal work");
-        }
-        if (seen.Count != plan.Count - plan.ForegroundCount - 1) throw new InvalidOperationException("Promotion lost a job");
-        int foreground = plan.ForegroundCount;
-        var veto = new HashSet<int> { card.GetMethod("UpdateVisuals", Declared).MetadataToken };
-        _ = plan.Discover(game, veto, completed, owners).Last();
-        if (plan.ForegroundCount != foreground || !plan.TryTake(out var next) || veto.Contains(next.Token))
-            throw new InvalidOperationException("Incremental work did not resume safely");
-        while (plan.TryTake(out next))
-            if (veto.Contains(next.Token)) throw new InvalidOperationException("Recompiled patched visuals");
+        foreach (var worker in workers)
+            if (!worker.Join(TimeSpan.FromSeconds(60))) throw new TimeoutException("JIT workers did not finish");
     }
 
-    private static int _initializations;
-    private class ProbeBase
+    private static int _initializations, _initThread;
+    private sealed class Probe
     {
-        static ProbeBase()
-        {
-            if (CombatJitPlan.IsInitialized(typeof(ProbeBase))) throw new InvalidOperationException("Reported in-flight .cctor as complete");
-            _initializations++;
-        }
+        static Probe() { _initializations++; _initThread = Environment.CurrentManagedThreadId; }
+        public Probe() { }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int Read() => FieldOwner.Value + Aggressive.Read();
     }
-    private sealed class ProbeChild : ProbeBase { }
+    private static class FieldOwner
+    {
+        public static readonly int Value = ++_initializations;
+    }
+    private static class Aggressive
+    {
+        static Aggressive() => _initializations++;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int Read() => _initializations;
+    }
     private sealed class FailedProbe
     {
         static FailedProbe() => throw new InvalidOperationException("Initialization rejected");
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int Read() => 42;
     }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int InvokeProbe() => Probe.Read();
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int InvokeFailed() => FailedProbe.Read();
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ForegroundOnly() => _initializations;
 
-    private static void ExerciseMono(Assembly game, HashSet<MethodInfo> entries, HashSet<int> patched)
+    private static void ExerciseMono(Assembly game, HashSet<int> patched, string path)
     {
-        if (!CombatJitPlan.Supported()) throw new InvalidOperationException("Requires the source-built Mono warm-token runtime");
-        if (CombatJitPlan.IsInitialized(typeof(ProbeChild)) || _initializations != 0)
-            throw new InvalidOperationException("Probe initialized a cold ancestor");
-        RuntimeHelpers.RunClassConstructor(typeof(ProbeBase).TypeHandle);
-        if (!CombatJitPlan.IsInitialized(typeof(ProbeChild)) || _initializations != 1)
-            throw new InvalidOperationException("Probe missed completed initialization");
-        try { RuntimeHelpers.RunClassConstructor(typeof(FailedProbe).TypeHandle); }
-        catch (TypeInitializationException e) when (e.InnerException is InvalidOperationException) { }
-        if (CombatJitPlan.IsInitialized(typeof(FailedProbe))) throw new InvalidOperationException("Accepted failed .cctor");
-
-        // No Godot scene or ModelDb exists in this host. Do not execute any
-        // game .cctor to manufacture the menu boundary. Android checks that path.
-        var plan = new CombatJitPlan();
-        _ = plan.Discover(game, patched, null).Last();
-        if (plan.MainDispatchers != 0) throw new InvalidOperationException("Main dispatch without a menu");
-        for (int i = 0; i < plan.ForegroundCount; i++)
-            if (!plan.CompileForeground(i)) throw new InvalidOperationException("Foreground warmup failed");
-        // The same cold module is requested from ordinary foreground execution
-        // and a dedicated compiler. No card methods are invoked. Join only in the test.
-        var foreground = entries.Where(m => m.Name == "OnPlay" && !patched.Contains(m.MetadataToken) &&
-            FirstRunJitProfile.IsSafeMethod(m, game))
-            .Select(m => m.MethodHandle).ToArray();
-        var worker = plan.StartBackground();
-        int requested = 0;
-        foreach (var handle in foreground)
+        if (!CombatJitPlan.Supported()) throw new InvalidOperationException("Requires the source-built Mono runtime");
+        var method = typeof(Probe).GetMethod("Read").MethodHandle;
+        var profile = new LearnedJitProfile(path, "sample");
+        profile.Begin(method);
+        bool ok = false;
+        var thread = new Thread(() =>
         {
-            if (!worker.IsAlive) break;
-            if (handle.GetFunctionPointer() == IntPtr.Zero) throw new InvalidOperationException("Null foreground entry");
+            ok = CombatJitPlan.Compile(method) && CombatJitPlan.Compile(method) &&
+                CombatJitPlan.Compile(typeof(Probe).GetConstructors()[0].MethodHandle) &&
+                CombatJitPlan.Compile(typeof(FailedProbe).GetMethod("Read").MethodHandle) &&
+                !CombatJitPlan.Compile(typeof(Probe).TypeInitializer.MethodHandle);
+        });
+        thread.Start();
+        thread.Join();
+        if (!ok || _initializations != 0) throw new InvalidOperationException("Background JIT ran an initializer");
+        if (InvokeProbe() != 5 || _initializations != 3 || _initThread != Environment.CurrentManagedThreadId || InvokeProbe() != 5)
+            throw new InvalidOperationException("Lazy initialization did not run once on first use");
+        try { InvokeFailed(); throw new InvalidOperationException("Suppressed failing initializer"); }
+        catch (TypeInitializationException e) when (e.InnerException is InvalidOperationException) { }
+        var foreground = typeof(Program).GetMethod(nameof(ForegroundOnly), Declared);
+        _ = foreground.MethodHandle.GetFunctionPointer();
+        // The persistence helper is part of this same test assembly. Its first
+        // invocation can itself produce samples, unlike the separate game DLL.
+        int count = profile.Drain();
+        if (profile.Drain() != 0) throw new InvalidOperationException("JIT samples replayed after draining");
+        profile.Save(count);
+        int cold = profile.Cost(foreground.MetadataToken), warm = profile.Cost(typeof(Probe).GetMethod("Read").MetadataToken);
+        if (cold == 0 || warm != 0)
+            throw new InvalidOperationException($"JIT sampling did not isolate main-thread misses: {count} samples cold={cold} warm={warm}");
+
+        var replay = new LearnedJitProfile(path, "sample");
+        if (replay.Load() != "loaded" || replay.Cost(foreground.MetadataToken) != cold)
+            throw new InvalidOperationException("Native miss failed to round trip");
+        var plan = new CombatJitPlan(game, patched);
+        plan.Discover();
+        var workers = plan.StartBackground();
+        int requested = 0;
+        foreach (var type in game.GetTypes().Where(t => t.Namespace == Core + "Models.Cards" && t.TypeInitializer == null))
+        {
+            var play = type.GetMethod("OnPlay", Declared);
+            if (play == null || patched.Contains(play.MetadataToken) || !FirstRunJitProfile.IsSafeMethod(play, game)) continue;
+            if (play.MethodHandle.GetFunctionPointer() == IntPtr.Zero) throw new InvalidOperationException("Null foreground entry");
             requested++;
         }
-        if (!worker.Join(TimeSpan.FromSeconds(60))) throw new TimeoutException("Background JIT did not finish");
-        if (requested == 0 || plan.BackgroundCompiled != plan.Count - plan.ForegroundCount)
-            throw new InvalidOperationException($"Concurrent compilation incomplete: foreground={requested}, background={plan.BackgroundCompiled}");
-        Console.WriteLine($"Mono concurrent JIT ok: foreground={requested}, background={plan.BackgroundCompiled}");
+        Join(workers);
+        int startup = plan.BackgroundAttempted;
+        if (requested == 0 || startup != plan.StartupBudget || plan.BackgroundCompiled != startup)
+            throw new InvalidOperationException($"Concurrent JIT failed: attempted={startup}, compiled={plan.BackgroundCompiled}");
+        var room = new HashSet<Type> { game.GetType(Core + "Models.Cards.Bash", true),
+            game.GetType(Core + "Models.Powers.ShrinkPower", true), game.GetType(Core + "Models.Orbs.LightningOrb", true) };
+        var start = Stopwatch.GetTimestamp();
+        var resumed = plan.EnqueueOwners(room, true);
+        double roomMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        Join(resumed);
+        int targeted = plan.BackgroundAttempted - startup;
+        if (targeted <= 0 || targeted > CombatJitPlan.RoomBudget || plan.ScannedOwners != room.Count)
+            throw new InvalidOperationException("Room selection failed after startup exhausted");
+        for (int i = 0; i < 6; i++)
+            if (plan.EnqueueOwners(room, true).Length != 0) throw new InvalidOperationException("Room owner rescanned");
+        var pool = game.GetTypes().Where(t => t.Namespace == Core + "Models.Cards" && !t.IsNested).Take(124).ToHashSet();
+        start = Stopwatch.GetTimestamp();
+        var poolWorkers = plan.EnqueueOwners(pool, false);
+        double poolMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        Join(poolWorkers);
+        int broad = plan.BackgroundAttempted - startup - targeted;
+        if (broad != CombatJitPlan.PoolBudget || plan.BackgroundCompiled != plan.BackgroundAttempted)
+            throw new InvalidOperationException($"Pool budget or compile failed: {broad}, compiled={plan.BackgroundCompiled}");
+        var cap = new CombatJitPlan(game, patched, startupBudget: 128, totalBudget: 512);
+        cap.Discover();
+        var first = cap.StartBackground();
+        var during = cap.EnqueueOwners(pool, false);
+        var last = cap.EnqueueOwners(room, true);
+        Join(first); Join(during); Join(last);
+        if (cap.BackgroundAttempted != cap.TotalBudget || cap.BackgroundCompiled != cap.TotalBudget || cap.ScannedOwners != 0 ||
+            cap.TryTake(out _) || cap.EnqueueOwners(pool, false).Length != 0 || cap.StartBackground().Length != 0)
+            throw new InvalidOperationException("Concurrent ceiling leaked pending work or owner state");
+        Console.WriteLine($"Mono JIT ok: foreground={requested}, startup={startup}, room={targeted}, pool={broad}, cap={cap.BackgroundAttempted}/{cap.TotalBudget}, room_submit_ms={roomMs:F3}, pool_submit_ms={poolMs:F3}");
     }
 }

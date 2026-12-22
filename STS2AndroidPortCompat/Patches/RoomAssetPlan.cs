@@ -9,15 +9,22 @@ using MegaCrit.Sts2.Core.Models.Orbs;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Ftue;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
 using MegaCrit.Sts2.Core.Nodes.Orbs;
+using MegaCrit.Sts2.Core.Nodes.Relics;
+using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
+using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
 
 namespace STS2Mobile.Patches;
 
@@ -59,19 +66,6 @@ internal sealed class RoomAssetPlan
         "res://scenes/combat/combat_start_banner.tscn",
         "res://scenes/combat/player_turn_banner.tscn",
         "res://scenes/combat/enemy_turn_banner.tscn",
-        "res://scenes/vfx/hit_spark_vfx.tscn",
-        "res://scenes/vfx/vfx_damage_num.tscn",
-        "res://scenes/vfx/vfx_attack_slash.tscn",
-        "res://scenes/vfx/vfx_attack_blunt.tscn",
-        "res://scenes/vfx/vfx_block.tscn",
-        "res://scenes/vfx/block_spark_vfx.tscn",
-        "res://scenes/vfx/vfx_block_broken.tscn",
-        "res://scenes/vfx/power_applied_vfx.tscn",
-        "res://scenes/vfx/power_removed_vfx.tscn",
-        "res://scenes/vfx/power_flash_vfx.tscn",
-        "res://scenes/vfx/vfx_card_fly.tscn",
-        "res://scenes/vfx/vfx_card_shuffle_fly.tscn",
-        "res://scenes/vfx/vfx_card_power_fly.tscn",
         "res://scenes/screens/rewards_screen.tscn",
         "res://scenes/rewards/reward_button.tscn",
         "res://scenes/screens/card_selection/card_reward_selection_screen.tscn",
@@ -93,6 +87,12 @@ internal sealed class RoomAssetPlan
         var plan = new RoomAssetPlan();
         if (!Stock(state)) return plan;
         plan.Shared.Add("res://scenes/ui/card_hover_tip.tscn");
+        if (room == null || room is MapRoom or EventRoom)
+            plan.AddTutorial(plan.Shared, "map_select_ftue", typeof(NMapSelectFtue));
+        // Relic pickups can open these selectors even outside an event, before
+        // the acquired model appears in the next room's player snapshot.
+        plan.Shared.Add("res://scenes/screens/card_selection/deck_transform_select_screen.tscn");
+        if (PreloadPolicy.VfxEnabled) plan.Shared.Add("res://scenes/vfx/vfx_card_enchant.tscn");
         plan.Shared.Add("res://scenes/screens/game_over_screen/score_line.tscn");
         plan.Shared.Add("res://images/ui/game_over_screen/score_floor.png");
         plan.Shared.Add("res://images/ui/game_over_screen/score_gold.png");
@@ -101,8 +101,15 @@ internal sealed class RoomAssetPlan
             if (Stock(player)) plan.AddPlayer(player);
         foreach (Type power in CommonPowers) plan.AddPower(plan.Shared, power);
         plan.Shared.UnionWith(Common);
+        if (PreloadPolicy.VfxEnabled) plan.Shared.UnionWith(WarmAssetPolicy.CombatEffects);
         plan.Types.Add(typeof(NCard));
         plan.Types.Add(typeof(NHoverTipSet));
+        plan.Types.Add(typeof(NHoverTipCardContainer));
+        plan.Types.Add(typeof(NRelic));
+        plan.Types.Add(typeof(NRelicInventoryHolder));
+        plan.Types.Add(typeof(NDeckTransformSelectScreen));
+        plan.Types.Add(typeof(NCardRewardAlternativeButton));
+        if (PreloadPolicy.VfxEnabled) plan.Types.Add(typeof(NCardEnchantVfx));
         plan.Types.Add(typeof(NRewardsScreen));
         plan.Types.Add(typeof(NRewardButton));
         plan.Types.Add(typeof(NCardRewardSelectionScreen));
@@ -113,6 +120,15 @@ internal sealed class RoomAssetPlan
     }
 
     private static bool Stock(object value) => value?.GetType().Assembly == typeof(ModelDb).Assembly;
+
+    private void AddTutorial(HashSet<string> paths, string id, Type owner)
+    {
+        // SeenFtue is a read-only progress lookup and also respects disabled
+        // tutorials. Never create the modal or mark it seen while preparing.
+        if (SaveManager.Instance.SeenFtue(id)) return;
+        paths.Add($"res://scenes/ftue/{id}.tscn");
+        Types.Add(owner);
+    }
 
     private static void AddPaths(HashSet<string> paths, IEnumerable<string> candidates)
     {
@@ -145,6 +161,8 @@ internal sealed class RoomAssetPlan
     private bool Register(AbstractModel model, HashSet<string> paths)
     {
         if (!Stock(model) || !Types.Add(model.GetType())) return false;
+        if (PreloadPolicy.VfxEnabled) WarmAssetPolicy.AddModelEffects(paths, model.Id?.Entry);
+        if (paths == Shared && FirstRunCodeWarmup.UsesOrbs(model.GetType())) AddBaseOrbs();
         if (FirstRunCodeWarmup.RelatedPowers(model.GetType()) is { } powers)
             foreach (Type power in powers) AddPower(paths, power);
         return true;
@@ -155,9 +173,7 @@ internal sealed class RoomAssetPlan
         if (type.Assembly != typeof(ModelDb).Assembly || !Types.Add(type)) return;
         // ResolvedBigIconPath probes disk and mutates the model's cached choice.
         if (Slug(ModelDb.GetId(type)) is not { } id) return;
-        paths.Add($"res://images/powers/{id}.png");
-        paths.Add($"res://images/atlases/power_atlas.sprites/{id}.tres");
-        paths.Add($"res://images/powers/beta/{id}.png");
+        WarmAssetPolicy.AddPowerAssets(paths, id, PreloadPolicy.VfxEnabled);
     }
 
     private void AddPlayer(Player player)
@@ -171,22 +187,27 @@ internal sealed class RoomAssetPlan
             switch (name)
             {
                 case "defect":
+                    AddPower(Shared, typeof(EchoFormPower));
                     AddBaseOrbs();
                     AddPower(Shared, typeof(BufferPower));
                     break;
                 case "necrobinder":
+                    AddPower(Shared, typeof(ReaperFormPower));
                     Types.Add(typeof(Osty));
                     AddPower(Shared, typeof(DoomPower));
                     break;
                 case "silent":
+                    AddPower(Shared, typeof(SerpentFormPower));
                     Shared.Add("res://scenes/vfx/vfx_shiv_throw.tscn");
                     AddPower(Shared, typeof(PoisonPower));
                     break;
                 case "regent":
+                    AddPower(Shared, typeof(VoidFormPower));
                     Shared.Add("res://scenes/vfx/vfx_starry_impact.tscn");
                     AddPower(Shared, typeof(StarNextTurnPower));
                     break;
                 case "ironclad":
+                    AddPower(Shared, typeof(DemonFormPower));
                     Shared.Add("res://scenes/vfx/vfx_heavy_blunt.tscn");
                     Shared.Add("res://scenes/vfx/vfx_bloody_impact.tscn");
                     break;
@@ -226,7 +247,7 @@ internal sealed class RoomAssetPlan
             if (!Register(relic, Shared) || Slug(relic.Id) is not { } id) continue;
             // Some IconBaseName overrides inspect the owner or roll a random character.
             if (id == "yummy_cookie") id += name == "necrobinder" ? "_necro" : "_" + name;
-            if (id is "cracked_core" or "infused_core" or "symbiotic_virus") AddBaseOrbs();
+            if (id is "cracked_core" or "infused_core" or "symbiotic_virus" or "runic_capacitor") AddBaseOrbs();
             Shared.Add($"res://images/atlases/relic_atlas.sprites/{id}.tres");
             Shared.Add($"res://images/atlases/relic_outline_atlas.sprites/{id}.tres");
             Shared.Add($"res://images/relics/{id}.png");
@@ -282,6 +303,13 @@ internal sealed class RoomAssetPlan
     private void AddRoom(IRunState state, AbstractRoom room)
     {
         Types.Add(room.GetType());
+        if (room is CombatRoom or EventRoom or TreasureRoom or RestSiteRoom)
+        {
+            AddTutorial(Shared, "obtain_relic_ftue", typeof(NRelicRewardFtue));
+            AddTutorial(Shared, "power_card_ftue", typeof(NPowerCardFtue));
+        }
+        if (room is not MapRoom)
+            AddTutorial(Shared, "obtain_potion_ftue", typeof(NObtainPotionFtue));
         switch (room)
         {
             case CombatRoom combat:
@@ -294,6 +322,9 @@ internal sealed class RoomAssetPlan
                 break;
             case MerchantRoom:
                 Types.Add(typeof(NMerchantRoom));
+                Types.Add(typeof(NMerchantInventory));
+                Types.Add(typeof(NMerchantSlot));
+                AddTutorial(Local, "merchant_ftue", typeof(NMerchantFtue));
 #if STS2_TARGET_1130
                 if (state.GameMode == GameMode.Blitz)
                 {
@@ -307,14 +338,19 @@ internal sealed class RoomAssetPlan
 #else
                 Local.Add("res://scenes/rooms/merchant_room.tscn");
 #endif
-                Local.Add("res://scenes/merchant/merchant_inventory.tscn");
-                Local.Add("res://scenes/merchant/merchant_card.tscn");
-                Local.Add("res://scenes/merchant/merchant_relic.tscn");
-                Local.Add("res://scenes/merchant/merchant_potion.tscn");
-                Local.Add("res://scenes/merchant/merchant_card_removal.tscn");
+                // The room already owns its inventory and slot subscenes.
+                // The purchase flow uses the deck picker via AssetCache.
+                Types.Add(typeof(NMerchantCard));
+                Types.Add(typeof(NMerchantRelic));
+                Types.Add(typeof(NMerchantPotion));
+                Types.Add(typeof(NMerchantCardRemoval));
+                Types.Add(typeof(NDeckCardSelectScreen));
+                Local.Add("res://scenes/screens/card_selection/deck_card_select_screen.tscn");
                 break;
             case TreasureRoom:
                 Types.Add(typeof(NTreasureRoom));
+                Types.Add(typeof(NTreasureRoomRelicCollection));
+                Types.Add(typeof(NTreasureRoomRelicHolder));
                 Local.Add("res://scenes/rooms/treasure_room.tscn");
                 Local.Add("res://scenes/rooms/treasure_room/chest.tscn");
                 Local.Add("res://scenes/ui/treasure_relic_holder.tscn");
@@ -322,6 +358,10 @@ internal sealed class RoomAssetPlan
                 break;
             case RestSiteRoom:
                 Types.Add(typeof(NRestSiteRoom));
+                Types.Add(typeof(NRestSiteButton));
+                Types.Add(typeof(NRestSiteCharacter));
+                Types.Add(typeof(NDeckUpgradeSelectScreen));
+                AddTutorial(Local, "rest_site_ftue", typeof(NRestSiteFtue));
                 Local.Add("res://scenes/rooms/rest_site_room.tscn");
                 Local.Add("res://scenes/rest_site/rest_site_button.tscn");
                 if (Stock(state.Act)) AddPath(Local, state.Act.RestSiteBackgroundPath);
@@ -375,6 +415,12 @@ internal sealed class RoomAssetPlan
         Types.Add(typeof(NEnergyCounter));
         Types.Add(typeof(NIntent));
         Types.Add(typeof(NPower));
+        Types.Add(typeof(NThoughtBubbleVfx));
+        AddTutorial(Local, "cannot_play_card_ftue", typeof(NCannotPlayCardFtue));
+        AddTutorial(Local, "combat_rules_ftue", typeof(NCombatRulesFtue));
+        AddTutorial(Local, "can_play_cards_ftue", typeof(NCanPlayCardsFtue));
+        AddTutorial(Local, "shuffle_ftue", typeof(NShuffleFtue));
+        AddTutorial(Local, "combat_reward_ftue", typeof(NCombatRewardFtue));
         // Prefer the actual lineup, then the encounter's declarative superset
         // (e.g. LivingFogNormal also declares GasBomb). Never roll a formation.
         foreach (var enemy in combat.Enemies)
@@ -451,7 +497,6 @@ internal sealed class RoomAssetPlan
             case CeremonialBeast:
                 Local.Add("res://scenes/vfx/vfx_line_burst.tscn");
                 Local.Add("res://scenes/vfx/whole_screen/horizontal_lines_vfx.tscn");
-                Local.Add("res://scenes/vfx/spike_splash_vfx.tscn");
                 break;
             case SlumberingBeetle or LagavulinMatriarch:
                 Local.Add("res://scenes/vfx/vfx_sleeping.tscn");

@@ -2,14 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
+using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Nodes.Combat;
-using MegaCrit.Sts2.Core.Nodes.Rooms;
-#if STS2_TARGET_1130
+using STS2Mobile.Android;
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 #endif
 
@@ -18,22 +20,14 @@ namespace STS2Mobile.Patches;
 internal static class FirstRunCodeWarmup
 {
     private static CombatJitPlan _activePlan;
-    private static readonly HashSet<Type> Ready = new();
-    private static readonly Dictionary<Type, HashSet<Type>> ModelPowers = new();
-    private static bool _probe, _scanning, _requested;
-    private static int _rooms;
+    private static LearnedJitProfile _profile;
+    private static readonly ModelWarmupDependencies Dependencies = new(typeof(PowerModel), typeof(OrbCmd));
 
     internal static void Install(Harmony harmony)
     {
         if (!CombatJitPlan.Supported()) return;
-        // The game has already materialized the chosen characters here. Don't
-        // consume the caller's IEnumerable twice or wait for cache misses.
         PatchHelper.Patch(harmony, typeof(PreloadManager), "LoadAssetSets",
             prefix: PatchHelper.Method(typeof(FirstRunCodeWarmup), nameof(AssetSetPrefix)));
-        PatchHelper.Patch(harmony, typeof(NCombatRoom), "_Ready",
-            postfix: PatchHelper.Method(typeof(FirstRunCodeWarmup), nameof(CombatReady)));
-        PatchHelper.Patch(harmony, typeof(NPlayerHand), "OnCombatEnded",
-            postfix: PatchHelper.Method(typeof(FirstRunCodeWarmup), nameof(AfterCombat)));
     }
 
     private static HashSet<int> PatchedTokens(Assembly assembly)
@@ -45,130 +39,88 @@ internal static class FirstRunCodeWarmup
         return patched;
     }
 
-    internal static async Task<CombatJitPlan> PrepareAsync(AndroidStartupLoadingScreen screen, bool menuAndModelsReady)
+    internal static async Task StartAsync(AndroidStartupLoadingScreen screen, Func<string> contentContext)
     {
+        if (_activePlan != null) return;
         if (!CombatJitPlan.Supported())
         {
-            PatchHelper.Log("Combat JIT skipped: paired Mono VM unavailable.");
-            return null;
+            PatchHelper.Log("Combat JIT skipped: paired compile-only Mono VM unavailable.");
+            return;
         }
 
         var assembly = typeof(AssetLoadingSession).Assembly;
-        var tree = (SceneTree)Engine.GetMainLoop();
-        var plan = new CombatJitPlan();
+        CombatJitPlan plan;
         ulong start = Time.GetTicksUsec();
         try
         {
-            // Deferred PatchAll jobs and main menu compatibility hooks have
-            // already run. Do not resolve patches from a compiler thread.
+            // Harmony ownership and all game/scene access stay on this thread.
             var patched = PatchedTokens(assembly);
-            Ready.Clear();
-            ModelPowers.Clear();
-            _probe = false;
-            if (menuAndModelsReady)
+            if (PreloadPolicy.LearningEnabled)
             {
                 try
                 {
-                    foreach (Type root in FirstRunJitProfile.MenuBases(assembly, typeof(GodotObject).Assembly))
-                        if (CombatJitPlan.IsInitialized(root)) Ready.Add(root);
-                    _probe = true;
+                    _profile = new LearnedJitProfile(Path.Combine(AppPaths.DataDir, "launcher", "preload-jit.json"), contentContext());
+                    string status = await Task.Run(_profile.Load);
+                    PatchHelper.Log($"Combat JIT profile: {status} entries={_profile.Count}");
                 }
-                catch (EntryPointNotFoundException)
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
                 {
-                    PatchHelper.Log("Combat JIT: older Mono has no initialization probe; using strict owner checks.");
+                    PatchHelper.Log($"Combat JIT profile ignored: {error.Message}");
                 }
             }
-            PatchHelper.Log($"Combat JIT boundary: menu_and_models_ready={menuAndModelsReady} initialized_bases={string.Join(",", Ready)}");
-            using var scan = plan.Discover(assembly, patched, Ready, indexPowers: IndexPowers).GetEnumerator();
-            while (true)
+
+            screen?.SetStatus("Preparing combat code...", "Indexing core methods", 0f);
+            var profile = _profile;
+            plan = await Task.Run(() =>
             {
-                ulong slice = Time.GetTicksUsec();
-                bool pending;
-                using (FrameTrace.Measure("jit.discover"))
-                    while ((pending = scan.MoveNext()) && ((scan.Current & 15) != 0 || Time.GetTicksUsec() - slice < 8000)) { }
-                if (!pending) break;
-                screen?.SetStatus("Preparing combat code...", $"{scan.Current} methods checked", 0.96f);
-                await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-            }
-            if (_probe) QueueCompat(plan);
+                var result = new CombatJitPlan(assembly, patched);
+                result.Discover(profile);
+                return result;
+            });
+            if (plan.Count == 0) return;
+            QueueCompat(plan);
         }
-        catch (Exception error) when (error is TypeLoadException or ReflectionTypeLoadException or System.IO.FileNotFoundException
-            or System.IO.FileLoadException or BadImageFormatException or NotSupportedException or ArgumentException or InvalidOperationException)
+        catch (Exception error) when (error is TypeLoadException or ReflectionTypeLoadException or FileNotFoundException
+            or FileLoadException or BadImageFormatException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
             PatchHelper.Log($"Combat JIT discovery skipped: {error.Message}");
-            return null;
+            return;
         }
 
-        // Spend only a bounded number of startup swap gaps on first-use code.
-        // No wait for a background compiler or reliance on a successful swap.
-        int next = 0, compiled = 0, mainDispatchersCompiled = 0;
-        void Slice(long budget)
-        {
-            using var trace = FrameTrace.Measure("jit.foreground");
-            ulong deadline = Time.GetTicksUsec() + (ulong)budget;
-            while (next < plan.ForegroundCount && Time.GetTicksUsec() < deadline)
-            {
-                int index = next++;
-                if (!plan.CompileForeground(index)) continue;
-                compiled++;
-                if (index < plan.MainDispatchers) mainDispatchersCompiled++;
-            }
-        }
-        var engine = Engine.GetSingleton("Engine");
-        using var offer = new StringName("_sts2_offer_after_swap");
-        using var work = Variant.From(Callable.From<long>(Slice));
-        while (next < plan.ForegroundCount)
-        {
-            int before = next;
-            if (engine.HasMethod(offer))
-            {
-                using var queued = engine.Call(offer, work);
-                if (queued.AsBool()) await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-            }
-            if (before != next) continue;
-            Slice(2000);
-            await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-        }
-#if STS2_TARGET_1130
-        // Only reuse already frozen metadata. Never serialize a synthetic run.
+        _activePlan = plan;
+        var workers = plan.StartBackground();
+        PatchHelper.Log($"Combat JIT plan: discovered={plan.Count} startup_budget={plan.StartupBudget} total_budget={plan.TotalBudget} workers={workers.Length} {plan.Coverage} elapsed_ms={(Time.GetTicksUsec() - start) / 1000}");
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+        // Do not freeze the game's resolver or run a synthetic save. Mods may
+        // still attach converters while the options are writable.
         if (JsonSerializationUtility.Options.IsReadOnly)
         {
-            try { _ = JsonSerializationUtility.GetTypeInfo<SerializableRun>(); }
-            catch (Exception error) when (error is NotSupportedException or InvalidOperationException)
-            {
-                PatchHelper.Log($"Run save metadata warmup skipped: {error.Message}");
-            }
+            WarmMetadata<RunHistory>();
+            WarmMetadata<SerializableRun>();
         }
+        else PatchHelper.Log("Combat JIT save metadata skipped: mutable options.");
 #endif
-        PatchHelper.Log($"Combat JIT plan: foreground={compiled}/{next} background={plan.Count - next} {plan.Coverage} main_dispatchers_compiled={mainDispatchersCompiled} patched={plan.Patched} elapsed_ms={(Time.GetTicksUsec() - start) / 1000}");
-        return plan.Count > next ? plan : null;
     }
 
-    // The power applied by e.g. a strike need not share its name or namespace.
-    // Read actual generic calls during budgeted discovery, not during the click.
-    private static void IndexPowers(MethodInfo body)
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+    private static void WarmMetadata<T>()
     {
-        Type owner = FirstRunJitProfile.Root(body.DeclaringType);
-        if (!owner.IsSubclassOf(typeof(AbstractModel))) return;
-        foreach (var instruction in PatchProcessor.ReadMethodBody(body))
+        try { _ = JsonSerializationUtility.GetTypeInfo<T>(); }
+        catch (Exception error) when (error is NotSupportedException or InvalidOperationException)
         {
-            if (instruction.Value is not MethodInfo { IsGenericMethod: true } call || call.Module != body.Module ||
-                call.GetGenericArguments() is not [Type power] || power.Module != body.Module ||
-                !power.IsSubclassOf(typeof(PowerModel))) continue;
-            if (!ModelPowers.TryGetValue(owner, out var powers)) ModelPowers.Add(owner, powers = new HashSet<Type>());
-            powers.Add(power);
+            PatchHelper.Log($"{typeof(T).Name} metadata warmup skipped: {error.Message}");
         }
     }
+#endif
 
-    internal static HashSet<Type> RelatedPowers(Type owner) => ModelPowers.GetValueOrDefault(owner);
+    internal static HashSet<Type> RelatedPowers(Type owner) => Dependencies.For(owner).Powers;
+    internal static bool UsesOrbs(Type owner) => Dependencies.For(owner).UsesOrbs;
 
     internal static void Prioritize(HashSet<Type> owners)
     {
-        if (_activePlan == null || owners.Count == 0) return;
+        if (_activePlan == null || _activePlan.Exhausted || owners.Count == 0) return;
         using var trace = FrameTrace.Measure("jit.select");
-        int promoted = _activePlan.Promote(owners);
-        if (promoted != 0) PatchHelper.Log($"Combat JIT priority: phase=targeted types={owners.Count} promoted={promoted}");
-        ScheduleScan();
+        _activePlan.EnqueueOwners(owners, room: true);
     }
 
     private static void QueueCompat(CombatJitPlan plan)
@@ -180,7 +132,6 @@ internal static class FirstRunCodeWarmup
             typeof(CombatVfxPoolPatches), typeof(IntentAnimationPatches), typeof(AndroidInputCompatPatches),
             typeof(CardHotPathPatches), typeof(MobileHandLayoutPatches), typeof(IdleFramePacingPatches) })
         {
-            if (!CombatJitPlan.IsInitialized(owner)) continue;
             foreach (MethodInfo method in owner.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public |
                 BindingFlags.NonPublic | BindingFlags.Static))
             {
@@ -193,59 +144,36 @@ internal static class FirstRunCodeWarmup
         PatchHelper.Log($"Combat JIT STS2Mobile: queued={queued}");
     }
 
-    internal static void Start(CombatJitPlan plan)
-    {
-        _activePlan = plan;
-        plan.StartBackground();
-        ScheduleScan();
-    }
-
-    private static void AfterCombat()
-    {
-        if (_rooms <= 2) ScheduleScan();
-    }
-
-    private static void CombatReady()
-    {
-        if (_rooms++ < 2) ScheduleScan();
-    }
-
     private static void AssetSetPrefix(string __0)
     {
         var plan = _activePlan;
-        if (plan == null || string.IsNullOrEmpty(__0)) return;
+        if (plan == null || plan.Exhausted || string.IsNullOrEmpty(__0)) return;
         const string characters = "characters=", chapter = "Act=";
         bool run = __0.StartsWith(characters, StringComparison.Ordinal);
         if (!run && !__0.StartsWith(chapter, StringComparison.Ordinal)) return;
         try
         {
-            if (plan.HasPendingModels)
+            using var trace = FrameTrace.Measure("jit.select", run ? "characters" : "act");
+            var owners = new HashSet<Type>();
+            if (run)
             {
-                var owners = new HashSet<Type>();
-                if (run)
+                string[] ids = __0[characters.Length..].Split(',');
+                foreach (var model in ModelDb.AllCharacters)
                 {
-                    string[] ids = __0[characters.Length..].Split(',');
-                    foreach (var model in ModelDb.AllCharacters)
-                    {
-                        if (model.GetType().Assembly != typeof(CharacterModel).Assembly || Array.IndexOf(ids, model.Id.Entry) < 0) continue;
-                        foreach (CardModel card in model.CardPool.AllCards)
-                        {
-                            Type type = card.GetType();
-                            owners.Add(type);
-                            if (ModelPowers.TryGetValue(type, out var powers)) owners.UnionWith(powers);
-                        }
-                    }
+                    if (model.GetType().Assembly != typeof(CharacterModel).Assembly || Array.IndexOf(ids, model.Id.Entry) < 0) continue;
+                    foreach (CardModel card in model.CardPool.AllCards)
+                        if (card.GetType().Assembly == typeof(CardModel).Assembly) owners.Add(card.GetType());
                 }
-                else
-                {
-                    foreach (var act in ModelDb.Acts)
-                        if (act.GetType().Assembly == typeof(ActModel).Assembly && __0.AsSpan(chapter.Length).SequenceEqual(act.Id.Entry))
-                            foreach (var monster in act.AllMonsters) owners.Add(monster.GetType());
-                }
-                int promoted = plan.Promote(owners, pool: true);
-                PatchHelper.Log($"Combat JIT priority: phase={(run ? "run" : "act")} types={owners.Count} promoted={promoted}");
             }
-            ScheduleScan();
+            else
+            {
+                foreach (var act in ModelDb.Acts)
+                    if (act.GetType().Assembly == typeof(ActModel).Assembly && __0.AsSpan(chapter.Length).SequenceEqual(act.Id.Entry))
+                        foreach (var monster in act.AllMonsters)
+                            if (monster.GetType().Assembly == typeof(MonsterModel).Assembly) owners.Add(monster.GetType());
+            }
+
+            plan.EnqueueOwners(owners, room: false);
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or TypeLoadException or MissingMemberException)
         {
@@ -253,69 +181,36 @@ internal static class FirstRunCodeWarmup
         }
     }
 
-    private static void ScheduleScan()
+    internal static void BeginLearning()
     {
-        if (!_probe || _activePlan == null || _activePlan.Deferred.Count == 0) return;
-        _requested = true;
-        if (!_scanning) _ = ScanAsync(_activePlan);
+        if (_activePlan == null || _profile == null) return;
+        _ = LearnAsync(_profile, _activePlan.GameAnchor);
     }
 
-    private static bool Admit(Type type)
+    private static async Task LearnAsync(LearnedJitProfile profile, RuntimeMethodHandle anchor)
     {
-        for (Type owner = type; owner != null; owner = owner.DeclaringType)
-        {
-            if (Ready.Contains(owner)) continue;
-            if (!CombatJitPlan.IsInitialized(owner)) return false;
-            for (Type current = owner; current != null; current = current.BaseType)
-                if (current.TypeInitializer != null) Ready.Add(current);
-        }
-        return FirstRunJitProfile.SafeOwners(type, type.Module, Ready) != FirstRunJitProfile.Group.Unsafe;
-    }
-
-    private static async Task ScanAsync(CombatJitPlan plan)
-    {
-        _scanning = true;
         try
         {
             var tree = (SceneTree)Engine.GetMainLoop();
-            Assembly game = typeof(AssetLoadingSession).Assembly;
-            var admitted = new List<Type>();
-            while (_requested)
+            profile.Begin(anchor);
+            bool logged = false;
+            while (GodotObject.IsInstanceValid(tree))
             {
-                _requested = false;
-                await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-                admitted.Clear();
-                var pending = plan.Deferred;
-                ulong slice = Time.GetTicksUsec();
-                for (int i = pending.Count - 1; i >= 0; i--)
+                var timer = tree.CreateTimer(5, ignoreTimeScale: true);
+                await tree.ToSignal(timer, SceneTreeTimer.SignalName.Timeout);
+                int count = profile.Drain();
+                if (count == 0) continue;
+                bool saved = await Task.Run(() => profile.Save(count));
+                if (saved && !logged)
                 {
-                    if (Admit(pending[i]))
-                    {
-                        admitted.Add(pending[i]);
-                        pending[i] = pending[^1];
-                        pending.RemoveAt(pending.Count - 1);
-                    }
-                    if ((i & 15) != 0 || Time.GetTicksUsec() - slice < 800) continue;
-                    await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-                    slice = Time.GetTicksUsec();
+                    PatchHelper.Log($"Combat JIT profile saved: samples={count} entries={profile.Count}");
+                    logged = true;
                 }
-                if (admitted.Count == 0) continue;
-                int before = plan.Count;
-                foreach (int scanned in plan.Discover(game, PatchedTokens(game), Ready, admitted))
-                {
-                    if ((scanned & 15) != 0 || Time.GetTicksUsec() - slice < 800) continue;
-                    await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-                    slice = Time.GetTicksUsec();
-                }
-                plan.StartBackground();
-                PatchHelper.Log($"Combat JIT incremental: owners={admitted.Count} queued={plan.Count - before} deferred={pending.Count}");
             }
         }
-        catch (Exception error) when (error is TypeLoadException or ReflectionTypeLoadException or FileNotFoundException
-            or FileLoadException or BadImageFormatException or NotSupportedException or ArgumentException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or EntryPointNotFoundException)
         {
-            PatchHelper.Log($"Combat JIT incremental scan skipped: {error.Message}");
+            PatchHelper.Log($"Combat JIT learning stopped: {error.Message}");
         }
-        finally { _scanning = false; }
     }
 }

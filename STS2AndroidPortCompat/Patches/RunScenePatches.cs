@@ -31,6 +31,7 @@ internal static class RunScenePatches
     private static MethodInfo _stackReady;
     private static MethodInfo _settingsReady;
     private static MethodInfo _getSubmenu;
+    private static MethodInfo _menuReady, _menuGet, _menuGeneric;
 
     internal static void Apply(Harmony harmony)
     {
@@ -61,6 +62,15 @@ internal static class RunScenePatches
             _getSubmenu = AccessTools.DeclaredMethod(typeof(NRunSubmenuStack), "GetSubmenuType", new[] { typeof(Type) });
             if (!Modified(_stackReady))
                 _harmony.Patch(_stackReady, prefix: new HarmonyMethod(typeof(RunScenePatches), nameof(ShouldPrebuildSettings)));
+            if (PreloadPolicy.Optimized && PerformanceGameBuild.Series(typeof(NGame).Assembly) >= 111)
+            {
+                var menu = typeof(NMainMenuSubmenuStack);
+                _menuReady = AccessTools.DeclaredMethod(menu, "_Ready");
+                _menuGet = AccessTools.DeclaredMethod(menu, "GetSubmenuType", [typeof(Type)]);
+                _menuGeneric = AccessTools.DeclaredMethod(menu, "GetSubmenuType", Type.EmptyTypes);
+                if (CanDeferMenuSettings())
+                    _harmony.Patch(_menuReady, transpiler: new HarmonyMethod(typeof(RunScenePatches), nameof(LazySettings)));
+            }
 
             var wait = AccessTools.DeclaredMethod(typeof(CombatManager), "WaitForPreviousTurnLoopToFinish");
             if (!Modified(wait) && wait.ReturnType == typeof(Task))
@@ -85,6 +95,29 @@ internal static class RunScenePatches
     private static bool ShouldPrebuildSettings(NRunSubmenuStack __instance) =>
         RunManager.Instance.NetService?.Type != NetGameType.Singleplayer ||
         NRun.Instance?.IsAncestorOf(__instance) != true || Modified(_stackReady) || Modified(_getSubmenu) || Modified(_settingsReady);
+
+    private static bool CanDeferMenuSettings() => !Modified(_menuReady) && !Modified(_menuGet) &&
+        !Modified(_menuGeneric) && !Modified(_settingsReady);
+
+    // The menu also requests character select (and Dread on newer builds).
+    // Intercept only the unused settings result; all real opens use the stock factory.
+    private static IEnumerable<CodeInstruction> LazySettings(IEnumerable<CodeInstruction> instructions)
+    {
+        var code = instructions.ToList();
+        int call = code.FindIndex(i => i.operand is MethodInfo { Name: "GetSubmenuType", IsGenericMethod: true } m &&
+            m.ReturnType == typeof(NSettingsScreen) && m.GetParameters().Length == 0 &&
+            m.DeclaringType.IsAssignableFrom(typeof(NMainMenuSubmenuStack)));
+        if (call > 0 && call + 1 < code.Count && code[call - 1].opcode == OpCodes.Ldarg_0 &&
+            code[call + 1].opcode == OpCodes.Pop && !code[call].labels.Any() && !code[call].blocks.Any())
+        {
+            code[call].opcode = OpCodes.Call;
+            code[call].operand = AccessTools.DeclaredMethod(typeof(RunScenePatches), nameof(PrebuildIfModified));
+        }
+        return code;
+    }
+
+    private static NSettingsScreen PrebuildIfModified(NMainMenuSubmenuStack stack) =>
+        stack.GetType() == typeof(NMainMenuSubmenuStack) && CanDeferMenuSettings() ? null : stack.GetSubmenuType<NSettingsScreen>();
 
     private static IEnumerable<CodeInstruction> ScheduleAttach(IEnumerable<CodeInstruction> instructions)
     {

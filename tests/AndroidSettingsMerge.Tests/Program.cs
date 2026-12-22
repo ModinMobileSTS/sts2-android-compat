@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -92,11 +93,69 @@ internal static class Program
             !PreloadPolicy.CombatCodeEnabled || !PreloadPolicy.LearningEnabled ||
             PreloadPolicy.GlesEnabled != (mode != "partial") || PreloadPolicy.VfxEnabled != (mode != "partial"))
             throw new InvalidOperationException("Old opt-outs leaked into optimized mode");
+        CheckRoomAssets(PreloadPolicy.VfxEnabled);
+        foreach (string icon in new[] { "ironclad", "silent", "regent", "necrobinder", "defect", "fool", "colorless" })
+            if (!WarmAssetPolicy.MenuShell($"res://images/packed/sprite_fonts/{icon}_energy_icon.png"))
+                throw new InvalidOperationException("Catalogue can miss energy icon for " + icon);
+        foreach (string scene in new[] { "screens/singleplayer_submenu", "screens/compendium_submenu", "cards/card", "cards/holders/grid_card_holder" })
+            if (!WarmAssetPolicy.MenuShell($"res://scenes/{scene}.tscn"))
+                throw new InvalidOperationException("Catalogue can evict " + scene);
+        if (!WarmAssetPolicy.MenuShell("res://scenes/screens/bestiary/bestiary_entry.tscn") ||
+            WarmAssetPolicy.MenuShell("res://scenes/screens/character_select_screen.tscn") ||
+            WarmAssetPolicy.MenuShell("res://scenes/screens/timeline/timeline_screen.tscn"))
+            throw new InvalidOperationException("Menu eviction failed to separate the catalogue and heavy selectors");
+        foreach (var path in new[] { "res://scenes/vfx/monsters/kin_priest_grenade_vfx.tscn",
+            "res://scenes/creature_visuals/sludge_spinner.tscn", "res://scenes/backgrounds/main_menu_bg.tscn" })
+            if (WarmAssetPolicy.CanPin(path, PreloadPolicy.VfxEnabled))
+                throw new InvalidOperationException("A learned miss pinned a room-local resource: " + path);
+        if (WarmAssetPolicy.CanPin("res://scenes/vfx/hit_spark_vfx.tscn", PreloadPolicy.VfxEnabled) != (mode != "partial"))
+            throw new InvalidOperationException("Common effect cache ignored a user opt-out");
         settings["android_low_level_optimization_enabled"] = false;
         settings["preload_enabled"] = true;
         File.WriteAllText(AndroidSettingsBridge.SettingsPath, settings.ToJsonString());
         if (PreloadPolicy.LegacyEnabled || !PreloadPolicy.Optimized || !PreloadPolicy.ProtectCache)
             throw new InvalidOperationException("Mode change affected this game's cache");
+    }
+
+    private static void CheckRoomAssets(bool vfx)
+    {
+        foreach (string path in new[] { "res://images/powers/focus_power.png", "res://images/powers/shrink_power.png" })
+            if (!WarmAssetPolicy.CombatPowerIcons.Contains(path) || !WarmAssetPolicy.CanPin(path, vfx))
+                throw new InvalidOperationException("A short transition can strand a common combat icon: " + path);
+        if (WarmAssetPolicy.CanPin("res://scenes/vfx/vfx_thought_bubble.tscn", vfx) != vfx)
+            throw new InvalidOperationException("The energy warning should share the optional packed-scene cache");
+
+        foreach (string form in new[] { "echo", "demon", "reaper", "serpent", "void" })
+        {
+            var paths = new HashSet<string>(StringComparer.Ordinal);
+            WarmAssetPolicy.AddPowerAssets(paths, form + "_form_power", vfx);
+            string effect = $"res://scenes/vfx/forms/{form}/vfx_{form}_form_idle_vfx.tscn";
+            if (!paths.Contains($"res://images/powers/{form}_form_power.png") ||
+                paths.Contains(effect) != vfx || WarmAssetPolicy.CanPin(effect, vfx))
+                throw new InvalidOperationException("Form icon and run-only effect have different lifetimes: " + form);
+            if (form != "echo" && paths.Contains("res://scenes/vfx/forms/echo/vfx_echo_form_idle_vfx.tscn"))
+                throw new InvalidOperationException("Selecting a form pulled in a different character's effect");
+        }
+        var effects = new HashSet<string>(StringComparer.Ordinal);
+        WarmAssetPolicy.AddModelEffects(effects, "MECHA_KNIGHT");
+        if (!effects.SetEquals(new[] { "res://scenes/vfx/spike_splash_vfx.tscn",
+            "res://scenes/vfx/fg_ground_spike_vfx.tscn", "res://scenes/vfx/bg_ground_spike_vfx.tscn" }))
+            throw new InvalidOperationException("A splash attack can synchronously load its foreground or background spikes");
+        foreach (string path in effects)
+            if (WarmAssetPolicy.CanPin(path, vfx))
+                throw new InvalidOperationException("An encounter-specific attack escaped the room: " + path);
+
+        foreach (string path in new[]
+        {
+            "res://scenes/ftue/cannot_play_card_ftue.tscn", "res://scenes/ftue/obtain_relic_ftue.tscn",
+            "res://scenes/screens/card_selection/deck_transform_select_screen.tscn",
+            "res://scenes/merchant/merchant_inventory.tscn", "res://scenes/rest_site/hive_rest_site.tscn",
+            "res://scenes/rooms/treasure_room/chest.tscn", "res://scenes/ui/treasure_relic_holder.tscn",
+            "res://scenes/events/background_scenes/neow.tscn", "res://images/powers/echo_form_power.png",
+            "res://images/packed/card_portraits/defect/echo_form.png"
+        })
+            if (WarmAssetPolicy.CanPin(path, vfx))
+                throw new InvalidOperationException("An old learned snapshot retained a temporary asset: " + path);
     }
 
     private static void CheckOptimizationRoundTrips()

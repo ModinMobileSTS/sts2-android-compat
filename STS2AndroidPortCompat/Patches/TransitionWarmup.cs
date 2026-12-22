@@ -41,6 +41,8 @@ internal static class TransitionWarmup
         harmony.Patch(run, prefix: new HarmonyMethod(typeof(TransitionWarmup), nameof(BeginRun)));
         harmony.Patch(room, postfix: new HarmonyMethod(typeof(TransitionWarmup), nameof(AfterRoomLoad)));
         _installed = true;
+        if (AccessTools.DeclaredMethod(preload, "LoadAssets", [typeof(IEnumerable<string>), typeof(string)]) is { } load)
+            harmony.Patch(load, prefix: new HarmonyMethod(typeof(TransitionWarmup), nameof(MenuRequests)));
         var screen = preload.Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen");
         if (screen != null && AccessTools.DeclaredMethod(screen, "_Ready", Type.EmptyTypes) is { } ready)
             harmony.Patch(ready, postfix: new HarmonyMethod(typeof(TransitionWarmup), nameof(GameOverReady)));
@@ -97,11 +99,13 @@ internal static class TransitionWarmup
         if (generation != _generation || state.CurrentRoom != room || !SinglePlayer() || !Covered()) return;
         ulong budget = room is not CombatRoom ? 60_000UL : _firstCombat ? 320_000UL :
             room.RoomType is RoomType.Elite or RoomType.Boss ? 240_000UL : 120_000UL;
-        if (room is CombatRoom) _firstCombat = false;
-        await PrepareAsync(state, room, generation, budget);
+        RunEntryCollection.TrimCoveredRoom();
+        bool firstCombat = room is CombatRoom && _firstCombat;
+        if (firstCombat) _firstCombat = false;
+        await PrepareAsync(state, room, generation, budget, firstCombat);
     }
 
-    private static async Task PrepareAsync(IRunState state, AbstractRoom room, int generation, ulong budget)
+    private static async Task PrepareAsync(IRunState state, AbstractRoom room, int generation, ulong budget, bool firstCombat = false)
     {
         bool Current() => generation == _generation && SinglePlayer() && !RunManager.Instance.IsAbandoned &&
             RunManager.Instance.DebugOnlyGetState() == state && (room == null || state.CurrentRoom == room);
@@ -119,10 +123,28 @@ internal static class TransitionWarmup
             RoomAssetPlan plan;
             using (FrameTrace.Measure("warmup.plan", stage))
                 plan = RoomAssetPlan.Collect(state, room);
-            if (PreloadPolicy.CombatCodeEnabled) FirstRunCodeWarmup.Prioritize(plan.Types);
             var inputs = new HashSet<string>(StringComparer.Ordinal);
             var cache = PreloadManager.Cache;
             var failed = _failed(cache);
+            // A hit in AssetCache isn't a hit in the live GLES program table.
+            // Prioritize already-loaded combatants and orb subscenes, which can
+            // have been satisfied by a different set, before other optional I/O.
+            if (combat != null && PreloadPolicy.GlesEnabled)
+            {
+                foreach (string path in plan.Local)
+                    if (path.StartsWith("res://scenes/creature_visuals/", StringComparison.Ordinal) && cache.ContainsKey(path)) inputs.Add(path);
+                foreach (string path in plan.Shared)
+                    if (path.StartsWith("res://scenes/orbs/orb_visuals/", StringComparison.Ordinal) && cache.ContainsKey(path)) inputs.Add(path);
+                if (inputs.Count != 0 && Active())
+                    await GlesProgramWarmup.PrepareExtraAsync(inputs, Math.Min(start + 35_000, deadline), Active);
+                inputs.Clear();
+            }
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+            if (firstCombat && Active())
+                await HandBatchPatches.WarmAsync(Math.Min(Time.GetTicksUsec() + 85_000, deadline), Active);
+#endif
+            if (!Current()) throw new OperationCanceledException("Room changed while preparing combat nodes.");
+            if (!Covered()) return;
             int loaded = 0, skipped = 0;
             var slice = new WarmupSlice(Time.GetTicksUsec(), deadline);
             foreach (var candidates in new[] { plan.Local, plan.Shared })
@@ -162,6 +184,11 @@ internal static class TransitionWarmup
                     if (candidates == plan.Shared || plan.Shared.Contains(path)) Shared.Add(path);
                 }
             }
+            // Submit a type snapshot only after the asset slice. Reflection and
+            // generic binding run on the low-priority workers, never in this window.
+            if (PreloadPolicy.CombatCodeEnabled && Active()) FirstRunCodeWarmup.Prioritize(plan.Types);
+            if (visual && Active())
+                await OrbReusePatches.WarmAsync(combat, plan.Types, Math.Min(Time.GetTicksUsec() + 45_000, start + budget), Active);
             if (inputs.Count != 0 && Active() && Time.GetTicksUsec() < deadline)
                 await GlesProgramWarmup.PrepareExtraAsync(inputs, deadline, Active);
             ulong elapsed = Time.GetTicksUsec() - start;
@@ -226,9 +253,28 @@ internal static class TransitionWarmup
         _ = PrepareMenuAsync(__instance, generation);
     }
 
-    // One stock Godot request at a time, starting with the menu scene (which
-    // includes its backdrop). Never instantiate the menu, evict run assets or
-    // race the original loader by publishing a result after a fast exit.
+    // Only narrow the optional return queue. Preserve the game's atlas setup,
+    // missed-cache eviction, set subtraction and the normal loading session.
+    private static void MenuRequests(ref IEnumerable<string> __0, string __1)
+    {
+        if (__1 != "Common" || !SinglePlayer() || RunManager.Instance.DebugOnlyGetState() == null) return;
+        __0 = System.Linq.Enumerable.Where(__0, path => !AssetSets.MainMenuSet.Contains(path) ||
+            AssetSets.CommonAssets.Contains(path) || AssetSets.MainMenuEssentials.Contains(path) || WarmAssetPolicy.MenuShell(path));
+    }
+
+    private static IEnumerable<string> MenuCandidates()
+    {
+        // In the PC scene main_menu owns its backdrop and the backdrop owns
+        // all three skeletons. Do not load or pin a second copy of that graph.
+        const string background = "res://scenes/backgrounds/main_menu_bg.tscn";
+        if (!ResourceLoader.HasCached(background)) yield return background;
+        foreach (string path in AssetSets.MainMenuEssentials) yield return path;
+        foreach (string path in AssetSets.MainMenuSet)
+            if (!AssetSets.MainMenuEssentials.Contains(path) && !WarmAssetPolicy.MenuShell(path)) yield return path;
+    }
+
+    // At most one accepted Godot request in flight. No ownership transfer to
+    // AssetCache after the user has left the results screen.
     private static async Task PrepareMenuAsync(Node owner, int generation)
     {
         bool Active() => generation == _generation && GodotObject.IsInstanceValid(owner) &&
@@ -238,15 +284,24 @@ internal static class TransitionWarmup
             await RunEntryCollection.WaitForDraw();
             var cache = PreloadManager.Cache;
             int loaded = 0;
-            foreach (var path in AssetSets.MainMenuEssentials)
+            var slice = new WarmupSlice(Time.GetTicksUsec(), ulong.MaxValue);
+            foreach (var path in MenuCandidates())
             {
+                if (slice.NeedsFrame(Time.GetTicksUsec()))
+                {
+                    await RunEntryCollection.WaitForDraw();
+                    slice.Restart(Time.GetTicksUsec());
+                }
                 if (!Active()) return;
+                slice.Take(Time.GetTicksUsec());
                 if (cache.ContainsKey(path) || !Allowed(path) || _failed(cache).Contains(path) || !ResourceLoader.Exists(path)) continue;
                 using (FrameTrace.Measure("menu.request", path))
                     if (ResourceLoader.LoadThreadedRequest(path) != Error.Ok) continue;
                 // Pair every accepted request with a get, even on a scene change.
                 do { await RunEntryCollection.WaitForDraw(); }
                 while (ResourceLoader.LoadThreadedGetStatus(path) == ResourceLoader.ThreadLoadStatus.InProgress);
+                slice.Restart(Time.GetTicksUsec());
+                slice.Take(Time.GetTicksUsec());
                 Resource resource;
                 using (FrameTrace.Measure("menu.collect", path)) resource = ResourceLoader.LoadThreadedGet(path);
                 if (!Active()) return;

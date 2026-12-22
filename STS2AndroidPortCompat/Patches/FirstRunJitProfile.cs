@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 
 namespace STS2Mobile.Patches;
 
-internal static class FirstRunJitProfile
+internal sealed class FirstRunJitProfile
 {
     private const string Core = "MegaCrit.Sts2.Core.";
     private const BindingFlags Declared = BindingFlags.DeclaredOnly | BindingFlags.Instance |
@@ -45,7 +45,7 @@ internal static class FirstRunJitProfile
         return true;
     }
 
-    internal static bool IsDispatcher(MethodInfo method) => method?.Name is
+    internal static bool IsDispatcher(MethodBase method) => method?.Name is
         "InvokeGodotClassMethod" or "InvokeGodotClassStaticMethod" or "HasGodotClassMethod" or
         "SetGodotClassPropertyValue" or "GetGodotClassPropertyValue" or
         "RaiseGodotClassSignalCallbacks" or "HasGodotClassSignal";
@@ -54,112 +54,85 @@ internal static class FirstRunJitProfile
         type != null && !type.IsAbstract && !type.IsGenericType && !type.HasElementType && !type.IsByRefLike &&
         !type.Name.StartsWith('<') && IsGameplayType(type, module);
 
-    internal enum Group { Unsafe, Other, Power, Monster, Relic, Orb, MainDispatcher }
 
-    // Resolve identities against the actual game and GodotSharp modules. These
-    // are candidate ancestors only; the menu thread still checks VM state.
-    internal static IEnumerable<Type> MenuBases(Assembly game, Assembly godot)
-    {
-        if (!IsGame(game) || godot.GetName().Name != "GodotSharp") yield break;
-        foreach (string name in new[] { "AbstractModel", "PowerModel", "MonsterModel", "RelicModel", "OrbModel" })
-            if (game.GetType(Core + "Models." + name) is Type model && model.Module == game.ManifestModule)
-                yield return model;
-        foreach (string name in new[] { "GodotObject", "Node", "CanvasItem", "Node2D", "Control", "RichTextEffect" })
-            if (godot.GetType("Godot." + name) is Type framework && framework.Module == godot.ManifestModule)
-                yield return framework;
-    }
-
-    internal static Group SafeOwners(Type type, Module module, IReadOnlySet<Type> ready)
-    {
-        var group = Group.Other;
-        // A MoveNext has its own declaring chain. A verified root may terminate
-        // an ancestor walk, never excuse the owner itself or an intermediate type.
-        for (Type owner = type; owner != null; owner = owner.DeclaringType)
-        {
-            if (owner.ContainsGenericParameters || owner.TypeInitializer != null && ready?.Contains(owner) != true) return Group.Unsafe;
-            if (owner.IsConstructedGenericType)
-                foreach (Type argument in owner.GetGenericArguments())
-                    if (!IsStockArgument(argument, module)) return Group.Unsafe;
-            for (Type current = owner.BaseType; current != null; current = current.BaseType)
-            {
-                if (ready?.Contains(current) == true)
-                {
-                    if (owner == type && current.Module == module)
-                        group = current.Name switch
-                        {
-                            "PowerModel" => Group.Power, "MonsterModel" => Group.Monster,
-                            "RelicModel" => Group.Relic, "OrbModel" => Group.Orb, _ => Group.Other
-                        };
-                    break;
-                }
-                if (current.TypeInitializer != null) return Group.Unsafe;
-            }
-        }
-        return group;
-    }
-
-    // Keep six direct engine subclasses from the previous menu warmup.
-    // Never relax the .cctor rule for their gameplay methods.
-    private static bool IsMainThreadScript(Type type, IReadOnlySet<Type> ready) =>
-        (type.BaseType?.FullName is "Godot.Control" or "Godot.Node2D") && ready?.Contains(type.BaseType) == true &&
-        (type.FullName is Core + "Nodes.Cards.NCard" or Core + "Nodes.Combat.NPlayerHand" or
-            Core + "Nodes.Rooms.NCombatRoom" or Core + "Nodes.Combat.NCreature" or
-            Core + "Nodes.Screens.Map.NMapScreen" or Core + "Nodes.Vfx.NDamageNumVfx");
-
-    internal static bool HasManagedBody(MethodInfo method)
+    // Only the paired compile-only entry point may consume this list. A cold
+    // declaring type is valid; its initializer is never a warmup candidate.
+    internal static bool HasManagedBody(MethodBase method)
     {
         // Mono may return a wrapper instead of the requested IL body for
         // synchronized methods and unmanaged entry points.
         const MethodImplAttributes unsupported = MethodImplAttributes.CodeTypeMask | MethodImplAttributes.Unmanaged |
             MethodImplAttributes.InternalCall | MethodImplAttributes.ForwardRef | MethodImplAttributes.Synchronized;
-        return !method.IsAbstract && !method.IsSpecialName && !method.IsConstructor &&
+        return !method.IsAbstract && method.Name != ".cctor" &&
             (method.Attributes & MethodAttributes.PinvokeImpl) == 0 &&
             (method.GetMethodImplementationFlags() & unsupported) == 0 &&
             !method.IsDefined(typeof(UnmanagedCallersOnlyAttribute), false) && method.GetMethodBody() != null;
     }
 
-    internal static bool IsSafeMethod(MethodInfo method, Assembly assembly, IReadOnlySet<Type> ready = null) =>
-        IsGame(assembly) && IsSafeMethod(method, assembly.ManifestModule, ready);
+    internal static bool IsSafeMethod(MethodBase method, Assembly assembly) =>
+        IsGame(assembly) && IsSafeMethod(method, assembly.ManifestModule);
 
-    private static bool IsSafeMethod(MethodInfo method, Module module, IReadOnlySet<Type> ready)
+    private static bool IsSafeMethod(MethodBase method, Module module)
     {
         if (method == null || method.Module != module || method.ReflectedType != method.DeclaringType ||
-            method.ContainsGenericParameters || !IsGameplayType(method.DeclaringType, module) ||
-            SafeOwners(method.DeclaringType, module, ready) == Group.Unsafe) return false;
+            method.ContainsGenericParameters || !IsGameplayType(method.DeclaringType, module)) return false;
+        if (method.DeclaringType.IsConstructedGenericType)
+            foreach (Type argument in method.DeclaringType.GetGenericArguments())
+                if (!IsStockArgument(argument, module)) return false;
         if (method.IsGenericMethod)
             foreach (Type argument in method.GetGenericArguments())
                 if (!IsStockArgument(argument, module)) return false;
         return HasManagedBody(method);
     }
 
-    internal static Type[] GameTypes(Assembly assembly)
-    {
-        try { return assembly.GetTypes(); }
-        catch (ReflectionTypeLoadException error) { return error.Types; }
-    }
+    internal readonly record struct Candidate(MethodBase Entry, MethodBase Target);
+    private readonly record struct GenericCall(MethodInfo Method, Type State);
+    private readonly Module _module;
+    private readonly Dictionary<Type, List<GenericCall>> _families = new();
+    private readonly Dictionary<Type, MethodInfo[]> _hosts = new();
+    private readonly Type _pool, _poolable;
 
-    // NodePool<T> owns a distinct .cctor per closed type. Never probe the
-    // definition or guess arguments by trying MakeGenericType on every class.
-    internal static IEnumerable<Type> PoolTypes(Assembly assembly, Type[] types)
+    // One catalogue per plan. Cache both the ordinary host methods and the
+    // exact open definitions: selecting a card must never enumerate Hook again.
+    internal FirstRunJitProfile(Assembly assembly)
     {
-        var pool = assembly.GetType(Core + "Nodes.Pooling.NodePool`1");
-        var contract = assembly.GetType(Core + "Nodes.Pooling.IPoolable");
-        if (pool == null || contract == null || !pool.IsGenericTypeDefinition ||
-            pool.GetGenericArguments() is not [Type parameter]) yield break;
-        var constraints = parameter.GetGenericParameterConstraints();
-        foreach (Type type in types)
+        if (!IsGame(assembly)) throw new ArgumentException("Expected the stock game assembly", nameof(assembly));
+        _module = assembly.ManifestModule;
+        _pool = assembly.GetType(Core + "Nodes.Pooling.NodePool`1");
+        _poolable = assembly.GetType(Core + "Nodes.Pooling.IPoolable");
+        foreach (string path in new[] { "Commands.PowerCmd", "Commands.OrbCmd", "Entities.Creatures.Creature",
+            "Hooks.Hook", "Multiplayer.Serialization.PacketWriter", "Multiplayer.Serialization.PacketReader",
+            "Nodes.Pooling.NodePool", "Saves.JsonSerializationUtility" })
         {
-            if (type == null || !contract.IsAssignableFrom(type) || !IsStockArgument(type, pool.Module)) continue;
-            bool valid = true;
-            foreach (Type constraint in constraints)
-                if (!constraint.IsAssignableFrom(type)) valid = false;
-            if (valid) yield return pool.MakeGenericType(type);
+            if (assembly.GetType(Core + path) is not { } host) continue;
+            var methods = host.GetMethods(Declared);
+            _hosts.Add(host, methods);
+            foreach (MethodInfo method in methods)
+            {
+                if (!method.IsGenericMethodDefinition || method.GetGenericArguments() is not [Type parameter] ||
+                    !HasManagedBody(method)) continue;
+                var call = new GenericCall(method, AsyncState(method));
+                Type family = ClosureFamily(method);
+                if (path == "Nodes.Pooling.NodePool" && method.Name is "Get" or "Free") family = _poolable;
+                if (path == "Hooks.Hook" && parameter.GetGenericParameterConstraints() is [Type constraint] &&
+                    constraint.Module == _module && constraint.FullName != Core + "Models.AbstractModel") family = constraint;
+                if (path == "Saves.JsonSerializationUtility" && method.Name is "ToJson" or "GetTypeInfo")
+                {
+                    Register(assembly.GetType(Core + "Runs.RunHistory"), call);
+                    Register(assembly.GetType(Core + "Saves.SerializableRun"), call);
+                }
+                Register(family, call);
+            }
         }
     }
 
-    // Only single-argument contracts are expanded. Use their actual constraints,
-    // never names of individual cards, powers, or packets. An argument is not a
-    // declaring owner; e.g. Apply<T> and its state machine belong to PowerCmd.
+    private void Register(Type family, GenericCall call)
+    {
+        if (family == null) return;
+        if (!_families.TryGetValue(family, out var calls)) _families.Add(family, calls = new());
+        calls.Add(call);
+    }
+
     private static Type ClosureFamily(MethodInfo definition)
     {
         string expected = (definition.DeclaringType.FullName, definition.Name) switch
@@ -178,119 +151,170 @@ internal static class FirstRunJitProfile
         return family;
     }
 
-    internal static Type Root(Type type)
+
+    // Restrict UI by stock node name, not a guessed namespace (e.g. NGlobalUi
+    // lives in CommonUi). Non-UI families include descendants such as Runs.History.
+    internal static bool IsCoreType(Type type)
     {
-        while (type.DeclaringType != null) type = type.DeclaringType;
-        return type;
+        if (type == null || type.Namespace is not string ns || !ns.StartsWith(Core, StringComparison.OrdinalIgnoreCase)) return false;
+        var path = ns.AsSpan(Core.Length);
+        int dot = path.IndexOf('.');
+        var root = dot < 0 ? path : path[..dot];
+        if (root is "Combat" or "Commands" or "Hooks" or "Runs" or "Map" or "Saves" or "Entities" or
+            "Rooms" or "GameActions" or "Rewards" or "CardSelection") return true;
+        if (path is "Models") return type.IsAbstract && !type.IsSealed;
+        if (path is "Multiplayer.Serialization") return type.Name is "PacketWriter" or "PacketReader";
+        if (root is not "Nodes") return false;
+        return path.StartsWith("Nodes.Screens.GameOverScreen", StringComparison.Ordinal) || type.Name is
+            "NGame" or "NRun" or "NGlobalUi" or "NTopBar" or "NActBanner" or "NMainMenu" or
+            "NSingleplayerSubmenu" or "NCharacterSelectScreen" or "NCombatUi" or "NCard" or "NCardGrid" or
+            "NCardHolder" or "NHandCardHolder" or "NGridCardHolder" or "NCardPlay" or "NMouseCardPlay" or "NControllerCardPlay" or
+            "NCreature" or "NEnergyCounter" or "NIntent" or "NPlayerHand" or "NPower" or "NOrb" or "NOrbManager" or
+            "NHoverTipSet" or "NMapScreen" or "NMapPoint" or "NMapRoom" or "NCombatRoom" or "NEventRoom" or
+            "NAncientEventLayout" or "NMerchantRoom" or "NMerchantInventory" or "NMerchantSlot" or "NRestSiteRoom" or
+            "NRestSiteButton" or "NTreasureRoom" or "NTreasureRoomRelicCollection" or "NTreasureRoomRelicHolder" or
+            "NRewardButton" or "NRewardsScreen" or "NCardRewardSelectionScreen" or "NCardRewardAlternativeButton" or
+            "NDeckTransformSelectScreen" or "NCardLibrary" or "NCardLibraryGrid" or "NRelicInventoryHolder" or
+            "NRelicFlashVfx" or "NThoughtBubbleVfx" or "NSpeechBubbleVfx" or "NMonsterDeathVfx" or "NEchoFormVfx" or
+            "NCannotPlayCardFtue" or "NCombatRewardFtue" or "NPowerCardFtue" or "NRelicRewardFtue" or
+            "NMerchantFtue" or "NRestSiteFtue" or "NObtainPotionFtue";
     }
 
-    private static bool IsDeferredCandidate(Type type)
+    // Order by the entry, so its MoveNext is never demoted to a cold nested type.
+    internal static int Priority(MethodBase entry)
     {
-        Type root = Root(type);
-        return root.Name is "CombatManager" or "CardPileCmd" or "NCard" or "NPlayerHand" or "NCombatRoom" or
-            "NRewardsScreen" or "NCreature" or "NMapScreen" or "NDamageNumVfx" or "Hook" or "NodePool" or
-            "CardModel" or "Creature" or "RunManager" or "NHandCardHolder" ||
-            root.Namespace is Core + "Models.Cards" or Core + "Models.Powers" or Core + "Models.Monsters" ||
-            type.Name.StartsWith("<>c", StringComparison.Ordinal);
-    }
-
-    private static bool IsGodotScript(Type type)
-    {
-        for (Type parent = type.BaseType; parent != null; parent = parent.BaseType)
-            if (parent.FullName == "Godot.GodotObject") return true;
-        return false;
+        Type owner = entry.DeclaringType;
+        string ns = owner.Namespace;
+        if (ns is Core + "Nodes.Screens.GameOverScreen" or Core + "Runs.History" ||
+            owner.Name is "RunHistory" or "RunHistoryPlayer" or "RunHistoryUtilities" or "RunHistorySaveManager" or
+                "ScoreUtility" or "JsonSerializationUtility" or "NThoughtBubbleVfx" or "NCannotPlayCardFtue" or "NMonsterDeathVfx") return 1;
+        if (entry.Name is "_Ready" or "Create" or "CreateInternal" or "InvokeGodotClassMethod" or
+            "GetGodotClassPropertyValue" or "SetGodotClassPropertyValue" || entry.IsConstructor && ns.StartsWith(Core + "Nodes", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (ns == Core + "CardSelection" || entry.Name is "get_Energy" or "get_Cost" or "get_CombatState" or "get_Owner") return 3;
+        if (entry.IsSpecialName && !entry.IsConstructor) return 6;
+        if (ns is Core + "Combat" or Core + "Commands" or Core + "Hooks" or Core + "Runs" or Core + "Rooms" or
+            Core + "Map" or Core + "GameActions" or Core + "CardSelection" or Core + "Rewards" ||
+            owner.Name is "Creature" or "Player" or "CardModel" or "NPlayerHand" or "NCard" or "NCombatUi" or "NMouseCardPlay" or "RunSaveManager") return 3;
+        if (owner.IsNested || entry.Name.StartsWith('<')) return 5;
+        return 4;
     }
 
     private static Type AsyncState(MethodInfo method) =>
         method.GetCustomAttribute<AsyncStateMachineAttribute>(false)?.StateMachineType ??
         method.GetCustomAttribute<IteratorStateMachineAttribute>(false)?.StateMachineType;
 
-    private static IEnumerable<(MethodInfo Entry, Type State, Group Group)> Entries(
-        Assembly assembly, IReadOnlySet<Type> ready, Action dispatcherExcluded, Type[] types,
-        List<Type> deferred, IEnumerable<Type> incremental)
+    private static MethodInfo StateBody(MethodInfo entry, Type state)
     {
-        Module module = assembly.ManifestModule;
-        var families = new Dictionary<Type, List<Type>>();
-        foreach (Type type in incremental ?? types)
+        if (state == null || state.Module != entry.Module || state.DeclaringType != entry.DeclaringType) return null;
+        if (entry.IsGenericMethod)
         {
-            // Never scan a state machine as an independent script, even when
-            // its parent is patched, generic, or otherwise ineligible.
-            if (type == null || type.IsEnum || !IsGameplayType(type, module) ||
-                typeof(IAsyncStateMachine).IsAssignableFrom(type) || typeof(IEnumerator).IsAssignableFrom(type)) continue;
-            Group group = SafeOwners(type, module, ready);
-            if (group == Group.Unsafe)
+            if (!state.IsGenericTypeDefinition || state.GetGenericArguments().Length != 1) return null;
+            state = state.MakeGenericType(entry.GetGenericArguments());
+        }
+        if (state.ContainsGenericParameters ||
+            (!typeof(IAsyncStateMachine).IsAssignableFrom(state) && !typeof(IEnumerator).IsAssignableFrom(state))) return null;
+        return state.GetMethod("MoveNext", Declared, null, Type.EmptyTypes, null);
+    }
+
+    private static bool IsState(Type type) => typeof(IAsyncStateMachine).IsAssignableFrom(type) || typeof(IEnumerator).IsAssignableFrom(type);
+
+    // Keep the owner's IL separate from the code we may compile on its behalf.
+    // In particular PowerCmd.Apply<T>.MoveNext is not an ability used by T.
+    internal static IEnumerable<MethodInfo> MetadataBodies(Type owner)
+    {
+        bool all = false;
+        for (Type parent = owner.BaseType; parent != null && parent.Module == owner.Module; parent = parent.BaseType)
+            if (parent.FullName is Core + "Models.MonsterModel" or Core + "Models.RelicModel") { all = true; break; }
+        foreach (var method in owner.GetMethods(Declared))
+        {
+            if ((!all && method.Name is not ("OnPlay" or "OnUse")) || method.IsAbstract || method.ContainsGenericParameters) continue;
+            yield return StateBody(method, AsyncState(method)) ?? method;
+        }
+    }
+
+    private IEnumerable<Candidate> DeclaredMethods(Type owner, bool startup)
+    {
+        foreach (var ctor in owner.GetConstructors(Declared & ~BindingFlags.Static))
+            if (HasManagedBody(ctor)) yield return new(ctor, ctor);
+        if (!_hosts.TryGetValue(owner, out var methods)) methods = owner.GetMethods(Declared);
+        foreach (var method in methods)
+        {
+            if (method.ContainsGenericParameters || method.Name == nameof(IAsyncStateMachine.MoveNext)) continue;
+            if (startup)
             {
-                if (incremental != null) continue;
-                if (deferred != null && IsDeferredCandidate(type)) deferred.Add(type);
-                if (IsMainThreadScript(type, ready)) group = Group.MainDispatcher;
-                else if (dispatcherExcluded == null || !IsGodotScript(type)) continue;
+                if (IsDispatcher(method) && method.Name is not ("InvokeGodotClassMethod" or "GetGodotClassPropertyValue" or "SetGodotClassPropertyValue")) continue;
+                if (owner.Name == "MegaCritSerializerContext" && !method.Name.Contains("RunHistory", StringComparison.Ordinal) &&
+                    !method.Name.Contains("SerializableRun", StringComparison.Ordinal) && method.Name != "GetTypeInfo") continue;
             }
-            foreach (MethodInfo method in type.GetMethods(Declared))
+            if (!HasManagedBody(method)) continue;
+            yield return new(method, method);
+            if (StateBody(method, AsyncState(method)) is { } body && IsSafeMethod(body, _module)) yield return new(method, body);
+        }
+    }
+
+    internal IEnumerable<Candidate> MethodsForOwner(Type owner, bool startup = false)
+    {
+        if (!IsGameplayType(owner, _module) || owner.IsEnum || owner.IsGenericType || IsState(owner)) yield break;
+        foreach (var item in DeclaredMethods(owner, startup)) yield return item;
+        if (!IsStockArgument(owner, _module)) yield break;
+        if (_pool != null && _poolable?.IsAssignableFrom(owner) == true)
+        {
+            Type closed = null;
+            try { closed = _pool.MakeGenericType(owner); }
+            catch (ArgumentException) { } // Pool constraints differ between game builds.
+            if (closed != null)
+                foreach (var item in DeclaredMethods(closed, startup)) yield return item;
+        }
+        foreach (var (family, calls) in _families)
+        {
+            if (!family.IsAssignableFrom(owner)) continue;
+            foreach (var call in calls)
             {
-                // Generated closures and local functions are valid once their
-                // declaring owner has completed its cctor. MoveNext is added
-                // only through AsyncState and must not be scanned twice.
-                if (method.Name == nameof(IAsyncStateMachine.MoveNext) ||
-                    group == Group.MainDispatcher && !IsDispatcher(method) ||
-                    incremental != null && IsDispatcher(method)) continue;
-                if (group == Group.Unsafe || !HasManagedBody(method))
-                {
-                    if (dispatcherExcluded != null && IsDispatcher(method)) dispatcherExcluded();
-                    continue;
-                }
-                if (!method.ContainsGenericParameters)
-                {
-                    yield return (method, group == Group.MainDispatcher ? null : AsyncState(method), group);
-                    continue;
-                }
-                if (!method.IsGenericMethodDefinition || method.GetGenericArguments() is not [Type parameter]) continue;
-                Type family = ClosureFamily(method);
-                if (type.FullName == Core + "Nodes.Pooling.NodePool" && method.Name is "Get" or "Free")
-                    family = assembly.GetType(Core + "Nodes.Pooling.IPoolable");
-                if (type.FullName == Core + "Hooks.Hook" && parameter.GetGenericParameterConstraints() is [Type constraint]
-                    && constraint.Module == module && constraint != assembly.GetType(Core + "Models.AbstractModel"))
-                    family = constraint;
-                if (family == null) continue;
-                if (!families.TryGetValue(family, out var arguments))
-                {
-                    arguments = new List<Type>();
-                    foreach (Type candidate in types)
-                        if (candidate != null && family.IsAssignableFrom(candidate) && IsStockArgument(candidate, module))
-                            arguments.Add(candidate);
-                    families.Add(family, arguments);
-                }
-                Type state = AsyncState(method);
-                foreach (Type argument in arguments)
-                {
-                    MethodInfo closed;
-                    try { closed = method.MakeGenericMethod(argument); }
-                    catch (ArgumentException) { continue; } // e.g. a packet without a public default constructor
-                    yield return (closed, state, group);
-                }
+                MethodInfo closed;
+                try { closed = call.Method.MakeGenericMethod(owner); }
+                catch (ArgumentException) { continue; } // e.g. a packet without a public default constructor
+                yield return new(closed, closed);
+                if (StateBody(closed, call.State) is { } body && IsSafeMethod(body, _module)) yield return new(closed, body);
             }
         }
     }
 
-    internal static IEnumerable<(MethodInfo Entry, MethodInfo Target, Group Group)> FirstPlayMethods(
-        Assembly assembly, IReadOnlySet<Type> ready = null, Action dispatcherExcluded = null,
-        Type[] types = null, List<Type> deferred = null, IEnumerable<Type> incremental = null)
+    internal IEnumerable<Candidate> StartupMethods(IEnumerable<int> learnedTokens)
     {
-        if (!IsGame(assembly)) yield break;
-        Module module = assembly.ManifestModule;
-        types ??= GameTypes(assembly);
-        foreach (var (entry, stateType, group) in Entries(assembly, ready, dispatcherExcluded, types, deferred, incremental))
+        Type[] types;
+        try { types = _module.Assembly.GetTypes(); }
+        catch (ReflectionTypeLoadException error) { types = error.Types; }
+        foreach (Type owner in types)
         {
-            yield return (entry, entry, group);
-            Type state = stateType;
-            if (state == null || state.Module != module || state.DeclaringType != entry.DeclaringType) continue;
-            if (entry.IsGenericMethod)
+            if (owner == null || owner.IsNested || owner.IsEnum || !IsCoreType(owner)) continue;
+            foreach (var item in MethodsForOwner(owner, startup: true)) yield return item;
+        }
+        // Cold content may be admitted only by an actual miss. Preserve the
+        // parent veto even if a profile recorded only an async continuation.
+        var parents = new Dictionary<Type, MethodInfo>();
+        foreach (int token in learnedTokens)
+        {
+            MethodBase method;
+            try { method = _module.ResolveMethod(token); }
+            catch (ArgumentException) { continue; }
+            catch (BadImageFormatException) { continue; }
+            catch (NotSupportedException) { continue; }
+            if (!IsSafeMethod(method, _module)) continue;
+            Type state = method.DeclaringType;
+            if (!IsState(state))
             {
-                if (!state.IsGenericTypeDefinition || state.GetGenericArguments().Length != 1) continue;
-                state = state.MakeGenericType(entry.GetGenericArguments());
+                yield return new(method, method);
+                continue;
             }
-            if (state.ContainsGenericParameters || (!typeof(IAsyncStateMachine).IsAssignableFrom(state) && !typeof(IEnumerator).IsAssignableFrom(state))) continue;
-            MethodInfo body = state.GetMethod("MoveNext", Declared, null, Type.EmptyTypes, null);
-            if (IsSafeMethod(body, module, ready)) yield return (entry, body, group);
+            if (method.Name != "MoveNext" || state.DeclaringType is not { } host) continue;
+            if (!parents.ContainsKey(host))
+            {
+                parents.Add(host, null);
+                foreach (var entry in host.GetMethods(Declared))
+                    if (!entry.ContainsGenericParameters && AsyncState(entry) is { } target && target.DeclaringType == host)
+                        parents[target] = entry;
+            }
+            if (parents.TryGetValue(state, out var parent) && IsSafeMethod(parent, _module)) yield return new(parent, method);
         }
     }
 }

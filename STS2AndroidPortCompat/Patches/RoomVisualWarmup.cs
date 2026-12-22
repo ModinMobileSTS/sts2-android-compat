@@ -74,7 +74,8 @@ internal static class RoomVisualWarmup
     {
         if (path == null || !path.StartsWith("res://", StringComparison.Ordinal) || path.StartsWith("res://mods/", StringComparison.OrdinalIgnoreCase)) return false;
         if (path.EndsWith(".gdshader", StringComparison.OrdinalIgnoreCase)) return true;
-        bool visual = path.Contains("orb", StringComparison.OrdinalIgnoreCase) || path.Contains("vfx", StringComparison.OrdinalIgnoreCase)
+        bool visual = path.StartsWith("res://scenes/creature_visuals/", StringComparison.Ordinal)
+            || path.Contains("orb", StringComparison.OrdinalIgnoreCase) || path.Contains("vfx", StringComparison.OrdinalIgnoreCase)
             || path.Contains("particle", StringComparison.OrdinalIgnoreCase) || path.Contains("material", StringComparison.OrdinalIgnoreCase);
         if (path.EndsWith(".tres", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".res", StringComparison.OrdinalIgnoreCase))
             return visual || path.Contains("shader", StringComparison.OrdinalIgnoreCase);

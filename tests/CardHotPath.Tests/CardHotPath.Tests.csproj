@@ -3,10 +3,21 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants Condition="'$(Sts2Target1110)' == 'true'">$(DefineConstants);STS2_TARGET_1110</DefineConstants>
+    <DefineConstants Condition="'$(Sts2Target1130)' == 'true'">$(DefineConstants);STS2_TARGET_1130</DefineConstants>
+    <AllowUnsafeBlocks Condition="'$(Sts2Target1110)' == 'true' Or '$(Sts2Target1130)' == 'true'">true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Sts2Target1110)' == 'true' Or '$(Sts2Target1130)' == 'true'">
+    <Compile Include="../../STS2AndroidPortCompat/Patches/LibraryGridPatches.cs" Link="LibraryGridPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/RunEntryCollection.cs" Link="RunEntryCollection.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/FrameTrace.cs" Link="FrameTrace.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/StartupMemory.cs" Link="StartupMemory.cs" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/PatchHelper.cs" Link="PatchHelper.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CardHotPathPatches.cs" Link="CardHotPathPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" Link="PerformanceGameBuild.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/TextLayoutPatches.cs" Link="TextLayoutPatches.cs" />
     <Reference Include="sts2" HintPath="$(CompatReferenceDir)/sts2.dll" />
     <Reference Include="GodotSharp" HintPath="$(CompatReferenceDir)/GodotSharp.dll" />
     <Reference Include="0Harmony" HintPath="$(HarmonyReferenceDir)/0Harmony.dll" />

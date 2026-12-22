@@ -8,14 +8,12 @@ using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.addons.mega_text;
 using MegaCrit.Sts2.Core.Entities.Cards;
-using MegaCrit.Sts2.Core.Entities.Text;
 using MegaCrit.Sts2.Core.Helpers.Models;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
-using Label = Godot.Label;
 
 namespace STS2Mobile.Patches;
 
@@ -50,9 +48,8 @@ internal static class CardHotPathPatches
             Install(harmony, Method(Card, "UpdateEnergyCostColor", typeof(void), typeof(PileType)), nameof(Colors));
             Install(harmony, Method(Card, "UpdateStarCostColor", typeof(void), typeof(PileType)), nameof(Colors));
             Install(harmony, Method(Card, "UpdatePortrait", typeof(void)), nameof(Portrait));
-            Install(harmony, Method(typeof(MegaLabel), "AdjustFontSize", typeof(void)), nameof(LabelLayout));
-            Install(harmony, Method(typeof(MegaRichTextLabel), "AdjustFontSize", typeof(void)), nameof(FontLayout));
             InstallQueries(harmony);
+            if (PerformanceGameBuild.IsCompatible(Card.Assembly)) TextLayoutPatches.Install(harmony);
         }
         catch (Exception error)
         {
@@ -344,27 +341,6 @@ internal static class CardHotPathPatches
             control.AddThemeColorOverride(name, color);
     }
 
-    // Plain labels marshal the same native string for each probe, including
-    // every iteration of the font search. Do not carry it across resizes.
-    private static IEnumerable<CodeInstruction> LabelLayout(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
-    {
-        if (!_installing) return instructions;
-        var getter = Method(typeof(Label), "get_Text", typeof(string));
-        if (!Unpatched(getter)) return instructions;
-        var code = instructions.ToList();
-        if (code.Count(i => i.Calls(getter)) != 4) return code;
-        var text = generator.DeclareLocal(typeof(string));
-        for (int i = code.Count - 1; i >= 0; --i)
-        {
-            if (!code[i].Calls(getter)) continue;
-            Call(code[i], nameof(LabelText));
-            code.Insert(i, new CodeInstruction(OpCodes.Ldloca, text).MoveLabelsFrom(code[i]));
-        }
-        return code;
-    }
-
-    private static string LabelText(Label label, ref string text) => text ??= label.Text;
-
     // Keep the game's font search and overflow decisions. Its max/last/last+1
     // probes are often measured again by the binary search over the same parsed
     // BBCode. Only remember exact probes in this invocation, never font resources.
@@ -390,34 +366,6 @@ internal static class CardHotPathPatches
             else return;
             ++_count;
         }
-    }
-
-    private static IEnumerable<CodeInstruction> FontLayout(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
-    {
-        if (!_installing) return instructions;
-        var measure = typeof(MegaLabelHelper).GetMethod(nameof(MegaLabelHelper.IsTooBig), [typeof(TextParagraph),
-            typeof(List<BbcodeObject>), typeof(Font), typeof(int), typeof(float), typeof(Vector2), typeof(bool), typeof(bool)]);
-        if (!Unpatched(measure) || measure.ReturnType != typeof(bool) || !measure.IsStatic) return instructions;
-        var code = instructions.ToList();
-        if (code.Count(i => i.Calls(measure)) != 4 || code.Count(i => i.operand is MethodInfo { Name: "ParseBbcode" }) != 1)
-            return code;
-        var cache = generator.DeclareLocal(typeof(FontProbes));
-        for (int i = code.Count - 1; i >= 0; --i)
-        {
-            if (!code[i].Calls(measure)) continue;
-            Call(code[i], nameof(Measure));
-            code.Insert(i, new CodeInstruction(OpCodes.Ldloca, cache).MoveLabelsFrom(code[i]));
-        }
-        return code;
-    }
-
-    private static bool Measure(TextParagraph paragraph, List<BbcodeObject> text, Font font, int size,
-        float spacing, Vector2 bounds, bool horizontal, bool vertical, ref FontProbes cache)
-    {
-        if (cache.TryGet(size, out bool result)) return result;
-        result = MegaLabelHelper.IsTooBig(paragraph, text, font, size, spacing, bounds, horizontal, vertical);
-        cache.Remember(size, result);
-        return result;
     }
 
     // RefreshLayout obtains a count once, but otherwise builds two lists and a

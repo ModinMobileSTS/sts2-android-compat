@@ -14,10 +14,14 @@ namespace STS2Mobile.Patches;
 internal static class RunEntryCollection
 {
     private enum Stage { Run, Act, Room }
-    [ThreadStatic] private static long _expiry;
-    [ThreadStatic] private static int _young;
-    [ThreadStatic] private static int _old;
+    private const long ManagedGrowthThreshold = 28L * 1024 * 1024;
+    private const int MaxRoomsBetweenCollections = 4;
+    private const long ConcurrentFinishTimeoutMs = 275;
+    [ThreadStatic] private static long _lastCollectionHeap;
+    [ThreadStatic] private static int _roomsSinceCollection;
+    [ThreadStatic] private static int _lastMajorCount;
     [ThreadStatic] private static bool _firstRoom;
+    [ThreadStatic] private static int _roomsSinceTrim;
     private static bool _useConcurrent;
 
     // Zero starts an opt-in collection. Positive tickets identify that exact
@@ -104,12 +108,30 @@ internal static class RunEntryCollection
     private static async Task CollectAfter(Task loading, Stage stage)
     {
         await loading;
-        long expiry = _expiry;
-        _expiry = 0;
-        if (stage == Stage.Act && expiry != 0 && System.Environment.TickCount64 < expiry &&
-            GC.CollectionCount(0) == _young && GC.CollectionCount(GC.MaxGeneration) == _old)
+        long heap = GC.GetTotalMemory(false);
+        int majorCount = GC.CollectionCount(GC.MaxGeneration);
+        bool majorAlreadyRan = _lastCollectionHeap != 0 && majorCount != _lastMajorCount;
+        if (majorAlreadyRan)
         {
-            PatchHelper.Log("Coalesced adjacent run/act collection.");
+            _lastCollectionHeap = heap;
+            _roomsSinceCollection = 0;
+            _lastMajorCount = majorCount;
+        }
+        if (stage == Stage.Run)
+        {
+            _firstRoom = true;
+            _roomsSinceCollection = 0;
+            _roomsSinceTrim = 0;
+        }
+        else if (stage == Stage.Room) _roomsSinceCollection++;
+        bool grew = _lastCollectionHeap == 0 || heap - _lastCollectionHeap >= ManagedGrowthThreshold;
+        // LoadRunAssets immediately loads the initial act. A subsequent act
+        // is a boundary only if no intervening major already reclaimed the room.
+        bool due = stage == Stage.Act && !_firstRoom && _roomsSinceCollection != 0 ||
+            _roomsSinceCollection >= MaxRoomsBetweenCollections;
+        if (!grew && !due)
+        {
+            if (stage == Stage.Room) NoteRoomCompletion();
             return;
         }
 
@@ -126,19 +148,19 @@ internal static class RunEntryCollection
             {
                 _useConcurrent = false; // Original template VM.
             }
-            // Use SGen's own concurrent mark workers. A busy collector can be
-            // finished by allocation pressure before the next frame. Bound the
-            // number of polling frames, not the amount of reachable live data.
+            // Bound elapsed time, not frame count: eight frames is only 67 ms at 120 Hz.
             if (ticket > 0)
             {
                 int frames = 0;
+                long started = System.Environment.TickCount64;
                 do
                 {
                     await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+                    frames++;
                     using var trace = FrameTrace.Measure("gc.step", detail);
-                    ticket = CollectStep(ticket, ++frames >= 8 ? 1 : 0);
+                    ticket = CollectStep(ticket, System.Environment.TickCount64 - started >= ConcurrentFinishTimeoutMs ? 1 : 0);
                 } while (ticket > 0);
-                PatchHelper.Log($"SGen {stage} asset collection completed in {frames} frame(s).");
+                PatchHelper.Log($"SGen {stage} asset collection completed in {frames} frame(s), elapsed_ms={System.Environment.TickCount64 - started}.");
             }
         }
         if (ticket < 0)
@@ -146,19 +168,29 @@ internal static class RunEntryCollection
             using var trace = FrameTrace.Measure("gc.full", detail);
             GC.Collect();
         }
-        if (stage == Stage.Run)
+        _lastCollectionHeap = GC.GetTotalMemory(false);
+        _lastMajorCount = GC.CollectionCount(GC.MaxGeneration);
+        _roomsSinceCollection = 0;
+        if (stage == Stage.Room) NoteRoomCompletion();
+    }
+
+    private static void NoteRoomCompletion()
+    {
+        if (_firstRoom)
         {
-            _firstRoom = true;
-            _young = GC.CollectionCount(0);
-            _old = GC.CollectionCount(GC.MaxGeneration);
-            _expiry = System.Environment.TickCount64 + 500;
-        }
-        else if (stage == Stage.Room && _firstRoom)
-        {
-            // The outgoing menu is still attached at Run/Act. Only the first
-            // room collection can release its tree and unused character art.
+            // The outgoing menu is still attached at Run/Act.
             _firstRoom = false;
             StartupMemory.ReleaseAllocatorSlack();
         }
+        else if (_roomsSinceTrim < MaxRoomsBetweenCollections) _roomsSinceTrim++;
+    }
+
+    // Only the owning single-player transition calls this after the collection
+    // task succeeds and the cover is still opaque. Don't trigger another GC.
+    internal static void TrimCoveredRoom()
+    {
+        if (_roomsSinceTrim < MaxRoomsBetweenCollections) return;
+        _roomsSinceTrim = 0;
+        StartupMemory.ReleaseAllocatorSlack();
     }
 }

@@ -67,6 +67,15 @@ internal static class GameFrameTracing
         Observe(typeof(AssetLoadingSession), "Process", "asset.session");
         Observe(typeof(PreloadManager), "LoadAssetSets", "asset.sets");
         Observe(typeof(NMainMenu), "Create", "menu.create");
+        const string screens = "MegaCrit.Sts2.Core.Nodes.Screens.";
+        Observe(game.GetType(screens + "MainMenu.NCompendiumSubmenu"), "OnSubmenuOpened", "compendium.open");
+        Observe(game.GetType(screens + "CardLibrary.NCardLibraryGrid"), "InitGrid", "card_library.init_grid", parameters: Type.EmptyTypes);
+        Observe(game.GetType(screens + "RelicCollection.NRelicCollection"), "LoadRelics", "relic_collection.load");
+        Observe(game.GetType(screens + "PotionLab.NPotionLab"), "LoadPotions", "potion_lab.load");
+        var bestiary = game.GetType(screens + "Bestiary.NBestiary");
+        Observe(bestiary, "CreateEntries", "bestiary.create_entries");
+        Observe(bestiary, "SelectMonster", "bestiary.select_monster");
+        Observe(game.GetType("MegaCrit.Sts2.Core.Nodes.Combat.NCreature"), "Create", "creature.create");
         Observe(typeof(NSceneContainer), "SetCurrentScene", "scene.attach");
         Observe(typeof(NRun), "Create", "run.create");
         Observe(typeof(RunManager), "GenerateMap", "run.map");
@@ -89,7 +98,7 @@ internal static class GameFrameTracing
         Observe(summary, "_Ready", "game_over.ready");
         Observe(summary, "AddScoreLine", "game_over.score");
         Observe(typeof(RunManager), "ToSave", "save.snapshot");
-        Observe(typeof(RunSaveManager), "SaveRun", "save.run");
+        Observe(typeof(RunSaveManager), "SaveRun", "save.run", parameters: [typeof(AbstractRoom)]);
         Observe(typeof(ProgressSaveManager), "SaveProgress", "save.progress");
         PatchHelper.Log($"Frame trace: {Phases.Count} synchronous game probes installed.");
 
@@ -122,7 +131,8 @@ internal static class GameFrameTracing
     {
         __state = default;
         if (!FrameTrace.Active || !Phases.TryGetValue(__originalMethod, out string phase)) return;
-        if (phase is "run.end" or "game_over.show" or "game_over.ready" or "menu.create" or "map.open" or "combat.rewards")
+        if (phase is "run.end" or "game_over.show" or "game_over.ready" or "menu.create" or "map.open" or "combat.rewards"
+            or "compendium.open" or "card_library.init_grid" or "relic_collection.load" or "potion_lab.load" or "bestiary.select_monster")
             FrameTrace.Context(phase);
         __state = FrameTrace.Measure(phase);
     }

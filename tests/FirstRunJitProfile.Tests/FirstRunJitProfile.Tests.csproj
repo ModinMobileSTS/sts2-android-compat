@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/Patches/FirstRunJitProfile.cs" Link="FirstRunJitProfile.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/ModelWarmupDependencies.cs" Link="ModelWarmupDependencies.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatJitPlan.cs" Link="CombatJitPlan.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/LearnedJitProfile.cs" Link="LearnedJitProfile.cs" />
   </ItemGroup>
 </Project>

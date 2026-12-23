@@ -27,6 +27,7 @@ public partial class Main
             await RenderWarmupFrame();
             await CheckSteadyFrame(viewport);
             await CheckRenderWarmupOffTree(viewport);
+            await CheckAnimatedReplica(viewport);
             CheckRenderWarmupInheritance();
             CheckRenderWarmupProcessMaterial();
             await CheckRenderWarmupDrawingTypes(viewport);
@@ -192,6 +193,57 @@ public partial class Main
         + $"func _enter_tree():\n\tEngine.set_meta(\"{WarmupProbePrefix}{probe}_enter\", int(Engine.get_meta(\"{WarmupProbePrefix}{probe}_enter\", 0)) + 1)\n"
         + $"func _ready():\n\tEngine.set_meta(\"{WarmupProbePrefix}{probe}_ready\", int(Engine.get_meta(\"{WarmupProbePrefix}{probe}_ready\", 0)) + 1)\n"
         + $"func _process(_delta):\n\tEngine.set_meta(\"{WarmupProbePrefix}{probe}_process\", int(Engine.get_meta(\"{WarmupProbePrefix}{probe}_process\", 0)) + 1)\n";
+
+    private async Task CheckAnimatedReplica(SubViewport viewport)
+    {
+        using var frames = new SpriteFrames();
+        using var first = RenderWarmupWhiteTexture();
+        using var other = RenderWarmupWhiteTexture();
+        using var script = new GDScript { SourceCode = "extends AnimatedSprite2D\n" };
+        Require(script.Reload() == Error.Ok, "Animated sprite fixture script must load.");
+        frames.AddFrame("default", other);
+        frames.AddAnimation("攻击");
+        frames.AddFrame("攻击", first);
+        frames.AddFrame("攻击", other);
+        var parent = new Node2D { Material = RenderWarmupMaterial(77) };
+        var source = new AnimatedSprite2D
+        {
+            SpriteFrames = frames, Animation = "攻击", Frame = 1, UseParentMaterial = true,
+            Position = new Vector2(96, 72), Rotation = 0.25f, Scale = new Vector2(1.5f, 2),
+            Offset = Vector2.One, FlipH = true, Centered = false, Modulate = Colors.Red, SelfModulate = Colors.Yellow,
+        };
+        source.SetScript(script);
+        parent.AddChild(source);
+        int changes = 0;
+        source.FrameChanged += () => changes++;
+        var copy = RenderReplicaWarmup.CreateReplica(source, out var reason) as Sprite2D;
+        try
+        {
+            Require(copy != null && copy.Texture == first && copy.Material == parent.Material && !copy.UseParentMaterial,
+                $"The current animation's first texture must use the inherited drawing material: {reason}");
+            using var attached = copy.GetScript();
+            Require(attached.VariantType == Variant.Type.Nil && copy.Transform == source.Transform && copy.Offset == source.Offset &&
+                copy.FlipH && !copy.Centered && copy.Modulate == source.Modulate && copy.SelfModulate == source.SelfModulate,
+                "An animated source requires an unbound static sprite with its own visual properties.");
+            viewport.AddChild(copy);
+            await RequireRenderWarmupPixels(viewport, "animated first frame");
+            Require(changes == 0 && source.Frame == 1 && !source.IsInsideTree(), "Sampling changed the live MOD animation.");
+            frames.AddAnimation("empty");
+            source.Animation = "empty";
+            Require(RenderReplicaWarmup.CreateReplica(source, out _) == null, "An empty clip must not invent a frame.");
+        }
+        finally { copy?.Free(); parent.Free(); }
+
+        // The room cache holds a PackedScene, not a live AnimatedSprite2D.
+        using var packed = Pack(new AnimatedSprite2D { SpriteFrames = frames, Animation = "攻击", Frame = 1 });
+        using var session = new RenderReplicaWarmup(viewport, deadline: Time.GetTicksUsec() + 5_000_000);
+        await session.QueueResourceAsync(packed);
+        var drawing = session.FlushAsync();
+        Require(session.Surface.GetChildCount() == 1 && session.Surface.GetChild(0) is Sprite2D { Texture: var texture } && texture == first,
+            "Serialized sprite_frames must contribute the selected clip without instantiating the scene.");
+        await drawing;
+        Require(session.Drawn == 1 && session.Surface.GetChildCount() == 0, "The serialized frame must be drawn once and released.");
+    }
 
     private async Task CheckRenderWarmupOffTree(SubViewport viewport)
     {

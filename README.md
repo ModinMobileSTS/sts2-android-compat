@@ -242,13 +242,12 @@ Current implementation (`STS2AndroidPortCompat`):
   during runs. Shared, explicit gameplay,
   learned and runtime pins remain protected. Low-level optimizations default
   on independently of the saved legacy preload settings. The four options
-  cover GLES program caching, all combat effect scenes (loaded, never played),
-  combat code compilation and missed-resource learning. After model and menu
-  initialization, the paired Mono VM confirms which model and Godot base
-  classes have finished initialization without triggering them. Run and combat
-  boundaries admit previously cold owners only after the same passive checks.
-  Generated dispatchers on six core scripts keep their bounded main-thread pass.
-  Both queues respect Harmony patches and use per-method, thread-local tokens.
+  cover GLES program caching, common combat effects, combat code compilation
+  and missed-resource learning. Only shared stock paths can be learned. After
+  model and menu initialization, the paired Mono VM can compile methods without
+  running static initializers. Stock learning stays separate from a bounded share
+  of work for the selected MOD models. Neither startup pass walks MOD directories
+  or assemblies. Patched entry points and state machines are excluded per module.
   The worker prioritizes the party's cards, their powers and current act enemies;
   a pending job for the actual room or deck can still preempt that broad selection.
   In optimized single-player transitions, add shared resources for the current run
@@ -259,6 +258,12 @@ Current implementation (`STS2AndroidPortCompat`):
   constructor or a gameplay callback to preview an effect. Prepare menu essentials
   during results, not as permanent pins. See `FramePreparation.Tests`,
   `SpineWarmup.Tests` and `FirstRunJitProfile.Tests` for focused regressions.
+  Ordinary MODs can supply run and room declarations, including Unicode paths.
+  The GLES pass uses cached resources; visual previews use isolated Spine copies
+  or static first-frame sprites. No encounter generation or move construction.
+  Text, card presentation and native Spine hooks opt out on Harmony conflicts;
+  playability query reuse stays disabled with MODs. `RoomWarmup.Tests` exercises
+  these asset boundaries against the local game references.
   On audited versions, asynchronous act and room loads that finish a full collection
   allow a draw before scene construction, including when the loader finishes
   after rendering. Waiting is bounded to two process frames.

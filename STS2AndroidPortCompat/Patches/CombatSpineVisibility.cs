@@ -1,11 +1,12 @@
 #if STS2_TARGET_1130 || STS2_TARGET_1110
 using System;
+using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Animation;
 using MegaCrit.Sts2.Core.Combat;
-using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Animation;
@@ -26,22 +27,42 @@ namespace STS2Mobile.Patches;
 internal static class CombatSpineVisibility
 {
     private const int Manual = 2;
-    private static readonly StringName GetMode = "get_update_mode", SetMode = "set_update_mode";
+    private static class Mode
+    {
+        internal static readonly StringName Get = "get_update_mode", Set = "set_update_mode";
+    }
     private static readonly ConditionalWeakTable<Node2D, Watch> Watching = new();
     private static AccessTools.FieldRef<NCreature, CreatureAnimator> _animator;
     private static AccessTools.FieldRef<CreatureAnimator, AnimState> _state;
 
     internal static void Install(Harmony harmony)
     {
-        if (PerformanceGameBuild.Series(typeof(NGame).Assembly) < 111 || ModManager.IsRunningModded()) return;
-        _animator = AccessTools.FieldRefAccess<NCreature, CreatureAnimator>("_spineAnimator");
-        _state = AccessTools.FieldRefAccess<CreatureAnimator, AnimState>("_currentState");
-        var trigger = AccessTools.DeclaredMethod(typeof(NCreature), nameof(NCreature.SetAnimationTrigger), [typeof(string)]);
-        if (trigger == null) return;
-        harmony.Patch(trigger, prefix: new HarmonyMethod(typeof(CombatSpineVisibility), nameof(Wake)));
+        if (PerformanceGameBuild.Series(typeof(NGame).Assembly) < 111) return;
         foreach (var type in new[] { typeof(NCreature), typeof(NOrbVfx), typeof(NSpineAutoPlayer) })
-            harmony.Patch(AccessTools.DeclaredMethod(type, "_Ready", Type.EmptyTypes),
-                postfix: new HarmonyMethod(typeof(CombatSpineVisibility), nameof(Ready)));
+        {
+            try
+            {
+                var ready = AccessTools.DeclaredMethod(type, "_Ready", Type.EmptyTypes);
+                if (!Available(ready)) continue;
+                if (type == typeof(NCreature))
+                {
+                    // A creature can only sleep if every trigger can wake it.
+                    // Orbs and auto-players have no dependency on this hook.
+                    var trigger = AccessTools.DeclaredMethod(type, nameof(NCreature.SetAnimationTrigger), [typeof(string)]);
+                    if (!Available(trigger)) continue;
+                    _animator = AccessTools.FieldRefAccess<NCreature, CreatureAnimator>("_spineAnimator");
+                    _state = AccessTools.FieldRefAccess<CreatureAnimator, AnimState>("_currentState");
+                    harmony.Patch(trigger, prefix: new HarmonyMethod(typeof(CombatSpineVisibility), nameof(Wake)));
+                }
+                harmony.Patch(ready, postfix: new HarmonyMethod(typeof(CombatSpineVisibility), nameof(Ready)));
+            }
+            catch (Exception error)
+            {
+                PatchHelper.Log($"Skipping {type.Name} Spine visibility: {error.Message}");
+            }
+        }
+
+        bool Available(MethodInfo method) => method != null && Harmony.GetPatchInfo(method)?.Owners.Any(id => id != harmony.Id) != true;
     }
 
     private static void Wake(NCreature __instance)
@@ -62,7 +83,7 @@ internal static class CombatSpineVisibility
             NOrbVfx orb => orb.GetNodeOrNull<Node2D>("SpineSkeleton"),
             _ => null
         };
-        if (sprite == null || sprite.GetClass() != "SpineSprite" || !sprite.HasMethod(GetMode) || !sprite.HasMethod(SetMode) ||
+        if (sprite == null || sprite.GetClass() != "SpineSprite" || !sprite.HasMethod(Mode.Get) || !sprite.HasMethod(Mode.Set) ||
             Watching.TryGetValue(sprite, out _)) return;
         using var script = sprite.GetScript();
         if (script.VariantType != Variant.Type.Nil) return;
@@ -116,17 +137,17 @@ internal static class CombatSpineVisibility
             // A subsequent trigger wakes even a hidden character synchronously.
             if (creature != null && (_animator(creature) is not { } animator ||
                 _state(animator) is not { IsLooping: true, NextState: null, Id: "idle_loop" or "low_health_loop" })) return;
-            using var mode = sprite.Call(GetMode);
+            using var mode = sprite.Call(Mode.Get);
             if (mode.VariantType != Variant.Type.Int || mode.AsInt32() is not (0 or 1)) return;
             _previous = mode.AsInt32();
-            sprite.Call(SetMode, Manual).Dispose();
+            sprite.Call(Mode.Set, Manual).Dispose();
         }
 
         internal void Restore()
         {
             if (_previous < 0) return;
-            using var mode = sprite.Call(GetMode);
-            if (mode.AsInt32() == Manual) sprite.Call(SetMode, _previous).Dispose();
+            using var mode = sprite.Call(Mode.Get);
+            if (mode.AsInt32() == Manual) sprite.Call(Mode.Set, _previous).Dispose();
             _previous = -1;
         }
 

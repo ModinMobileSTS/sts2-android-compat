@@ -24,8 +24,8 @@ internal static class TextLayoutPatches
 
     internal static void Install(Harmony harmony)
     {
-        // Called once by CardHotPathPatches after the build and mod checks. Avoid
-        // bypassing presentation hooks even if only the measurement helper changed.
+        // A modded measurement helper can affect both plain and rich labels,
+        // even when the label methods themselves have no Harmony patches.
         _installing = true;
         try
         {
@@ -150,8 +150,35 @@ internal static class TextLayoutPatches
         if (pending.Text != null) SizesByLayout.Store(pending, size);
     }
 
+    // Keep the game's font search and overflow decisions. Its max/last/last+1
+    // probes are often measured again by the binary search over the same parsed
+    // BBCode. Only remember exact probes in this invocation, never font resources.
+    internal struct FontProbes
+    {
+        private int _count;
+        private (int Size, bool Result) _max, _last, _next;
+
+        internal bool TryGet(int size, out bool result)
+        {
+            if (_count > 0 && _max.Size == size) result = _max.Result;
+            else if (_count > 1 && _last.Size == size) result = _last.Result;
+            else if (_count > 2 && _next.Size == size) result = _next.Result;
+            else { result = false; return false; }
+            return true;
+        }
+
+        internal void Remember(int size, bool result)
+        {
+            if (_count == 0) _max = (size, result);
+            else if (_count == 1) _last = (size, result);
+            else if (_count == 2) _next = (size, result);
+            else return;
+            ++_count;
+        }
+    }
+
     private static bool Measure(TextParagraph paragraph, List<BbcodeObject> text, Font font, int size,
-        float spacing, Vector2 bounds, bool horizontal, bool vertical, ref CardHotPathPatches.FontProbes cache)
+        float spacing, Vector2 bounds, bool horizontal, bool vertical, ref FontProbes cache)
     {
         if (cache.TryGet(size, out bool result)) return result;
         result = MegaLabelHelper.IsTooBig(paragraph, text, font, size, spacing, bounds, horizontal, vertical);
@@ -200,7 +227,7 @@ internal static class TextLayoutPatches
             // Consume the request before measurement. A nested resize or text
             // update must survive; exceptions must leave a retry possible.
             code[reset - 1].opcode = OpCodes.Ldc_I4_0;
-            probes = generator.DeclareLocal(typeof(CardHotPathPatches.FontProbes));
+            probes = generator.DeclareLocal(typeof(FontProbes));
             completed = generator.DeclareLocal(typeof(bool));
             var success = generator.DefineLabel();
             code[cleanup].labels.Add(success);

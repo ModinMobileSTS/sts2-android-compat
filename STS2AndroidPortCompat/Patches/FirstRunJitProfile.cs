@@ -7,6 +7,24 @@ using System.Runtime.InteropServices;
 
 namespace STS2Mobile.Patches;
 
+// Filled from the loader on the game thread, then shared read-only. Never
+// enumerate the types of a mod, including its extra DLLs.
+internal sealed class JitModScope
+{
+    private readonly HashSet<Assembly> _assemblies = new();
+
+    internal void Add(Assembly assembly)
+    {
+        if (assembly == null || assembly.IsDynamic || assembly.IsCollectible ||
+            assembly == typeof(JitModScope).Assembly) return;
+        string name = assembly.GetName().Name;
+        if (!string.Equals(name, "sts2", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(name, "STS2Mobile", StringComparison.OrdinalIgnoreCase)) _assemblies.Add(assembly);
+    }
+
+    internal bool Contains(Assembly assembly) => _assemblies.Contains(assembly);
+}
+
 internal sealed class FirstRunJitProfile
 {
     private const string Core = "MegaCrit.Sts2.Core.";
@@ -88,16 +106,18 @@ internal sealed class FirstRunJitProfile
     internal readonly record struct Candidate(MethodBase Entry, MethodBase Target);
     private readonly record struct GenericCall(MethodInfo Method, Type State);
     private readonly Module _module;
+    private readonly JitModScope _mods;
     private readonly Dictionary<Type, List<GenericCall>> _families = new();
     private readonly Dictionary<Type, MethodInfo[]> _hosts = new();
     private readonly Type _pool, _poolable;
 
     // One catalogue per plan. Cache both the ordinary host methods and the
     // exact open definitions: selecting a card must never enumerate Hook again.
-    internal FirstRunJitProfile(Assembly assembly)
+    internal FirstRunJitProfile(Assembly assembly, JitModScope mods = null)
     {
         if (!IsGame(assembly)) throw new ArgumentException("Expected the stock game assembly", nameof(assembly));
         _module = assembly.ManifestModule;
+        _mods = mods;
         _pool = assembly.GetType(Core + "Nodes.Pooling.NodePool`1");
         _poolable = assembly.GetType(Core + "Nodes.Pooling.IPoolable");
         foreach (string path in new[] { "Commands.PowerCmd", "Commands.OrbCmd", "Entities.Creatures.Creature",
@@ -203,10 +223,30 @@ internal sealed class FirstRunJitProfile
         method.GetCustomAttribute<AsyncStateMachineAttribute>(false)?.StateMachineType ??
         method.GetCustomAttribute<IteratorStateMachineAttribute>(false)?.StateMachineType;
 
+    // CustomAttributeData reads the compiler's Type argument without running
+    // constructors (including unrelated, user-defined attributes on a mod).
+    private static Type ModState(MethodInfo method)
+    {
+        foreach (var data in method.CustomAttributes)
+            if ((data.AttributeType == typeof(AsyncStateMachineAttribute) ||
+                 data.AttributeType == typeof(IteratorStateMachineAttribute) ||
+                 data.AttributeType == typeof(AsyncIteratorStateMachineAttribute)) &&
+                data.ConstructorArguments.Count == 1 && data.ConstructorArguments[0].Value is Type state) return state;
+        return null;
+    }
+
     private static MethodInfo StateBody(MethodInfo entry, Type state)
     {
-        if (state == null || state.Module != entry.Module || state.DeclaringType != entry.DeclaringType) return null;
-        if (entry.IsGenericMethod)
+        if (state == null || state.Module != entry.Module) return null;
+        var owner = entry.DeclaringType;
+        if (owner.IsConstructedGenericType)
+        {
+            if (state.DeclaringType != owner.GetGenericTypeDefinition() || !state.IsGenericTypeDefinition ||
+                state.GetGenericArguments().Length != owner.GetGenericArguments().Length) return null;
+            state = state.MakeGenericType(owner.GetGenericArguments());
+        }
+        else if (state.DeclaringType != owner) return null;
+        else if (entry.IsGenericMethod)
         {
             if (!state.IsGenericTypeDefinition || state.GetGenericArguments().Length != 1) return null;
             state = state.MakeGenericType(entry.GetGenericArguments());
@@ -232,7 +272,7 @@ internal sealed class FirstRunJitProfile
         }
     }
 
-    private IEnumerable<Candidate> DeclaredMethods(Type owner, bool startup)
+    private IEnumerable<Candidate> DeclaredMethods(Type owner, bool startup, bool mod = false)
     {
         foreach (var ctor in owner.GetConstructors(Declared & ~BindingFlags.Static))
             if (HasManagedBody(ctor)) yield return new(ctor, ctor);
@@ -248,12 +288,43 @@ internal sealed class FirstRunJitProfile
             }
             if (!HasManagedBody(method)) continue;
             yield return new(method, method);
-            if (StateBody(method, AsyncState(method)) is { } body && IsSafeMethod(body, _module)) yield return new(method, body);
+            if (StateBody(method, mod ? ModState(method) : AsyncState(method)) is { IsStatic: false } body &&
+                (mod ? !body.ContainsGenericParameters && HasManagedBody(body) : IsSafeMethod(body, _module)))
+                yield return new(method, body);
         }
+    }
+
+    // Mono's RuntimeType inherits MemberInfo.IsCollectible (always true).
+    // Check the actual assemblies, including a closed model's type arguments.
+    private static bool StableType(Type type)
+    {
+        while (type.HasElementType) type = type.GetElementType();
+        if (type.Assembly.IsCollectible || type.Assembly.IsDynamic) return false;
+        if (type.IsConstructedGenericType)
+            foreach (var argument in type.GetGenericArguments())
+                if (!StableType(argument)) return false;
+        return true;
+    }
+
+    private bool IsModModel(Type owner)
+    {
+        if (_mods?.Contains(owner.Assembly) != true || owner.IsAbstract || owner.ContainsGenericParameters ||
+            IsState(owner) || (owner.IsConstructedGenericType && !StableType(owner))) return false;
+        for (var parent = owner.BaseType; parent != null; parent = parent.BaseType)
+            if (parent.Module == _module && parent.Namespace == Core + "Models" && parent.Name is
+                "CharacterModel" or "CardModel" or "RelicModel" or "PotionModel" or "OrbModel" or "PowerModel" or
+                "AfflictionModel" or "EnchantmentModel" or "MonsterModel" or "EncounterModel") return true;
+        return false;
     }
 
     internal IEnumerable<Candidate> MethodsForOwner(Type owner, bool startup = false)
     {
+        if (owner != null && owner.Module != _module)
+        {
+            if (!startup && IsModModel(owner))
+                foreach (var item in DeclaredMethods(owner, startup: false, mod: true)) yield return item;
+            yield break; // No stock generic hosts or IL dependency expansion.
+        }
         if (!IsGameplayType(owner, _module) || owner.IsEnum || owner.IsGenericType || IsState(owner)) yield break;
         foreach (var item in DeclaredMethods(owner, startup)) yield return item;
         if (!IsStockArgument(owner, _module)) yield break;

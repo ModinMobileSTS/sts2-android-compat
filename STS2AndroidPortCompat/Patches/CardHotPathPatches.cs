@@ -29,27 +29,29 @@ internal static class CardHotPathPatches
 
     internal static void Apply(Harmony harmony)
     {
-        // Modded rules, event accessors and presentation hooks can all have side effects.
-        // In particular, matching card/model IDs do not imply a pure ShouldPlay hook.
+        if (_installed) return;
+        _installed = true;
+        _installing = true;
         try
         {
-            if (_installed || ModManager.IsRunningModded()) return;
-            _installed = true;
-            _installing = true;
-            Install(harmony, Method(typeof(NPlayerHand), "RefreshLayout", typeof(void)), nameof(HandLayout));
+            // Keep every model lookup and scene lookup, even on modded cards.
             Install(harmony, Method(Card, "_Ready", typeof(void)), nameof(ReadyPaths));
             Install(harmony, Method(Holder, "_Ready", typeof(void)), nameof(ReadyPaths));
             Install(harmony, Method(typeof(NCardHolder), "ConnectSignals", typeof(void)), nameof(ReadyPaths));
-            Install(harmony, Method(Card, "SubscribeToModel", typeof(void), typeof(CardModel)), nameof(CardEvents));
-            Install(harmony, Method(Card, "UnsubscribeFromModel", typeof(void), typeof(CardModel)), nameof(CardEvents));
-            Install(harmony, Method(Holder, "SubscribeToEvents", typeof(void), typeof(CardModel)), nameof(HolderEvents));
-            Install(harmony, Method(Holder, "UnsubscribeFromEvents", typeof(void), typeof(CardModel)), nameof(HolderEvents));
             Install(harmony, Method(Card, "UpdateTitleLabel", typeof(void)), nameof(Colors));
             Install(harmony, Method(Card, "UpdateEnergyCostColor", typeof(void), typeof(PileType)), nameof(Colors));
             Install(harmony, Method(Card, "UpdateStarCostColor", typeof(void), typeof(PileType)), nameof(Colors));
             Install(harmony, Method(Card, "UpdatePortrait", typeof(void)), nameof(Portrait));
+
+            // Modded hand enumeration, event accessors and ShouldPlay hooks can
+            // have side effects even when their callers have no Harmony patches.
+            if (ModManager.IsRunningModded()) return;
+            Install(harmony, Method(typeof(NPlayerHand), "RefreshLayout", typeof(void)), nameof(HandLayout));
+            Install(harmony, Method(Card, "SubscribeToModel", typeof(void), typeof(CardModel)), nameof(CardEvents));
+            Install(harmony, Method(Card, "UnsubscribeFromModel", typeof(void), typeof(CardModel)), nameof(CardEvents));
+            Install(harmony, Method(Holder, "SubscribeToEvents", typeof(void), typeof(CardModel)), nameof(HolderEvents));
+            Install(harmony, Method(Holder, "UnsubscribeFromEvents", typeof(void), typeof(CardModel)), nameof(HolderEvents));
             InstallQueries(harmony);
-            if (PerformanceGameBuild.IsCompatible(Card.Assembly)) TextLayoutPatches.Install(harmony);
         }
         catch (Exception error)
         {
@@ -156,6 +158,8 @@ internal static class CardHotPathPatches
         private readonly CardModel _outer;
         private readonly Query _previous;
 
+        internal CostScope(NCard card) : this(_shareCosts ? card.Model : null) { }
+
         internal CostScope(CardModel model)
         {
             _outer = _painting;
@@ -169,7 +173,7 @@ internal static class CardHotPathPatches
 
     private static void PaintCosts(NCard card, PileType pile)
     {
-        using var scope = new CostScope(_shareCosts ? card.Model : null);
+        using var scope = new CostScope(card);
         _energy(card, pile);
         _stars(card, pile);
     }
@@ -302,7 +306,9 @@ internal static class CardHotPathPatches
         if (!_installing) return instructions;
         var texture = Method(typeof(TextureRect), "set_Texture", typeof(void), typeof(Texture2D));
         var material = Method(typeof(CanvasItem), "set_Material", typeof(void), typeof(Material));
-        if (!Unpatched(texture) || !Unpatched(material)) return instructions;
+        if (!Unpatched(texture) || !Unpatched(material) ||
+            !Unpatched(Method(typeof(TextureRect), "get_Texture", typeof(Texture2D))) ||
+            !Unpatched(Method(typeof(CanvasItem), "get_Material", typeof(Material)))) return instructions;
         var code = instructions.ToList();
         foreach (var instruction in code)
         {
@@ -326,7 +332,8 @@ internal static class CardHotPathPatches
     {
         if (!_installing) return instructions;
         var setter = Method(typeof(Control), nameof(Control.AddThemeColorOverride), typeof(void), typeof(StringName), typeof(Color));
-        if (setter == null) return instructions;
+        if (!Unpatched(setter) || !Unpatched(Method(typeof(Control), nameof(Control.HasThemeColorOverride), typeof(bool), typeof(StringName))) ||
+            !Unpatched(Method(typeof(Control), nameof(Control.GetThemeColor), typeof(Color), typeof(StringName), typeof(StringName)))) return instructions;
         var code = instructions.ToList();
         foreach (var instruction in code)
             if (instruction.Calls(setter)) Call(instruction, nameof(SetColor));
@@ -339,33 +346,6 @@ internal static class CardHotPathPatches
         // not last frame's writes: the card can be pooled or externally restyled.
         if (!control.HasThemeColorOverride(name) || control.GetThemeColor(name) != color)
             control.AddThemeColorOverride(name, color);
-    }
-
-    // Keep the game's font search and overflow decisions. Its max/last/last+1
-    // probes are often measured again by the binary search over the same parsed
-    // BBCode. Only remember exact probes in this invocation, never font resources.
-    internal struct FontProbes
-    {
-        private int _count;
-        private (int Size, bool Result) _max, _last, _next;
-
-        internal bool TryGet(int size, out bool result)
-        {
-            if (_count > 0 && _max.Size == size) result = _max.Result;
-            else if (_count > 1 && _last.Size == size) result = _last.Result;
-            else if (_count > 2 && _next.Size == size) result = _next.Result;
-            else { result = false; return false; }
-            return true;
-        }
-
-        internal void Remember(int size, bool result)
-        {
-            if (_count == 0) _max = (size, result);
-            else if (_count == 1) _last = (size, result);
-            else if (_count == 2) _next = (size, result);
-            else return;
-            ++_count;
-        }
     }
 
     // RefreshLayout obtains a count once, but otherwise builds two lists and a
@@ -409,13 +389,12 @@ internal static class CardHotPathPatches
     private static IEnumerable<CodeInstruction> ReadyPaths(IEnumerable<CodeInstruction> instructions)
     {
         if (!_installing) return instructions;
+        var convert = AccessTools.DeclaredMethod(typeof(NodePath), "op_Implicit", [typeof(string)]);
+        if (!Unpatched(convert) || !convert.IsStatic || convert.ReturnType != typeof(NodePath)) return instructions;
         var code = instructions.ToList();
         for (int i = 1; i + 1 < code.Count; ++i)
         {
-            if (code[i - 1].opcode != OpCodes.Ldstr || code[i].labels.Count != 0 ||
-                code[i].operand is not MethodInfo { Name: "op_Implicit", IsStatic: true } convert ||
-                convert.DeclaringType != typeof(NodePath) || convert.ReturnType != typeof(NodePath) ||
-                convert.GetParameters() is not [var source] || source.ParameterType != typeof(string) ||
+            if (code[i - 1].opcode != OpCodes.Ldstr || code[i].labels.Count != 0 || !code[i].Calls(convert) ||
                 code[i + 1].operand is not MethodInfo { Name: "GetNode" } get || get.DeclaringType != typeof(Node)) continue;
             Call(code[i], nameof(ReadyPath));
         }

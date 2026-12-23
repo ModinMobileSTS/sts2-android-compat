@@ -9,9 +9,10 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Runs;
 using STS2Mobile.Android;
 #if STS2_TARGET_1130 || STS2_TARGET_1110
-using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 #endif
 
@@ -30,12 +31,31 @@ internal static class FirstRunCodeWarmup
             prefix: PatchHelper.Method(typeof(FirstRunCodeWarmup), nameof(AssetSetPrefix)));
     }
 
-    private static HashSet<int> PatchedTokens(Assembly assembly)
+    private static JitModScope LoadedMods()
     {
-        var patched = new HashSet<int>();
+        var mods = new JitModScope();
+        // Legacy Mod has one assembly; newer versions include extra DLLs.
+        var assemblies = typeof(Mod).GetField("assemblies");
+        var assembly = typeof(Mod).GetField("assembly");
+        ForEach(ModManager.GetLoadedMods(), mod =>
+        {
+            if (assembly?.GetValue(mod) is Assembly single) mods.Add(single);
+            if (assemblies?.GetValue(mod) is IEnumerable<Assembly> extras) ForEach(extras, mods.Add);
+        });
+        return mods;
+    }
+
+    private static HashSet<(Module, int)> PatchedTokens(Assembly game, JitModScope mods)
+    {
+        var patched = new HashSet<(Module, int)>();
         foreach (var method in Harmony.GetAllPatchedMethods())
-            if (method.Module == assembly.ManifestModule && Harmony.GetPatchInfo(method)?.Owners.Count > 0)
-                patched.Add(method.MetadataToken);
+        {
+            var module = method.Module;
+            if (module.Assembly != game && module.Assembly != typeof(FirstRunCodeWarmup).Assembly &&
+                !mods.Contains(module.Assembly)) continue;
+            if (method.DeclaringType != null && Harmony.GetPatchInfo(method)?.Owners.Count > 0)
+                patched.Add((module, method.MetadataToken));
+        }
         return patched;
     }
 
@@ -54,7 +74,8 @@ internal static class FirstRunCodeWarmup
         try
         {
             // Harmony ownership and all game/scene access stay on this thread.
-            var patched = PatchedTokens(assembly);
+            var mods = LoadedMods();
+            var patched = PatchedTokens(assembly, mods);
             if (PreloadPolicy.LearningEnabled)
             {
                 try
@@ -74,7 +95,7 @@ internal static class FirstRunCodeWarmup
             var profile = _profile;
             plan = await Task.Run(() =>
             {
-                var result = new CombatJitPlan(assembly, patched);
+                var result = new CombatJitPlan(assembly, patched, mods);
                 result.Discover(profile);
                 return result;
             });
@@ -126,7 +147,6 @@ internal static class FirstRunCodeWarmup
 
     private static void QueueCompat(CombatJitPlan plan)
     {
-        var patched = PatchedTokens(typeof(FirstRunCodeWarmup).Assembly);
         int queued = 0;
         foreach (Type owner in new[] { typeof(MobileInputPolicyPatches), typeof(MobileTapPreviewPatches),
             typeof(MobileTooltipPatches), typeof(AndroidFontCoveragePatches), typeof(DisplaySettingsPatches),
@@ -136,14 +156,38 @@ internal static class FirstRunCodeWarmup
             foreach (MethodInfo method in owner.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public |
                 BindingFlags.NonPublic | BindingFlags.Static))
             {
-                if (method.Name is "Apply" or "TryInstall" || method.ContainsGenericParameters ||
-                    patched.Contains(method.MetadataToken) || !FirstRunJitProfile.HasManagedBody(method)) continue;
-                plan.EnqueueCompat(method);
-                queued++;
+                if (method.Name is not ("Apply" or "TryInstall") && plan.EnqueueCompat(method)) queued++;
             }
         }
         PatchHelper.Log($"Combat JIT STS2Mobile: queued={queued}");
     }
+
+    // A throwing getter or Current only loses its own model. If MoveNext or
+    // Dispose fails, keep the prefix already collected and the outer sequence.
+    private static void ForEach<T>(IEnumerable<T> models, Action<T> collect, Func<bool> stop = null)
+    {
+        if (models == null) return;
+        try
+        {
+            using var iterator = models.GetEnumerator();
+            while (stop?.Invoke() != true && iterator.MoveNext())
+            {
+                try { if (iterator.Current is { } model) collect(model); }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    PatchHelper.Log($"Combat JIT skipped {typeof(T).Name}: {error.GetType().Name}");
+                }
+            }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            PatchHelper.Log($"Combat JIT stopped {typeof(T).Name} enumeration: {error.GetType().Name}");
+        }
+    }
+
+    private const BindingFlags InstanceField = BindingFlags.Instance | BindingFlags.NonPublic;
+    private static readonly FieldInfo CachedCards = typeof(CardPoolModel).GetField("_allCards", InstanceField);
+    private static readonly FieldInfo CachedEncounters = typeof(ActModel).GetField("_allEncounters", InstanceField);
 
     private static void AssetSetPrefix(string __0)
     {
@@ -151,34 +195,61 @@ internal static class FirstRunCodeWarmup
         if (plan == null || plan.Exhausted || string.IsNullOrEmpty(__0)) return;
         const string characters = "characters=", chapter = "Act=";
         bool run = __0.StartsWith(characters, StringComparison.Ordinal);
-        if (!run && !__0.StartsWith(chapter, StringComparison.Ordinal)) return;
+        if ((!run && !__0.StartsWith(chapter, StringComparison.Ordinal)) || !TransitionWarmup.SinglePlayer()) return;
         try
         {
             using var trace = FrameTrace.Measure("jit.select", run ? "characters" : "act");
+            // Read the active objects first. ModelDb's canonical act can be cold
+            // even when the run's mutable copy has already generated its rooms.
+            var state = RunManager.Instance.DebugOnlyGetState();
             var owners = new HashSet<Type>();
+            ulong deadline = Time.GetTicksUsec() + 5_000;
+            Func<bool> stop = () => owners.Count >= CombatJitPlan.PoolBudget || Time.GetTicksUsec() >= deadline;
             if (run)
             {
                 string[] ids = __0[characters.Length..].Split(',');
-                foreach (var model in ModelDb.AllCharacters)
+                void SelectCharacter(CharacterModel model)
                 {
-                    if (model.GetType().Assembly != typeof(CharacterModel).Assembly || Array.IndexOf(ids, model.Id.Entry) < 0) continue;
-                    foreach (CardModel card in model.CardPool.AllCards)
-                        if (card.GetType().Assembly == typeof(CardModel).Assembly) owners.Add(card.GetType());
+                    var type = model.GetType();
+                    if (!plan.Allows(type.Assembly) || Array.IndexOf(ids, model.Id?.Entry) < 0 || !owners.Add(type)) return;
+                    var pool = model.CardPool;
+                    if (pool == null || !plan.Allows(pool.GetType().Assembly)) return;
+                    // GetRunAssetPaths has already consumed AllCards. Do not
+                    // trigger GenerateAllCards on a fresh, uncached mod pool.
+                    if (pool.GetType().Assembly != typeof(CardPoolModel).Assembly && CachedCards?.GetValue(pool) == null &&
+                        pool.GetType().GetProperty(nameof(CardPoolModel.AllCards))?.DeclaringType == typeof(CardPoolModel)) return;
+                    ForEach(pool.AllCards, card => owners.Add(card.GetType()), stop);
                 }
+                if (state?.Players is { Count: > 0 } players)
+                    ForEach(players, player => SelectCharacter(player.Character), stop);
+                else ForEach(ModelDb.AllCharacters, SelectCharacter, stop);
             }
             else
             {
-                foreach (var act in ModelDb.Acts)
-                    if (act.GetType().Assembly == typeof(ActModel).Assembly && __0.AsSpan(chapter.Length).SequenceEqual(act.Id.Entry))
-                        foreach (var monster in act.AllMonsters)
-                            if (monster.GetType().Assembly == typeof(MonsterModel).Assembly) owners.Add(monster.GetType());
+                void SelectAct(ActModel act)
+                {
+                    var assembly = act.GetType().Assembly;
+                    if (!plan.Allows(assembly) || !__0.AsSpan(chapter.Length).SequenceEqual(act.Id?.Entry)) return;
+                    // AllMonsters flattens AllPossibleMonsters. Visit each
+                    // encounter separately so one broken getter cannot hide
+                    // the rest, and never generate encounters on a cold mod act.
+                    var encounters = assembly == typeof(ActModel).Assembly ? act.AllEncounters :
+                        CachedEncounters?.GetValue(act) as IEnumerable<EncounterModel>;
+                    ForEach(encounters, encounter =>
+                    {
+                        if (plan.Allows(encounter.GetType().Assembly))
+                            ForEach(encounter.AllPossibleMonsters, monster => owners.Add(monster.GetType()), stop);
+                    }, stop);
+                }
+                if (state?.Act is { } current && __0.AsSpan(chapter.Length).SequenceEqual(current.Id?.Entry)) SelectAct(current);
+                else ForEach(ModelDb.Acts, SelectAct, stop);
             }
 
             plan.EnqueueOwners(owners, room: false);
         }
-        catch (Exception error) when (error is InvalidOperationException or ArgumentException or TypeLoadException or MissingMemberException)
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            PatchHelper.Log($"Combat JIT selection skipped: {error.Message}");
+            PatchHelper.Log($"Combat JIT selection skipped: {error.GetType().Name}");
         }
     }
 

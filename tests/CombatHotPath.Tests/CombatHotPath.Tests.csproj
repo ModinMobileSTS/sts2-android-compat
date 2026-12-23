@@ -4,6 +4,8 @@
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
+    <DefineConstants Condition="'$(Sts2Target1110)' == 'true'">$(DefineConstants);STS2_TARGET_1110</DefineConstants>
+    <DefineConstants Condition="'$(Sts2Target1130)' == 'true'">$(DefineConstants);STS2_TARGET_1130</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/PatchHelper.cs" Link="PatchHelper.cs" />
@@ -13,6 +15,7 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" Link="PoolSignalVisitor.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" Link="ReplayBufferPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatListenerSnapshots.cs" Link="CombatListenerSnapshots.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/CombatSpineVisibility.cs" Link="CombatSpineVisibility.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/HandAnimationSteps.cs" Link="HandAnimationSteps.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/EpochFilterPatches.cs" Link="EpochFilterPatches.cs" />
     <Reference Include="0Harmony" Condition="Exists('$(HarmonyReferenceDir)/0Harmony.dll')">

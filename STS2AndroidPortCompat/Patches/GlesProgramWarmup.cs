@@ -23,6 +23,18 @@ internal sealed class GlesProgramWarmup
     private static StringName _prepare;
     private static StringName _stats;
     private static bool _maleoon;
+    // A resource reloaded at the same path needs another scan. Keep only native
+    // identities, never a Resource reference or a process-wide path blacklist.
+    private static readonly HashSet<ulong> Scanned = new();
+    private static int _generation;
+    internal static bool Available => _engine != null && PreloadPolicy.GlesEnabled;
+
+    internal static void Reset()
+    {
+        _generation++;
+        Scanned.Clear();
+    }
+
     private readonly Dictionary<ulong, int> _visited = new();
     private readonly HashSet<string> _files = new(StringComparer.Ordinal);
     private readonly List<CanvasItemMaterial> _canvas = new();
@@ -40,28 +52,38 @@ internal sealed class GlesProgramWarmup
     // is deliberately fire-and-forget and must never acquire this extra wait.
     private static void AfterLoad(string __0, IEnumerable<string>[] __1, ref Task<AssetLoadingSession> __result)
     {
-        if (_engine == null || __1.Length is < 2 or > 4 || ReferenceEquals(__1[1], AssetSets.MainMenuSet)
-            || !PreloadManager.Enabled || !PreloadPolicy.RuntimeEnabled) return;
-        __result = PrepareLoadedAsync(__result, __0, __1[^1], __1.Length == 2 && ReferenceEquals(__1[0], AssetSets.CommonAssets));
+        if (!Available || __1.Length is < 2 or > 4 || ReferenceEquals(__1[1], AssetSets.MainMenuSet)
+            || !PreloadManager.Enabled || !PreloadPolicy.RuntimeEnabled || !TransitionWarmup.SinglePlayer()
+            || __1[^1] is not IReadOnlyCollection<string> paths) return;
+        __result = PrepareLoadedAsync(__result, __0, paths, __1.Length == 2 && ReferenceEquals(__1[0], AssetSets.CommonAssets), ++_generation);
     }
 
-    private static async Task<AssetLoadingSession> PrepareLoadedAsync(Task<AssetLoadingSession> loading, string phase, IEnumerable<string> paths, bool enteringRun)
+    private static async Task<AssetLoadingSession> PrepareLoadedAsync(Task<AssetLoadingSession> loading, string phase,
+        IReadOnlyCollection<string> paths, bool enteringRun, int generation)
     {
         var session = await loading;
         await session.WaitForCompletion();
         try
         {
-            var pass = new GlesProgramWarmup();
+            bool Active() => generation == _generation && PreloadManager.Enabled && TransitionWarmup.SinglePlayer();
+            if (!Active()) return session;
+            ulong limit = Time.GetTicksUsec() + 35_000;
             var inputs = new HashSet<string>(StringComparer.Ordinal);
             foreach (string path in paths)
-                if (IsInput(path) && ResourceLoader.HasCached(path)) inputs.Add(path);
-            // Bind live common emitters along with the run set, not every
-            // resident VFX scene. Other sets are bound as the game needs them.
+            {
+                if (Time.GetTicksUsec() >= limit) break;
+                if (IsInput(path)) inputs.Add(path);
+            }
+            // MOD common inputs are never part of the startup disk scan.
             if (enteringRun)
                 foreach (string path in AssetSets.CommonAssets)
-                    if (path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal) && IsInput(path)
-                        && ResourceLoader.HasCached(path)) inputs.Add(path);
-            if (inputs.Count != 0) await pass.RunAsync(phase, inputs, null, false);
+                {
+                    if (Time.GetTicksUsec() >= limit) break;
+                    if (IsInput(path) && (!WarmAssetPolicy.StockRoot(path) ||
+                        path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal))) inputs.Add(path);
+                }
+            if (inputs.Count != 0 && Time.GetTicksUsec() < limit)
+                await new GlesProgramWarmup().RunAsync(phase, inputs, null, false, limit, Active);
         }
         catch (Exception error)
         {
@@ -103,7 +125,7 @@ internal sealed class GlesProgramWarmup
                 AndroidStartupLoadingScreen.Localize("正在扫描场景、材质和着色器", "Scanning scenes, materials and shaders"), 0f);
             var paths = new SortedSet<string>(StringComparer.Ordinal);
             foreach (string path in AssetSets.CommonAssets)
-                if (IsInput(path)) paths.Add(path);
+                if (IsStartupInput(path)) paths.Add(path);
             RenderWarmupPatches.CollectResources("res://scenes", paths, scenesOnly: false);
             RenderWarmupPatches.CollectResources("res://materials", paths, scenesOnly: false);
             RenderWarmupPatches.CollectResources("res://shaders", paths, scenesOnly: false);
@@ -142,12 +164,13 @@ internal sealed class GlesProgramWarmup
         }
     }
 
-    internal static bool IsInput(string path) => path != null && path.StartsWith("res://", StringComparison.Ordinal)
-        && !path.StartsWith("res://mods/", StringComparison.Ordinal) && !path.StartsWith("res://user/", StringComparison.Ordinal)
-        && !path.StartsWith("res://scenes/debug/", StringComparison.OrdinalIgnoreCase)
-        && (path.EndsWith(".tscn", StringComparison.Ordinal) || path.EndsWith(".scn", StringComparison.Ordinal)
-            || path.EndsWith(".tres", StringComparison.Ordinal) || path.EndsWith(".res", StringComparison.Ordinal)
-            || path.EndsWith(".gdshader", StringComparison.Ordinal));
+    internal static bool IsInput(string path) => WarmAssetPolicy.SafePath(path) && WarmAssetPolicy.ProgramExtension(path);
+
+    private static bool IsStartupInput(string path) => IsInput(path) &&
+        (path.StartsWith("res://scenes/", StringComparison.Ordinal) || path.StartsWith("res://materials/", StringComparison.Ordinal) ||
+         path.StartsWith("res://shaders/", StringComparison.Ordinal));
+
+    private static ulong CachedId(string path) => ResourceLoader.GetCachedRef(path)?.GetInstanceId() ?? 0;
 
     private static string Stats()
     {
@@ -162,6 +185,7 @@ internal sealed class GlesProgramWarmup
         ulong limit = ulong.MaxValue, Func<bool> active = null)
     {
         bool Expired() => active != null && (Time.GetTicksUsec() >= limit || !active());
+        if (Expired()) return;
         ulong started = Time.GetTicksMsec();
         PatchHelper.Log($"GLES prepare begin: phase={phase} inputs={paths.Count} {Stats()}");
         var tree = (SceneTree)Engine.GetMainLoop();
@@ -181,9 +205,12 @@ internal sealed class GlesProgramWarmup
         using var keys = startup && !_maleoon ? new Godot.Collections.Dictionary() : null;
         using Variant seen = keys == null ? default : keys;
         int done = 0;
+        List<ulong> deferred = null;
         foreach (string path in paths)
         {
             if (Expired()) return;
+            ulong id = startup ? 0 : CachedId(path);
+            if (!startup && (id == 0 || Scanned.Contains(id))) continue;
             // Private scans supply sampler identities, not procedural pixels.
             // Drop the array before yielding; live resources are borrowed and
             // only CanvasItemMaterial needs to survive its deferred shader update.
@@ -196,6 +223,7 @@ internal sealed class GlesProgramWarmup
                 else
                 {
                     using var materials = source.AsGodotArray();
+                    bool needsFlush = false;
                     for (int i = 0; i < materials.Count; i += 2)
                     {
                         if (Expired()) return;
@@ -205,13 +233,23 @@ internal sealed class GlesProgramWarmup
                         if (uses == NativeParticle && !_maleoon)
                             Prepare(value, Kind.NativeParticle, path);
                         else if (value.AsGodotObject() is Resource resource)
+                        {
+                            needsFlush |= resource is CanvasItemMaterial;
                             Visit(resource, uses);
-                        if (i + 2 < materials.Count && Time.GetTicksUsec() >= deadline) await Yield();
+                        }
+                        if (i + 2 < materials.Count && Time.GetTicksUsec() >= deadline && !Expired()) await Yield();
+                    }
+                    // A deadline can interrupt the two-frame CanvasItemMaterial
+                    // flush. Leave unfinished inputs eligible for the next pass.
+                    if (!startup && !Expired())
+                    {
+                        if (needsFlush) (deferred ??= new()).Add(id);
+                        else Scanned.Add(id);
                     }
                     done++;
                 }
             }
-            if (Time.GetTicksUsec() >= deadline) await Yield();
+            if (Time.GetTicksUsec() >= deadline && !Expired()) await Yield();
         }
         if (_canvas.Count != 0 && !Expired())
         {
@@ -224,10 +262,11 @@ internal sealed class GlesProgramWarmup
             {
                 if (Expired()) return;
                 Prepare(material.GetRid(), Kind.Material, material.ResourcePath, _visited[material.GetInstanceId()]);
-                if (Time.GetTicksUsec() >= deadline) await Yield();
+                if (Time.GetTicksUsec() >= deadline && !Expired()) await Yield();
             }
             _canvas.Clear();
         }
+        if (deferred != null && !Expired()) Scanned.UnionWith(deferred);
         PatchHelper.Log($"GLES prepare end: phase={phase} inputs={done} files={_files.Count} failed_targets={_failed} elapsed_ms={Time.GetTicksMsec() - started} {Stats()}");
 
         Variant Inputs(string path)

@@ -29,8 +29,13 @@ using MegaCrit.Sts2.Core.Saves;
 namespace STS2Mobile.Patches;
 
 // Snapshot on the game thread. Keep only names and code owners, never live models.
-internal sealed class RoomAssetPlan
+internal sealed class RoomAssetPlan(Func<bool> expired)
 {
+    // A large deck must not use up the room's owner quota. Count declarations,
+    // not just accepted paths, so duplicate or invalid iterators are bounded too.
+    private const int MaxRunOwners = 128, MaxRoomOwners = 64, MaxPathsPerModel = 64;
+    private int _runOwners, _roomOwners;
+    private HashSet<Type> _roomPowers;
     internal readonly HashSet<string> Shared = new(StringComparer.Ordinal);
     internal readonly HashSet<string> Local = new(StringComparer.Ordinal);
     internal readonly HashSet<Type> Types = new();
@@ -82,10 +87,10 @@ internal sealed class RoomAssetPlan
         "res://scenes/screens/game_over_screen/badge.tscn"
     };
 
-    internal static RoomAssetPlan Collect(IRunState state, AbstractRoom room)
+    internal static RoomAssetPlan Collect(IRunState state, AbstractRoom room, Func<bool> expired)
     {
-        var plan = new RoomAssetPlan();
-        if (!Stock(state)) return plan;
+        var plan = new RoomAssetPlan(expired);
+        if (!Stock(state) || expired()) return plan;
         plan.Shared.Add("res://scenes/ui/card_hover_tip.tscn");
         if (room == null || room is MapRoom or EventRoom)
             plan.AddTutorial(plan.Shared, "map_select_ftue", typeof(NMapSelectFtue));
@@ -97,8 +102,16 @@ internal sealed class RoomAssetPlan
         plan.Shared.Add("res://images/ui/game_over_screen/score_floor.png");
         plan.Shared.Add("res://images/ui/game_over_screen/score_gold.png");
         plan.Shared.Add("res://images/ui/game_over_screen/score_ascension.png");
+        // Give the actual encounter priority over a large modded deck, including
+        // when the two groups later share a single room JIT submission.
+        if (room != null && !expired()) plan.AddRoom(state, room);
         foreach (var player in state.Players)
-            if (Stock(player)) plan.AddPlayer(player);
+        {
+            if (expired()) return plan;
+            try { plan.AddPlayer(player); }
+            catch (Exception error) { Skipped(player.GetType(), "Player", error); }
+        }
+        if (expired()) return plan;
         foreach (Type power in CommonPowers) plan.AddPower(plan.Shared, power);
         plan.Shared.UnionWith(Common);
         if (PreloadPolicy.VfxEnabled) plan.Shared.UnionWith(WarmAssetPolicy.CombatEffects);
@@ -115,11 +128,10 @@ internal sealed class RoomAssetPlan
         plan.Types.Add(typeof(NCardRewardSelectionScreen));
         plan.Types.Add(typeof(NGameOverScreen));
         plan.Types.Add(typeof(NScoreLine));
-        if (Stock(room)) plan.AddRoom(state, room);
         return plan;
     }
 
-    private static bool Stock(object value) => value?.GetType().Assembly == typeof(ModelDb).Assembly;
+    internal static bool Stock(object value) => value?.GetType().Assembly == typeof(ModelDb).Assembly;
 
     private void AddTutorial(HashSet<string> paths, string id, Type owner)
     {
@@ -130,22 +142,83 @@ internal sealed class RoomAssetPlan
         Types.Add(owner);
     }
 
-    private static void AddPaths(HashSet<string> paths, IEnumerable<string> candidates)
+    private void AddPaths(HashSet<string> paths, IEnumerable<string> candidates)
     {
-        foreach (string path in candidates) AddPath(paths, path);
+        if (candidates == null) return;
+        int count = 0;
+        foreach (string path in candidates)
+        {
+            AddPath(paths, path);
+            if (++count == MaxPathsPerModel || expired()) break;
+        }
     }
 
     private static void AddPath(HashSet<string> paths, string path)
     {
-        if (string.IsNullOrEmpty(path) || path.Contains("..", StringComparison.Ordinal)) return;
-        if (!path.StartsWith("res://scenes/", StringComparison.Ordinal) &&
-            !path.StartsWith("res://images/", StringComparison.Ordinal) &&
-            !path.StartsWith("res://materials/", StringComparison.Ordinal) &&
-            !path.StartsWith("res://animations/", StringComparison.Ordinal)) return;
-        foreach (char c in path.AsSpan("res://".Length))
-            if (c is not ('/' or '.' or '_' or '-') && !char.IsAsciiLetterOrDigit(c)) return;
-        if (path.EndsWith(".tscn", StringComparison.Ordinal) || path.EndsWith(".tres", StringComparison.Ordinal) ||
-            path.EndsWith(".png", StringComparison.Ordinal)) paths.Add(path);
+        if (WarmAssetPolicy.SafePath(path) && WarmAssetPolicy.PlanExtension(path)) paths.Add(path);
+    }
+
+    // Whitelist individual string declarations. In particular, never resolve
+    // BigIcon/Outline/Icon fallbacks which probe the filesystem or mutate a model.
+    private void AddDeclaredPaths(HashSet<string> paths, AbstractModel model, params ReadOnlySpan<string> names)
+    {
+        var type = model.GetType();
+        foreach (string name in names)
+        {
+            if (expired()) break;
+            try
+            {
+                var property = type.GetProperty(name, InstanceField | BindingFlags.Public);
+                if (property?.PropertyType != typeof(string) || property.CanWrite || property.GetMethod == null ||
+                    property.GetIndexParameters().Length != 0) continue;
+                // Inherited relic paths call IconBaseName, which can roll RNG.
+                // Potion.OutlinePath and Enchantment.IconPath resolve a fallback.
+                if (property.DeclaringType == typeof(RelicModel) || property.DeclaringType == typeof(MonsterModel) ||
+                    property.DeclaringType == typeof(PotionModel) && name == "OutlinePath" ||
+                    property.DeclaringType == typeof(EnchantmentModel) && name == "IconPath") continue;
+                AddPath(paths, property.GetValue(model) as string);
+            }
+            catch (Exception error) { Skipped(type, name, error); }
+        }
+    }
+
+    private static void Skipped(Type type, string member, Exception error) =>
+        PatchHelper.Log($"Warmup declaration skipped: {type.Name}.{member} ({error.GetType().Name})");
+
+    private void AddModPaths(AbstractModel model, HashSet<string> paths)
+    {
+        switch (model)
+        {
+            case CharacterModel character:
+                AddDeclaredPaths(paths, model, "VisualsPath", "CustomVisualPath", "EnergyCounterPath", "CustomEnergyCounterPath");
+                if (!expired()) AddPaths(paths, character.AssetPaths);
+                break;
+            case MonsterModel:
+                // Even the base AssetPaths constructs the monster's move machine.
+                // CustomVisualPath is a declarative MOD escape hatch; VisualsPath
+                // is accepted only when a MOD actually overrides the protected getter.
+                AddDeclaredPaths(paths, model, "VisualsPath", "CustomVisualPath");
+                break;
+            case OrbModel orb:
+                AddDeclaredPaths(paths, model, "IconPath", "SpritePath", "CustomIconPath", "CustomSpritePath");
+                if (!expired()) AddPaths(paths, orb.AssetPaths);
+                break;
+            case RelicModel:
+                AddDeclaredPaths(paths, model, "IconPath", "PackedIconPath", "PackedIconOutlinePath", "BigIconPath", "CustomIconPath");
+                break;
+            case PotionModel:
+                AddDeclaredPaths(paths, model, "ImagePath", "OutlinePath", "LargeImagePath", "CustomPackedImagePath", "CustomPackedOutlinePath");
+                break;
+            case PowerModel:
+                AddDeclaredPaths(paths, model, "IconPath", "PackedIconPath", "BigIconPath", "CustomPackedIconPath", "CustomBigIconPath");
+                break;
+            case EnchantmentModel:
+                AddDeclaredPaths(paths, model, "IconPath", "IntendedIconPath", "CustomIconPath");
+                break;
+            case AfflictionModel:
+                AddDeclaredPaths(paths, model, "OverlayPath", "CustomOverlayPath");
+                break;
+        }
     }
 
     // Model IDs are normally uppercase slugs. A mod can also replace a stock
@@ -158,9 +231,28 @@ internal sealed class RoomAssetPlan
         return id.Entry.ToLowerInvariant();
     }
 
+    // Combat comes first for the JIT queue, but an enemy's power can also
+    // belong to the player. Promote its declarations exactly once per scope.
+    private bool FirstOwner(Type type, HashSet<string> paths)
+    {
+        if (!Types.Add(type)) return paths == Shared && _roomPowers?.Remove(type) == true;
+        if (paths == Local && typeof(PowerModel).IsAssignableFrom(type)) (_roomPowers ??= new()).Add(type);
+        return true;
+    }
+
     private bool Register(AbstractModel model, HashSet<string> paths)
     {
-        if (!Stock(model) || !Types.Add(model.GetType())) return false;
+        if (model == null || expired()) return false;
+        if (!Stock(model))
+        {
+            bool local = paths == Local;
+            if ((local ? _roomOwners >= MaxRoomOwners : _runOwners >= MaxRunOwners) || !FirstOwner(model.GetType(), paths)) return false;
+            if (local) _roomOwners++; else _runOwners++;
+            try { AddModPaths(model, paths); }
+            catch (Exception error) { Skipped(model.GetType(), "AssetPaths", error); }
+            return true;
+        }
+        if (!Types.Add(model.GetType())) return false;
         if (PreloadPolicy.VfxEnabled) WarmAssetPolicy.AddModelEffects(paths, model.Id?.Entry);
         if (paths == Shared && FirstRunCodeWarmup.UsesOrbs(model.GetType())) AddBaseOrbs();
         if (FirstRunCodeWarmup.RelatedPowers(model.GetType()) is { } powers)
@@ -168,9 +260,18 @@ internal sealed class RoomAssetPlan
         return true;
     }
 
+    private string RegisterStockSlug(AbstractModel model, HashSet<string> paths) =>
+        Register(model, paths) && Stock(model) ? Slug(model.Id) : null;
+
+    private void AddPower(HashSet<string> paths, PowerModel power)
+    {
+        if (Stock(power)) AddPower(paths, power.GetType());
+        else Register(power, paths);
+    }
+
     private void AddPower(HashSet<string> paths, Type type)
     {
-        if (type.Assembly != typeof(ModelDb).Assembly || !Types.Add(type)) return;
+        if (type.Assembly != typeof(ModelDb).Assembly || !FirstOwner(type, paths)) return;
         // ResolvedBigIconPath probes disk and mutates the model's cached choice.
         if (Slug(ModelDb.GetId(type)) is not { } id) return;
         WarmAssetPolicy.AddPowerAssets(paths, id, PreloadPolicy.VfxEnabled);
@@ -179,7 +280,7 @@ internal sealed class RoomAssetPlan
     private void AddPlayer(Player player)
     {
         var character = player.Character;
-        string name = Register(character, Shared) ? Slug(character.Id) : null;
+        string name = RegisterStockSlug(character, Shared);
         if (name != null)
         {
             Shared.Add($"res://images/packed/sprite_fonts/{name}_energy_icon.png");
@@ -212,39 +313,33 @@ internal sealed class RoomAssetPlan
                     Shared.Add("res://scenes/vfx/vfx_bloody_impact.tscn");
                     break;
             }
-            AddPaths(Shared, character.AssetPaths);
+            try { AddPaths(Shared, character.AssetPaths); }
+            catch (Exception error) { Skipped(character.GetType(), "AssetPaths", error); }
         }
 
         if (player.BaseOrbSlotCount > 0) AddBaseOrbs();
         if (player.PlayerCombatState?.OrbQueue is { } queue)
             foreach (var orb in queue.Orbs)
+            {
+                if (expired()) return;
                 if (Stock(orb)) AddOrb(orb.GetType());
+                else Register(orb, Shared);
+            }
         foreach (var power in player.Creature.Powers)
-            if (Stock(power)) AddPower(Shared, power.GetType());
+        {
+            if (expired()) return;
+            AddPower(Shared, power);
+        }
         foreach (var card in player.Deck.Cards)
         {
-            if (!Stock(card)) continue;
-            if (Register(card.Enchantment, Shared) && Slug(card.Enchantment.Id) is { } enchantment)
-                Shared.Add($"res://images/enchantments/{enchantment}.png");
-            if (Register(card.Affliction, Shared) && Slug(card.Affliction.Id) is { } affliction)
-                Shared.Add($"res://scenes/cards/overlays/afflictions/{affliction}.tscn");
-            if (!Register(card, Shared)) continue;
-            AddPaths(Shared, card.RunAssetPaths);
-            if (CardPool?.GetValue(card) is CardPoolModel pool)
-            {
-                if (!Stock(pool)) continue;
-                if (string.Equals(pool.Title, "defect", StringComparison.OrdinalIgnoreCase)) AddBaseOrbs();
-                AddPaths(Shared, card.AllPortraitPaths);
-            }
-            else if (name != null && Slug(card.Id) is { } id)
-            {
-                // The starter deck can precede the first Pool lookup.
-                Shared.Add($"res://images/atlases/card_atlas.sprites/{name}/{id}.tres");
-            }
+            if (expired()) return;
+            try { AddCard(card, name); }
+            catch (Exception error) { Skipped(card.GetType(), "Card", error); }
         }
         foreach (var relic in player.Relics)
         {
-            if (!Register(relic, Shared) || Slug(relic.Id) is not { } id) continue;
+            if (expired()) return;
+            if (RegisterStockSlug(relic, Shared) is not { } id) continue;
             // Some IconBaseName overrides inspect the owner or roll a random character.
             if (id == "yummy_cookie") id += name == "necrobinder" ? "_necro" : "_" + name;
             if (id is "cracked_core" or "infused_core" or "symbiotic_virus" or "runic_capacitor") AddBaseOrbs();
@@ -255,11 +350,33 @@ internal sealed class RoomAssetPlan
         }
         foreach (var potion in player.PotionSlots)
         {
-            if (!Register(potion, Shared) || Slug(potion.Id) is not { } id) continue;
+            if (expired()) return;
+            if (RegisterStockSlug(potion, Shared) is not { } id) continue;
             if (id is "essence_of_darkness" or "potion_of_capacity") AddBaseOrbs();
             Shared.Add($"res://images/atlases/potion_atlas.sprites/{id}.tres");
             Shared.Add($"res://images/atlases/potion_outline_atlas.sprites/{id}.tres");
             Shared.Add($"res://images/potions/large/{id}.png");
+        }
+    }
+
+    private void AddCard(CardModel card, string name)
+    {
+        if (RegisterStockSlug(card.Enchantment, Shared) is { } enchantment)
+            Shared.Add($"res://images/enchantments/{enchantment}.png");
+        if (RegisterStockSlug(card.Affliction, Shared) is { } affliction)
+            Shared.Add($"res://scenes/cards/overlays/afflictions/{affliction}.tscn");
+        if (!Register(card, Shared)) return;
+        AddPaths(Shared, card.RunAssetPaths);
+        if (expired()) return;
+        if (CardPool?.GetValue(card) is CardPoolModel pool)
+        {
+            if (Stock(pool) && string.Equals(pool.Title, "defect", StringComparison.OrdinalIgnoreCase)) AddBaseOrbs();
+            AddPaths(Shared, card.AllPortraitPaths);
+        }
+        else if (Stock(card) && name != null && Slug(card.Id) is { } id)
+        {
+            // Only stock starter cards have a predictable atlas before Pool resolves.
+            Shared.Add($"res://images/atlases/card_atlas.sprites/{name}/{id}.tres");
         }
     }
 
@@ -378,7 +495,7 @@ internal sealed class RoomAssetPlan
 
     private void AddEvent(EventModel story)
     {
-        if (!Register(story, Local) || Slug(story.Id) is not { } id) return;
+        if (RegisterStockSlug(story, Local) is not { } id) return;
         switch (story.LayoutType)
         {
             case EventLayoutType.Default:
@@ -406,8 +523,6 @@ internal sealed class RoomAssetPlan
 
     private void AddCombat(CombatRoom combat)
     {
-        var encounter = combat.Encounter;
-        if (!Register(encounter, Local)) return;
         Types.Add(typeof(NCombatRoom));
         Types.Add(typeof(NCreature));
         Types.Add(typeof(NPlayerHand));
@@ -425,29 +540,65 @@ internal sealed class RoomAssetPlan
         // (e.g. LivingFogNormal also declares GasBomb). Never roll a formation.
         foreach (var enemy in combat.Enemies)
         {
-            if (!Stock(enemy)) continue;
-            AddMonster(enemy.Monster);
-            foreach (var power in enemy.Powers)
-                if (Stock(power)) AddPower(Local, power.GetType());
+            if (expired()) return;
+            try
+            {
+                AddMonster(enemy.Monster);
+                foreach (var power in enemy.Powers)
+                {
+                    if (expired()) return;
+                    AddPower(Local, power);
+                }
+            }
+            catch (Exception error) { Skipped(enemy.GetType(), "Monster", error); }
         }
-        if (encounter.HaveMonstersBeenGenerated)
-            foreach (var slot in encounter.MonstersWithSlots) AddMonster(slot.Item1);
-        foreach (var monster in encounter.AllPossibleMonsters) AddMonster(monster);
         Local.Add("res://scenes/rooms/combat_room.tscn");
-        if (Slug(encounter.Id) is { } id)
+        AddEncounter(combat.Encounter);
+    }
+
+    private void AddEncounter(EncounterModel encounter)
+    {
+        if (!Register(encounter, Local)) return;
+        try
+        {
+            if (encounter.HaveMonstersBeenGenerated)
+                foreach (var slot in encounter.MonstersWithSlots)
+                {
+                    AddMonster(slot.Item1);
+                    if (expired()) return;
+                }
+        }
+        catch (Exception error) { Skipped(encounter.GetType(), "MonstersWithSlots", error); }
+        try
+        {
+            int count = 0;
+            foreach (var monster in encounter.AllPossibleMonsters)
+            {
+                AddMonster(monster);
+                if (++count == MaxRoomOwners || expired()) break;
+            }
+        }
+        catch (Exception error) { Skipped(encounter.GetType(), "AllPossibleMonsters", error); }
+        if (expired()) return;
+        if (Stock(encounter) && Slug(encounter.Id) is { } id)
         {
             if (encounter.HasScene) Local.Add($"res://scenes/encounters/{id}.tscn");
             if (encounter.RoomType == RoomType.Boss)
                 Local.Add($"res://scenes/backgrounds/{id}/{id}_background.tscn");
         }
-        AddPaths(Local, encounter.ExtraAssetPaths);
-        if (Background?.GetValue(encounter) is BackgroundAssets background && Stock(background))
-            AddPaths(Local, background.AssetPaths);
+        try { AddPaths(Local, encounter.ExtraAssetPaths); }
+        catch (Exception error) { Skipped(encounter.GetType(), "ExtraAssetPaths", error); }
+        try
+        {
+            if (!expired() && Background?.GetValue(encounter) is BackgroundAssets background)
+                AddPaths(Local, background.AssetPaths);
+        }
+        catch (Exception error) { Skipped(encounter.GetType(), "_backgroundAssets", error); }
     }
 
     private void AddMonster(MonsterModel monster)
     {
-        if (!Register(monster, Local) || Slug(monster.Id) is not { } id) return;
+        if (RegisterStockSlug(monster, Local) is not { } id) return;
         // MonsterModel.AssetPaths builds a move state machine just to get intents.
         // Request the visual scene (including its Spine dependencies) directly.
         Local.Add($"res://scenes/creature_visuals/{id}.tscn");

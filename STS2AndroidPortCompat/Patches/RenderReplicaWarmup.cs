@@ -190,6 +190,8 @@ internal sealed class RenderReplicaWarmup : IDisposable
     private void QueueSceneNode(SceneState state, int index)
     {
         Texture2D texture = null;
+        SpriteFrames frames = null;
+        string animation = "default";
         Material canvas = null, process = null;
         int count = state.GetNodePropertyCount(index);
         for (int p = 0; p < count; p++)
@@ -200,6 +202,13 @@ internal sealed class RenderReplicaWarmup : IDisposable
                 case "texture":
                     using (var value = state.GetNodePropertyValue(index, p)) texture = value.AsGodotObject() as Texture2D;
                     break;
+                case "sprite_frames":
+                    using (var value = state.GetNodePropertyValue(index, p)) frames = value.AsGodotObject() as SpriteFrames;
+                    break;
+                case "animation":
+                    using (var value = state.GetNodePropertyValue(index, p))
+                        if (value.VariantType is Variant.Type.StringName or Variant.Type.String) animation = value.AsString();
+                    break;
                 case "material":
                     using (var value = state.GetNodePropertyValue(index, p)) canvas = value.AsGodotObject() as Material;
                     break;
@@ -208,8 +217,14 @@ internal sealed class RenderReplicaWarmup : IDisposable
                     break;
             }
         }
-        if (texture == null && canvas == null && process == null) return;
+        if (frames == null && texture == null && canvas == null && process == null) return;
         using var type = state.GetNodeType(index);
+        if (type == "AnimatedSprite2D")
+        {
+            using var name = new StringName(animation);
+            texture = FirstFrame(frames, name);
+            if (texture == null) return;
+        }
         QueueVisual(texture, canvas, process, type.ToString());
     }
 
@@ -247,6 +262,13 @@ internal sealed class RenderReplicaWarmup : IDisposable
         }
         replica.Material = material;
         Enqueue(replica);
+    }
+
+    private static Texture2D FirstFrame(SpriteFrames frames, StringName animation)
+    {
+        if (frames == null || HasScript(frames) || !frames.HasAnimation(animation) || frames.GetFrameCount(animation) == 0) return null;
+        var texture = frames.GetFrameTexture(animation, 0);
+        return HasScript(texture) ? null : texture;
     }
 
     private static bool HasScript(Resource resource)
@@ -411,6 +433,24 @@ internal sealed class RenderReplicaWarmup : IDisposable
                 copy.AddPoint(new Vector2(24, 16));
                 replica = copy;
                 break;
+            case AnimatedSprite2D animated:
+            {
+                using var animation = animated.Animation;
+                var first = FirstFrame(animated.SpriteFrames, animation);
+                if (first == null || HasScript(EffectiveMaterial(animated)))
+                {
+                    reason = "animated_sprite_no_safe_frame";
+                    return null;
+                }
+                // Snapshot only. No playback, frame-change signals or scripted node.
+                replica = new Sprite2D
+                {
+                    Texture = first, Transform = animated.Transform, Centered = animated.Centered,
+                    Offset = animated.Offset, FlipH = animated.FlipH, FlipV = animated.FlipV,
+                    Modulate = animated.Modulate, SelfModulate = animated.SelfModulate,
+                };
+                break;
+            }
             case Sprite2D sprite:
                 var spriteCopy = new Sprite2D
                 {
@@ -511,8 +551,6 @@ internal sealed class RenderReplicaWarmup : IDisposable
         }
         replica.Material = ShaderCompatibilityPatches.ResolveWarmupMaterial(EffectiveMaterial(source));
         replica.UseParentMaterial = false;
-        replica.Modulate = Colors.White;
-        replica.SelfModulate = Colors.White;
         replica.Visible = true;
         replica.LightMask = source.LightMask;
         replica.TextureFilter = source.TextureFilter;

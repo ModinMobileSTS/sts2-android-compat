@@ -7,7 +7,7 @@ using System.Threading;
 
 namespace STS2Mobile.Patches;
 
-// Only stock Type snapshots cross the selection boundary. The workers use CLR
+// Only Type snapshots cross the selection boundary. The workers use CLR
 // metadata and the paired compile-only entry point, never Godot or Harmony.
 internal sealed class CombatJitPlan
 {
@@ -17,11 +17,13 @@ internal sealed class CombatJitPlan
     internal const int RoomBudget = 200;
     internal readonly record struct Work(int Token, RuntimeMethodHandle Handle);
 
-    private sealed class Selection(Type[] owners, int budget)
+    // Fill from both ends so even a large stock pool cannot hide the selected
+    // mod character. Mods go first but can use at most half of this batch.
+    private sealed class Selection(int capacity, int budget)
     {
-        internal readonly Type[] Owners = owners;
-        internal int At;
-        internal int Remaining = budget;
+        internal readonly Type[] Owners = new Type[capacity];
+        internal int At, StockEnd, ModStart = capacity, ModAt = capacity;
+        internal int Remaining = budget, ModRemaining = budget / 2;
     }
 
     private readonly object _gate = new();
@@ -32,21 +34,30 @@ internal sealed class CombatJitPlan
     // At most the tail of an interrupted owner, not every method of a pool.
     private readonly Dictionary<Type, Queue<Work>> _pending = new();
     private FirstRunJitProfile _profile;
-    private HashSet<int> _patched;
+    private readonly Assembly _game;
+    private readonly JitModScope _mods;
+    private HashSet<(Module, int)> _patched;
     private bool _selecting;
-    private int _workers, _compiled, _attempted, _startupAttempts;
+    private int _workers, _compiled, _attempted, _startupAttempts, _modAttempts;
     private int _learned, _dispatchers;
 
-    internal CombatJitPlan(Assembly game, HashSet<int> patched, int startupBudget = DefaultStartupBudget, int totalBudget = DefaultTotalBudget)
+    internal CombatJitPlan(Assembly game, HashSet<(Module, int)> patched, JitModScope mods = null,
+        int startupBudget = DefaultStartupBudget, int totalBudget = DefaultTotalBudget)
     {
-        _profile = new FirstRunJitProfile(game);
+        _game = game;
+        _mods = mods;
+        _profile = new FirstRunJitProfile(game, mods);
         _patched = patched;
         TotalBudget = totalBudget;
         StartupBudget = Math.Min(startupBudget, totalBudget);
+        ModBudget = Math.Min(1000, totalBudget / 5);
     }
 
     internal int StartupBudget { get; }
     internal int TotalBudget { get; }
+    internal int ModBudget { get; }
+    internal int ModAttempts => Volatile.Read(ref _modAttempts);
+    internal bool Allows(Assembly assembly) => assembly == _game || (ModAttempts < ModBudget && _mods?.Contains(assembly) == true);
     internal int Count { get; private set; }
     internal int Patched { get; private set; }
     internal int StartupAttempts => Volatile.Read(ref _startupAttempts);
@@ -71,8 +82,9 @@ internal sealed class CombatJitPlan
 
     internal static bool Compile(RuntimeMethodHandle method) => Prejit(method.Value) != 0;
 
-    private bool PatchedEntry(FirstRunJitProfile.Candidate item) => _patched.Contains(item.Target.MetadataToken) ||
-        (item.Entry != item.Target && _patched.Contains(item.Entry.MetadataToken));
+    private bool IsPatched(MethodBase method) => _patched.Contains((method.Module, method.MetadataToken));
+    private bool PatchedEntry(FirstRunJitProfile.Candidate item) => IsPatched(item.Target) ||
+        (item.Entry != item.Target && IsPatched(item.Entry));
 
     // Startup discovery finishes before publication. A MethodDef token never
     // identifies a closed generic method or the type argument of a node pool.
@@ -93,18 +105,23 @@ internal sealed class CombatJitPlan
         }
     }
 
-    internal void EnqueueCompat(MethodInfo method) =>
+    internal bool EnqueueCompat(MethodInfo method)
+    {
+        if (IsPatched(method) || method.ContainsGenericParameters || !FirstRunJitProfile.HasManagedBody(method)) return false;
         _startup.Enqueue(new(method.MetadataToken, method.MethodHandle), (0, Count++));
+        return true;
+    }
 
     // Materialize outside _gate: the render thread can submit a narrower
     // request without waiting on reflection, IL decoding or native compilation.
-    private Queue<Work> Expand(Type owner)
+    private Queue<Work> Expand(Type owner, int limit)
     {
         var jobs = new Queue<Work>();
         foreach (var item in _profile.MethodsForOwner(owner))
         {
             if (PatchedEntry(item)) continue;
             jobs.Enqueue(new(item.Target.MetadataToken, item.Target.MethodHandle));
+            if (jobs.Count == limit) break;
         }
         return jobs;
     }
@@ -137,6 +154,7 @@ internal sealed class CombatJitPlan
         while (true)
         {
             Type owner;
+            int limit;
             lock (_gate)
             {
                 while (_selecting) Monitor.Wait(_gate);
@@ -157,29 +175,38 @@ internal sealed class CombatJitPlan
                 }
                 var batches = _rooms.Count != 0 ? _rooms : _pools;
                 if (!batches.TryPeek(out var batch)) return false;
-                if (batch.At == batch.Owners.Length || batch.Remaining == 0)
+                bool mod = batch.ModAt > batch.ModStart && batch.ModRemaining > 0 && _modAttempts < ModBudget;
+                if ((!mod && batch.At == batch.StockEnd) || batch.Remaining == 0)
                 {
                     batches.Dequeue();
                     continue;
                 }
-                owner = batch.Owners[batch.At];
+                owner = batch.Owners[mod ? batch.ModAt - 1 : batch.At];
                 if (_pending.TryGetValue(owner, out var jobs))
                 {
                     job = jobs.Dequeue();
                     if (jobs.Count == 0) _pending.Remove(owner);
                     if (!ClaimLocked(job)) continue;
                     batch.Remaining--;
+                    if (mod) { batch.ModRemaining--; _modAttempts++; }
                     return true;
                 }
-                if (!_scanned.Add(owner)) { batch.At++; continue; }
+                if (!_scanned.Add(owner))
+                {
+                    if (mod) batch.ModAt--;
+                    else batch.At++;
+                    continue;
+                }
+                limit = mod ? ModBudget - _modAttempts : TotalBudget - _attempted;
                 _selecting = true;
             }
 
             Queue<Work> selected = null;
-            try { selected = Expand(owner); }
-            catch (Exception error) when (error is TypeLoadException or MissingMemberException or ArgumentException or NotSupportedException)
+            try { selected = Expand(owner, limit); }
+            catch (Exception error) when (error is not OutOfMemoryException)
             {
-                Console.Error.WriteLine($"[STS2Mobile] Combat JIT skipped {owner.Name}: {error.Message}");
+                // One broken mod dependency or attribute must not end the cohort.
+                Console.Error.WriteLine($"[STS2Mobile] Combat JIT skipped {owner.Name}: {error.GetType().Name}");
             }
             finally
             {
@@ -193,25 +220,28 @@ internal sealed class CombatJitPlan
         }
     }
 
-    internal Thread[] EnqueueOwners(HashSet<Type> owners, bool room)
+    internal bool QueueOwners(HashSet<Type> owners, bool room)
     {
         lock (_gate)
         {
-            if (_attempted == TotalBudget) return Array.Empty<Thread>();
-            Type[] snapshot = null;
-            int count = 0;
+            if (_attempted == TotalBudget) return false;
+            Selection batch = null;
             foreach (Type owner in owners)
             {
                 if (owner == null || (_scanned.Contains(owner) && !_pending.ContainsKey(owner) && !_selecting)) continue;
-                snapshot ??= new Type[owners.Count];
-                snapshot[count++] = owner;
+                if (!Allows(owner.Assembly)) continue;
+                batch ??= new Selection(owners.Count, room ? RoomBudget : PoolBudget);
+                if (owner.Assembly != _game) batch.Owners[--batch.ModStart] = owner;
+                else batch.Owners[batch.StockEnd++] = owner;
             }
-            if (snapshot == null) return Array.Empty<Thread>();
-            Array.Resize(ref snapshot, count);
-            (room ? _rooms : _pools).Enqueue(new(snapshot, room ? RoomBudget : PoolBudget));
-            return StartWorkersLocked();
+            if (batch == null) return false;
+            (room ? _rooms : _pools).Enqueue(batch);
+            return true;
         }
     }
+
+    internal Thread[] EnqueueOwners(HashSet<Type> owners, bool room) =>
+        QueueOwners(owners, room) ? StartBackground() : Array.Empty<Thread>();
 
     internal Thread[] StartBackground()
     {
@@ -255,6 +285,6 @@ internal sealed class CombatJitPlan
                 break;
             }
         }
-        Console.Error.WriteLine($"[STS2Mobile] Background combat JIT complete: startup={StartupAttempts}/{StartupBudget} attempted={BackgroundAttempted} compiled={BackgroundCompiled} total_budget={TotalBudget} nice_applied={nice} elapsed_ms={(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds}");
+        Console.Error.WriteLine($"[STS2Mobile] Background combat JIT complete: startup={StartupAttempts}/{StartupBudget} mods={ModAttempts}/{ModBudget} attempted={BackgroundAttempted} compiled={BackgroundCompiled} total_budget={TotalBudget} nice_applied={nice} elapsed_ms={(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds}");
     }
 }

@@ -180,6 +180,7 @@ public static class LifecycleAndPerformancePatches
             }
             if (PreloadPolicy.Optimized && OS.GetName() == "Android" && PerformanceGameBuild.IsCompatible(typeof(NGame).Assembly))
             {
+                Install(TextLayoutPatches.Install);
                 Install(BestiaryPatches.Install);
                 Install(LibraryGridPatches.Install);
                 Install(CollectionListPatches.Install);
@@ -796,16 +797,18 @@ public static class LifecycleAndPerformancePatches
     private static IEnumerable<string> GetModelWarmAssetPaths()
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
-        TryAddModelAssets(result, "AllCards.RunAssetPaths", () => ModelDb.AllCards.SelectMany(card => card.RunAssetPaths));
-        TryAddModelAssets(result, "AllCharacters.AssetPaths", () => ModelDb.AllCharacters.SelectMany(character => character.AssetPaths));
-        TryAddModelAssets(result, "AllCharacters.CharacterSelect", () => ModelDb.AllCharacters.SelectMany(character => character.AssetPathsCharacterSelect));
-        TryAddModelAssets(result, "AllActs.AssetPaths", () => ModelDb.Acts.SelectMany(act => act.AssetPaths));
-        TryAddModelAssets(result, "AllPowers.IconPaths", () => ModelDb.AllPowers.SelectMany(power => GetReflectedStringPaths(power, "IconPath", "PackedIconPath", "ResolvedBigIconPath")));
-        TryAddModelAssets(result, "AllRelics.IconPaths", () => ModelDb.AllRelics.SelectMany(relic => GetReflectedStringPaths(relic, "IconPath", "PackedIconPath", "ResolvedBigIconPath")));
-        TryAddModelAssets(result, "AllPotions.ImagePaths", () => ModelDb.AllPotions.SelectMany(potion => GetReflectedStringPaths(potion, "ImagePath", "OutlinePath")));
-        TryAddModelAssets(result, "AllOrbs.AssetPaths", () => ModelDb.Orbs.SelectMany(orb => orb.AssetPaths));
-        TryAddModelAssets(result, "AllEvents.BasicAssetPaths", () => ModelDb.AllEvents.SelectMany(GetEventWarmAssetPaths));
-        TryAddModelAssets(result, "AllEncounters.StaticAssets", () => ModelDb.AllEncounters.SelectMany(GetEncounterWarmAssetPaths));
+        // This legacy option runs at startup. MOD declarations belong only to the
+        // selected run/room, never to an unbounded catalogue pass.
+        TryAddModelAssets(result, "AllCards.RunAssetPaths", () => ModelDb.AllCards.Where(RoomAssetPlan.Stock).SelectMany(card => card.RunAssetPaths));
+        TryAddModelAssets(result, "AllCharacters.AssetPaths", () => ModelDb.AllCharacters.Where(RoomAssetPlan.Stock).SelectMany(character => character.AssetPaths));
+        TryAddModelAssets(result, "AllCharacters.CharacterSelect", () => ModelDb.AllCharacters.Where(RoomAssetPlan.Stock).SelectMany(character => character.AssetPathsCharacterSelect));
+        TryAddModelAssets(result, "AllActs.AssetPaths", () => ModelDb.Acts.Where(RoomAssetPlan.Stock).SelectMany(act => act.AssetPaths));
+        TryAddModelAssets(result, "AllPowers.IconPaths", () => ModelDb.AllPowers.Where(RoomAssetPlan.Stock).SelectMany(power => GetReflectedStringPaths(power, "IconPath", "PackedIconPath", "ResolvedBigIconPath")));
+        TryAddModelAssets(result, "AllRelics.IconPaths", () => ModelDb.AllRelics.Where(RoomAssetPlan.Stock).SelectMany(relic => GetReflectedStringPaths(relic, "IconPath", "PackedIconPath", "ResolvedBigIconPath")));
+        TryAddModelAssets(result, "AllPotions.ImagePaths", () => ModelDb.AllPotions.Where(RoomAssetPlan.Stock).SelectMany(potion => GetReflectedStringPaths(potion, "ImagePath", "OutlinePath")));
+        TryAddModelAssets(result, "AllOrbs.AssetPaths", () => ModelDb.Orbs.Where(RoomAssetPlan.Stock).SelectMany(orb => orb.AssetPaths));
+        TryAddModelAssets(result, "AllEvents.BasicAssetPaths", () => ModelDb.AllEvents.Where(RoomAssetPlan.Stock).SelectMany(GetEventWarmAssetPaths));
+        TryAddModelAssets(result, "AllEncounters.StaticAssets", () => ModelDb.AllEncounters.Where(RoomAssetPlan.Stock).SelectMany(GetEncounterWarmAssetPaths));
         return result;
     }
 
@@ -841,7 +844,7 @@ public static class LifecycleAndPerformancePatches
         result.UnionWith(GetReflectedStringPaths(encounter, "ScenePath", "BossNodePath"));
         TryAddModelAssets(result, "Encounter.ExtraAssetPaths", () => encounter.ExtraAssetPaths);
         TryAddModelAssets(result, "Encounter.MapNodeAssetPaths", () => encounter.MapNodeAssetPaths);
-        TryAddModelAssets(result, "Encounter.AllPossibleMonsters", () => encounter.AllPossibleMonsters.SelectMany(monster => monster.AssetPaths));
+        TryAddModelAssets(result, "Encounter.AllPossibleMonsters", () => encounter.AllPossibleMonsters.Where(RoomAssetPlan.Stock).SelectMany(monster => monster.AssetPaths));
         return result;
     }
 
@@ -886,20 +889,11 @@ public static class LifecycleAndPerformancePatches
 
     internal static bool IsLoadableWarmPath(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !path.StartsWith("res://", StringComparison.Ordinal))
-            return false;
-        if (path.Contains("..", StringComparison.Ordinal))
-            return false;
-        return path.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".scn", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".tres", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".res", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)
+        if (!WarmAssetPolicy.SafePath(path)) return false;
+        return WarmAssetPolicy.PlanExtension(path)
             || path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".gdshader", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
@@ -921,9 +915,13 @@ public static class LifecycleAndPerformancePatches
         }
     }
 
-    private static bool CanPin(string path) => IsLoadableWarmPath(path) && (!PreloadPolicy.Optimized ||
-        WarmAssetPolicy.CanPin(path, PreloadPolicy.VfxEnabled) && (!AssetSets.MainMenuSet.Contains(path)
-            || AssetSets.CommonAssets.Contains(path) || WarmAssetPolicy.MenuShell(path)));
+    // Explicit legacy preload selections may include stock audio and VFX.
+    // Learned misses must pass the narrower allowlist in either mode.
+    private static bool CanPin(string path) => PreloadPolicy.Optimized ? CanLearn(path) :
+        IsLoadableWarmPath(path) && WarmAssetPolicy.StockRoot(path);
+
+    private static bool CanLearn(string path) => WarmAssetPolicy.CanPin(path, PreloadPolicy.VfxEnabled) &&
+        (!AssetSets.MainMenuSet.Contains(path) || AssetSets.CommonAssets.Contains(path) || WarmAssetPolicy.MenuShell(path));
 
     private static void PinWarmAssets(IEnumerable<string> paths, string reason)
     {
@@ -976,7 +974,7 @@ public static class LifecycleAndPerformancePatches
         {
             _learnedWarmAssetContext = GetLearnedWarmAssetContext();
             LearnedWarmAssetPaths.UnionWith(LearnedWarmAssetStore.Read(
-                GetLearnedWarmAssetsPath(), _learnedWarmAssetContext, MaxLearnedWarmAssetPaths, CanPin));
+                GetLearnedWarmAssetsPath(), _learnedWarmAssetContext, MaxLearnedWarmAssetPaths, CanLearn));
             PatchHelper.Log($"Loaded {LearnedWarmAssetPaths.Count:N0} learned warm asset path(s) for current payload/profile/MOD context.");
         }
         catch (Exception exception)
@@ -998,7 +996,7 @@ public static class LifecycleAndPerformancePatches
     {
         // Rejected room-local misses must not crowd out usable entries in the
         // bounded snapshot or schedule a JSON rewrite on every first visit.
-        if (!CanPin(path))
+        if (!CanLearn(path))
             return;
         try
         {

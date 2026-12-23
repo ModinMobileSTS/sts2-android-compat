@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using STS2Mobile.Patches;
 
-internal static class Program
+internal static partial class Program
 {
     private const string Core = "MegaCrit.Sts2.Core.";
     private const BindingFlags Declared = BindingFlags.DeclaredOnly | BindingFlags.Instance |
@@ -180,6 +180,7 @@ internal static class Program
             throw new InvalidOperationException("Allowed a mod-owned reflected method");
         Reject(Method("Multiplayer.Serialization.PacketWriter", "Write").MakeGenericMethod(external));
 
+        ExerciseMods(game, dependencies, external.Assembly, args.Length == 2);
         var plan = new CombatJitPlan(game, new());
         plan.Discover();
         var compat = typeof(Program).GetMethod(nameof(ForegroundOnly), Declared);
@@ -218,9 +219,10 @@ internal static class Program
         Console.WriteLine($"profile ok: entries={entries.Count} async={bodies.Count} startup={plan.StartupAttempts}/{plan.Count} {plan.Coverage}");
 
         // Learned priorities cannot override Harmony exclusions, including MoveNext.
-        var patched = new HashSet<int> { Method("Models.Cards.Bash", "OnPlay").MetadataToken,
-            Method("Nodes.Cards.NCard", "InvokeGodotClassMethod").MetadataToken,
-            Method("Nodes.Vfx.NHitSparkVfx", "InvokeGodotClassMethod").MetadataToken };
+        var patched = new HashSet<(Module, int)> {
+            (game.ManifestModule, Method("Models.Cards.Bash", "OnPlay").MetadataToken),
+            (game.ManifestModule, Method("Nodes.Cards.NCard", "InvokeGodotClassMethod").MetadataToken),
+            (game.ManifestModule, Method("Nodes.Vfx.NHitSparkVfx", "InvokeGodotClassMethod").MetadataToken) };
         string directory = Directory.CreateTempSubdirectory("sts2-prejit-").FullName;
         try
         {
@@ -230,7 +232,7 @@ internal static class Program
             var patchedBody = Method("Models.Cards.Bash", "OnPlay").GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared);
             var cold = Method("Models.Cards.EchoForm", "OnPlay");
             var firstRun = new LearnedJitProfile(path, "current");
-            if (firstRun.Load() != "missing" || !firstRun.Save(new[] { (30L << 32) | (uint)patched.First(),
+            if (firstRun.Load() != "missing" || !firstRun.Save(new[] { (30L << 32) | (uint)patched.First().Item2,
                 (35L << 32) | (uint)patchedBody.MetadataToken, (25L << 32) | (uint)cold.MetadataToken,
                 (2L << 32) | (uint)fast, (20L << 32) | (uint)slow, (1L << 32) | (uint)slow }))
                 throw new InvalidOperationException("Cold launch did not persist misses");
@@ -288,7 +290,7 @@ internal static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int ForegroundOnly() => _initializations;
 
-    private static void ExerciseMono(Assembly game, HashSet<int> patched, string path)
+    private static void ExerciseMono(Assembly game, HashSet<(Module, int)> patched, string path)
     {
         if (!CombatJitPlan.Supported()) throw new InvalidOperationException("Requires the source-built Mono runtime");
         var method = typeof(Probe).GetMethod("Read").MethodHandle;
@@ -330,7 +332,7 @@ internal static class Program
         foreach (var type in game.GetTypes().Where(t => t.Namespace == Core + "Models.Cards" && t.TypeInitializer == null))
         {
             var play = type.GetMethod("OnPlay", Declared);
-            if (play == null || patched.Contains(play.MetadataToken) || !FirstRunJitProfile.IsSafeMethod(play, game)) continue;
+            if (play == null || patched.Contains((play.Module, play.MetadataToken)) || !FirstRunJitProfile.IsSafeMethod(play, game)) continue;
             if (play.MethodHandle.GetFunctionPointer() == IntPtr.Zero) throw new InvalidOperationException("Null foreground entry");
             requested++;
         }

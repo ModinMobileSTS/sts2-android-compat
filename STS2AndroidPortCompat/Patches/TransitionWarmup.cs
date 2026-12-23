@@ -58,6 +58,7 @@ internal static class TransitionWarmup
         Shared.Clear();
         Missing.Clear();
         Previewed.Clear();
+        GlesProgramWarmup.Reset();
     }
 
     private static void BeginRun()
@@ -66,7 +67,7 @@ internal static class TransitionWarmup
         _firstCombat = true;
     }
 
-    private static bool SinglePlayer() => RunManager.Instance.NetService?.Type == NetGameType.Singleplayer &&
+    internal static bool SinglePlayer() => RunManager.Instance.NetService?.Type == NetGameType.Singleplayer &&
         !RunManager.Instance.IsCleaningUp && OS.GetThreadCallerId() == OS.GetMainThreadId();
 
     private static bool Covered() => NGame.Instance?.Transition is { InTransition: true, MouseFilter: Control.MouseFilterEnum.Stop } fade &&
@@ -85,8 +86,16 @@ internal static class TransitionWarmup
         var state = RunManager.Instance.DebugOnlyGetState();
         var room = state?.CurrentRoom;
         if (room != null) FrameTrace.Context("room.loading", room.GetType().Name);
-        if (room == null || room.GetType().Assembly != typeof(AbstractRoom).Assembly ||
-            room is CombatRoom { IsPreFinished: true } or CombatRoom { ParentEventId: not null }) return;
+        if (room == null) return;
+        try
+        {
+            if (room is CombatRoom { IsPreFinished: true } or CombatRoom { ParentEventId: not null }) return;
+        }
+        catch (Exception error)
+        {
+            PatchHelper.Log($"Room warmup unavailable: {error.Message}");
+            return;
+        }
         _combat = null;
         _visuals = null;
         __result = FinishRoomAsync(__result, state, room, ++_generation);
@@ -97,8 +106,12 @@ internal static class TransitionWarmup
         // Never recover a failed/cancelled stock load as a successful warmup.
         await loading;
         if (generation != _generation || state.CurrentRoom != room || !SinglePlayer() || !Covered()) return;
-        ulong budget = room is not CombatRoom ? 60_000UL : _firstCombat ? 320_000UL :
-            room.RoomType is RoomType.Elite or RoomType.Boss ? 240_000UL : 120_000UL;
+        ulong budget = room is not CombatRoom ? 60_000UL : _firstCombat ? 320_000UL : 120_000UL;
+        if (room is CombatRoom && !_firstCombat)
+        {
+            try { if (room.RoomType is RoomType.Elite or RoomType.Boss) budget = 240_000; }
+            catch (Exception error) { PatchHelper.Log($"Using ordinary combat budget: {error.Message}"); }
+        }
         RunEntryCollection.TrimCoveredRoom();
         bool firstCombat = room is CombatRoom && _firstCombat;
         if (firstCombat) _firstCombat = false;
@@ -122,25 +135,40 @@ internal static class TransitionWarmup
             ulong deadline = start + (visual ? budget * 2 / 3 : budget);
             RoomAssetPlan plan;
             using (FrameTrace.Measure("warmup.plan", stage))
-                plan = RoomAssetPlan.Collect(state, room);
-            var inputs = new HashSet<string>(StringComparer.Ordinal);
+                plan = RoomAssetPlan.Collect(state, room, () => Time.GetTicksUsec() >= deadline);
+            var inputs = GlesProgramWarmup.Available ? new HashSet<string>(StringComparer.Ordinal) : null;
+            var visuals = visual ? new HashSet<string>(StringComparer.Ordinal) : null;
             var cache = PreloadManager.Cache;
             var failed = _failed(cache);
             // A hit in AssetCache isn't a hit in the live GLES program table.
             // Prioritize already-loaded combatants and orb subscenes, which can
             // have been satisfied by a different set, before other optional I/O.
-            if (combat != null && PreloadPolicy.GlesEnabled)
+            if (combat != null && inputs != null)
             {
-                foreach (string path in plan.Local)
-                    if (path.StartsWith("res://scenes/creature_visuals/", StringComparison.Ordinal) && cache.ContainsKey(path)) inputs.Add(path);
-                foreach (string path in plan.Shared)
-                    if (path.StartsWith("res://scenes/orbs/orb_visuals/", StringComparison.Ordinal) && cache.ContainsKey(path)) inputs.Add(path);
-                if (inputs.Count != 0 && Active())
-                    await GlesProgramWarmup.PrepareExtraAsync(inputs, Math.Min(start + 35_000, deadline), Active);
+                ulong limit = Math.Min(start + 35_000, deadline);
+                AddCached(plan.Local);
+                AddCached(plan.Shared);
+                if (inputs.Count != 0 && Time.GetTicksUsec() < limit && Active())
+                    await GlesProgramWarmup.PrepareExtraAsync(inputs, limit, Active);
                 inputs.Clear();
+
+                void AddCached(HashSet<string> paths)
+                {
+                    foreach (string path in paths)
+                    {
+                        if (Time.GetTicksUsec() >= limit) break;
+                        if ((!WarmAssetPolicy.StockRoot(path) || path.StartsWith("res://scenes/creature_visuals/", StringComparison.Ordinal) ||
+                            path.StartsWith("res://scenes/orbs/orb_visuals/", StringComparison.Ordinal)) &&
+                            Allowed(path) && WarmAssetPolicy.ProgramExtension(path) && cache.ContainsKey(path))
+                        {
+                            inputs.Add(path);
+                            if (visuals != null && RoomVisualWarmup.IsVisualPath(path)) visuals.Add(path);
+                        }
+                    }
+                }
             }
 #if STS2_TARGET_1130 || STS2_TARGET_1110
-            if (firstCombat && Active())
+            if (firstCombat && Time.GetTicksUsec() < deadline && Active())
                 await HandBatchPatches.WarmAsync(Math.Min(Time.GetTicksUsec() + 85_000, deadline), Active);
 #endif
             if (!Current()) throw new OperationCanceledException("Room changed while preparing combat nodes.");
@@ -151,8 +179,9 @@ internal static class TransitionWarmup
             {
                 foreach (string path in candidates)
                 {
-                    if (Shared.Contains(path) || Missing.Contains(path) || !Allowed(path) || failed.Contains(path)) continue;
-                    if (!cache.ContainsKey(path))
+                    if (Time.GetTicksUsec() >= deadline) break;
+                    if (Missing.Contains(path) || !Allowed(path) || failed.Contains(path)) continue;
+                    if (!Shared.Contains(path) && !cache.ContainsKey(path))
                     {
                         if (slice.NeedsFrame(Time.GetTicksUsec()))
                         {
@@ -166,6 +195,7 @@ internal static class TransitionWarmup
                         // After yielding, another owner may have satisfied the request.
                         if (!cache.ContainsKey(path))
                         {
+                            if (!slice.Take(Time.GetTicksUsec())) break;
                             using var trace = FrameTrace.Measure("warmup.load", path);
                             if (!ResourceLoader.Exists(path))
                             {
@@ -173,31 +203,32 @@ internal static class TransitionWarmup
                                 skipped++;
                                 continue;
                             }
-                            if (!slice.Take(Time.GetTicksUsec())) break;
+                            if (Time.GetTicksUsec() >= deadline) break;
                             var resource = ResourceLoader.Load<Resource>(path, null, ResourceLoader.CacheMode.Reuse);
                             if (resource == null) { skipped++; continue; }
                             cache.SetAsset(path, resource);
                             loaded++;
                         }
-                        if (GlesProgramWarmup.IsInput(path)) inputs.Add(path);
                     }
+                    // A cached item need not have belonged to the last LoadAssetSets.
+                    // The GLES pass de-duplicates on actual native resource identity.
+                    if (inputs != null && WarmAssetPolicy.ProgramExtension(path)) inputs.Add(path);
+                    if (visuals != null && RoomVisualWarmup.IsVisualPath(path)) visuals.Add(path);
                     if (candidates == plan.Shared || plan.Shared.Contains(path)) Shared.Add(path);
                 }
             }
             // Submit a type snapshot only after the asset slice. Reflection and
             // generic binding run on the low-priority workers, never in this window.
-            if (PreloadPolicy.CombatCodeEnabled && Active()) FirstRunCodeWarmup.Prioritize(plan.Types);
-            if (visual && Active())
-                await OrbReusePatches.WarmAsync(combat, plan.Types, Math.Min(Time.GetTicksUsec() + 45_000, start + budget), Active);
-            if (inputs.Count != 0 && Active() && Time.GetTicksUsec() < deadline)
+            if (PreloadPolicy.CombatCodeEnabled && Time.GetTicksUsec() < start + budget && Active()) FirstRunCodeWarmup.Prioritize(plan.Types);
+            if (visual && Time.GetTicksUsec() < deadline && Active())
+                await OrbReusePatches.WarmAsync(combat, plan.Types, Math.Min(Time.GetTicksUsec() + 45_000, deadline), Active);
+            if (inputs is { Count: > 0 } && Active() && Time.GetTicksUsec() < deadline)
                 await GlesProgramWarmup.PrepareExtraAsync(inputs, deadline, Active);
             ulong elapsed = Time.GetTicksUsec() - start;
             if (visual && elapsed < budget && Active() && (loaded != 0 || !Previewed.Contains(combat.Encounter.GetType())))
             {
                 // Keep paths only, never the scene or the live creature nodes.
-                plan.Local.UnionWith(plan.Shared);
-                plan.Local.RemoveWhere(path => !Allowed(path) || !cache.ContainsKey(path));
-                _visuals = plan.Local;
+                _visuals = visuals;
                 _combat = combat;
                 _visualBudget = budget - elapsed;
             }
@@ -215,9 +246,7 @@ internal static class TransitionWarmup
     }
 
     private static bool Allowed(string path) => LifecycleAndPerformancePatches.IsLoadableWarmPath(path) &&
-        !path.StartsWith("res://mods/", StringComparison.OrdinalIgnoreCase) &&
-        !path.StartsWith("res://user/", StringComparison.OrdinalIgnoreCase) &&
-        (PreloadPolicy.VfxEnabled || !path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal));
+        (PreloadPolicy.VfxEnabled || !path.Contains("/vfx/", StringComparison.OrdinalIgnoreCase));
 
     internal static async Task DrawAsync(NCombatRoom scene, IRunState state, CombatRoom room)
     {

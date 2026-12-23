@@ -226,6 +226,18 @@ internal static class Program
             var replaced = LearnedWarmAssetStore.Read(path, "payload-profile-mods-B", 512, Accept);
             Check(replaced.SetEquals(new[] { paths[3] }), "replacement retained stale/invalid/duplicate paths");
             Check(!File.Exists(path + ".tmp"), "atomic snapshot left temporary data behind");
+            string[] local = ["res://mods/pack/rooms/商店.tscn", "res://角色包/heroes/hero.scn",
+                "res://another_mod/monsters/enemy.tres", "res://mods/a/materials/enemy.res",
+                "res://scenes/ui/../../mods/x.tscn", "res://scenes/ui/hero\\enemy.png",
+                "res://scenes/ui/bad\nname.png", "res://scenes/debug/preview.tscn"];
+            const string shared = "res://scenes/ui/hover_tip.tscn";
+            LearnedWarmAssetStore.Write(path, "same-mods", [..local, shared]);
+            foreach (bool vfx in new[] { true, false })
+            {
+                Check(!local.Any(p => WarmAssetPolicy.CanPin(p, vfx)), "permanent cache admitted a MOD or unsafe path");
+                var recovered = LearnedWarmAssetStore.Read(path, "same-mods", 1, p => WarmAssetPolicy.CanPin(p, vfx));
+                Check(recovered.SetEquals([shared]), "old MOD entries consumed the learned snapshot budget");
+            }
         }
         finally
         {

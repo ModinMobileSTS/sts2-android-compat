@@ -33,13 +33,13 @@ internal static class RoomVisualWarmup
         int loaded = 0;
         if (PreloadPolicy.VfxEnabled)
         {
-            // Orb scenes can otherwise sit behind dozens of encounter effects.
-            var orbs = paths.Where(path => path != null && path.Contains("orb", StringComparison.OrdinalIgnoreCase)
+            // Don't spend the entire first batch on stock hits before seeing a
+            // cached MOD sprite. The caller has already filtered the room plan.
+            var scenes = paths.Where(path => (!WarmAssetPolicy.StockRoot(path) || path.Contains("orb", StringComparison.OrdinalIgnoreCase))
                 && (path.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".scn", StringComparison.OrdinalIgnoreCase)));
-            foreach (string path in StandardHits.Concat(orbs).Concat(paths).Distinct(StringComparer.Ordinal))
+            foreach (string path in scenes.Concat(StandardHits).Concat(paths).Distinct(StringComparer.Ordinal))
             {
                 if (!render.Active) return;
-                if (!IsVisualPath(path)) continue;
                 try
                 {
                     Resource resource;
@@ -70,9 +70,17 @@ internal static class RoomVisualWarmup
         else await render.FlushAsync();
     }
 
-    private static bool IsVisualPath(string path)
+    internal static bool IsVisualPath(string path)
     {
-        if (path == null || !path.StartsWith("res://", StringComparison.Ordinal) || path.StartsWith("res://mods/", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!WarmAssetPolicy.SafePath(path)) return false;
+        // Only consume the caller's plan, never walk MOD directories. A visual
+        // need not have an English name or use the stock creature_visuals layout.
+        if (!WarmAssetPolicy.StockRoot(path))
+        {
+            if (path.Contains("/ui/", StringComparison.OrdinalIgnoreCase) || path.Contains("/screens/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/debug/", StringComparison.OrdinalIgnoreCase) || path.Contains("/menus/", StringComparison.OrdinalIgnoreCase)) return false;
+            if (WarmAssetPolicy.ProgramExtension(path)) return true;
+        }
         if (path.EndsWith(".gdshader", StringComparison.OrdinalIgnoreCase)) return true;
         bool visual = path.StartsWith("res://scenes/creature_visuals/", StringComparison.Ordinal)
             || path.Contains("orb", StringComparison.OrdinalIgnoreCase) || path.Contains("vfx", StringComparison.OrdinalIgnoreCase)
@@ -101,7 +109,10 @@ internal static class RoomVisualWarmup
                         using var phase = FrameTrace.Measure("room.spine.copy");
                         if (!GodotObject.IsInstanceValid(creature) || !creature.IsInsideTree() || creature.IsQueuedForDeletion()
                             || !creature.HasSpineAnimation) continue;
-                        preview = SpineWarmupPreview.Create(creature.Visuals?.SpineBody?.BoundObject as Node2D);
+                        if (creature.Visuals?.SpineBody?.BoundObject is not Node2D body || !GodotObject.IsInstanceValid(body)) continue;
+                        using var script = body.GetScript();
+                        if (script.VariantType != Variant.Type.Nil) continue;
+                        preview = SpineWarmupPreview.Create(body);
                         if (preview == null) continue;
                         var clips = SpineWarmupPreview.SelectCombatClips(preview.GetAnimationNames());
                         if (clips.All(name => name == null)) continue;

@@ -11,18 +11,28 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Modifiers;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
 using MegaCrit.Sts2.Core.Nodes.Pooling;
+#if STS2_TARGET_1110 || STS2_TARGET_1130
+using MegaCrit.Sts2.Core.Nodes.Animation;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Orbs;
+#endif
 using STS2Mobile.Patches;
 
 namespace CombatHotPathTests;
 
 internal static class Program
 {
-    private static int Main()
+    private static int Main(string[] args)
     {
         Assembly sts2 = typeof(NodePool).Assembly;
         if (!PerformanceGameBuild.IsCompatible(sts2))
             throw new InvalidOperationException($"Unknown sts2 MVID: {sts2.ManifestModule.ModuleVersionId}.");
 
+#if STS2_TARGET_1110 || STS2_TARGET_1130
+        CheckSpineVisibility();
+        Console.WriteLine("PASS: modded and vanilla Spine visibility, per-owner conflicts and creature wake pairing.");
+        if (args is ["--visibility-only"]) return 0;
+#endif
         CheckGlesWarmupRecord();
         var harmony = new Harmony("sts2.pool-signal.strategy-test");
         try
@@ -63,6 +73,49 @@ internal static class Program
             harmony.UnpatchAll(harmony.Id);
         }
     }
+
+#if STS2_TARGET_1110 || STS2_TARGET_1130
+    private static void Modded(ref bool __result) => __result = true;
+
+    private static void CheckSpineVisibility()
+    {
+        var compat = new Harmony("test.visibility.compat");
+        var mod = new Harmony("test.visibility.foreign");
+        var trigger = AccessTools.DeclaredMethod(typeof(NCreature), nameof(NCreature.SetAnimationTrigger), [typeof(string)]);
+        var creature = AccessTools.DeclaredMethod(typeof(NCreature), "_Ready", Type.EmptyTypes);
+        var orb = AccessTools.DeclaredMethod(typeof(NOrbVfx), "_Ready", Type.EmptyTypes);
+        var player = AccessTools.DeclaredMethod(typeof(NSpineAutoPlayer), "_Ready", Type.EmptyTypes);
+        var running = AccessTools.DeclaredMethod(typeof(ModManager), nameof(ModManager.IsRunningModded));
+        try
+        {
+            foreach (var conflict in new[] { trigger, creature, orb, player, null })
+            {
+                if (conflict != null)
+                {
+                    mod.Patch(running, postfix: new HarmonyMethod(typeof(Program), nameof(Modded)));
+                    mod.Patch(conflict, prefix: new HarmonyMethod(typeof(Program), nameof(ObserveVisibility)));
+                }
+                CombatSpineVisibility.Install(compat);
+                bool pair = conflict != creature && conflict != trigger;
+                Require(HasOwner(creature, compat.Id) == pair && HasOwner(trigger, compat.Id) == pair,
+                    "Creature visibility must require both a clean trigger and a clean Ready");
+                Require(HasOwner(orb, compat.Id) == (conflict != orb) && HasOwner(player, compat.Id) == (conflict != player),
+                    "An unrelated visibility conflict suppressed an independent watcher");
+                Require(!HasOwner(typeof(Godot.Node).GetMethod("_Ready"), compat.Id), "Visibility patched inherited Node._Ready");
+                compat.UnpatchAll(compat.Id);
+                mod.UnpatchAll(mod.Id);
+            }
+        }
+        finally
+        {
+            compat.UnpatchAll(compat.Id);
+            mod.UnpatchAll(mod.Id);
+        }
+    }
+
+    private static void ObserveVisibility(MethodBase __originalMethod) =>
+        throw new InvalidOperationException($"Installing visibility executed {__originalMethod.Name}");
+#endif
 
     private static void CheckGlesWarmupRecord()
     {

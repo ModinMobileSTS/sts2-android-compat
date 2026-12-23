@@ -126,26 +126,53 @@ internal static class WarmAssetPolicy
         or "res://images/packed/sprite_fonts/fool_energy_icon.png"
         or "res://images/packed/sprite_fonts/colorless_energy_icon.png";
 
-    // The learned miss list must not turn a room-local scene back into a
-    // permanent reference on the following launch, even for an older snapshot.
-    internal static bool CanPin(string path, bool cacheEffects) =>
-        !IsHeavyMenuResource(path) &&
-        !path.StartsWith("res://scenes/ftue/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://scenes/rooms/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://scenes/merchant/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://scenes/rest_site/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://scenes/events/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://scenes/encounters/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://animations/backgrounds/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://images/events/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://images/packed/card_portraits/", StringComparison.Ordinal) &&
-        (!path.StartsWith("res://images/powers/", StringComparison.Ordinal) || CombatPowerIcons.Contains(path)) &&
+    // Validate the logical PCK path before passing it to either Godot cache.
+    // Reject aliases too: res://./user/... must not sidestep the root check.
+    internal static bool SafePath(string path)
+    {
+        if (path == null || !path.StartsWith("res://", StringComparison.Ordinal) ||
+            path.StartsWith("res://user/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("res://scenes/debug/", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("..", StringComparison.Ordinal) || path.Contains("/./", StringComparison.Ordinal)) return false;
+        var relative = path.AsSpan("res://".Length);
+        if (relative.IsEmpty || relative[0] == '/' || relative.Contains("//", StringComparison.Ordinal)) return false;
+        foreach (char c in relative)
+            if (c is '\\' or ':' || char.IsControl(c)) return false;
+        return true;
+    }
+
+    internal static bool ProgramExtension(string path) =>
+        path.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".scn", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".tres", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".res", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".gdshader", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool PlanExtension(string path) => ProgramExtension(path) ||
+        path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool StockRoot(string path) => path.StartsWith("res://scenes/", StringComparison.Ordinal) ||
+        path.StartsWith("res://images/", StringComparison.Ordinal) || path.StartsWith("res://materials/", StringComparison.Ordinal) ||
+        path.StartsWith("res://shaders/", StringComparison.Ordinal) || path.StartsWith("res://animations/", StringComparison.Ordinal) ||
+        path.StartsWith("res://debug_audio/", StringComparison.Ordinal);
+
+    // Admission for both new misses and old snapshots. An unknown root is
+    // transient, not evidence that the resource is shared across encounters.
+    internal static bool CanPin(string path, bool cacheEffects) => SafePath(path) && PlanExtension(path) &&
+        (CombatPowerIcons.Contains(path) || cacheEffects && CombatEffects.Contains(path) ||
+         path.StartsWith("res://scenes/cards/", StringComparison.Ordinal) ||
+         path.StartsWith("res://scenes/combat/", StringComparison.Ordinal) ||
+         path.StartsWith("res://scenes/relics/", StringComparison.Ordinal) ||
+         path.StartsWith("res://scenes/rewards/", StringComparison.Ordinal) ||
+         path.StartsWith("res://scenes/ui/", StringComparison.Ordinal) ||
+         path.StartsWith("res://scenes/screens/", StringComparison.Ordinal) && !IsHeavyMenuResource(path) ||
+         path.StartsWith("res://images/atlases/", StringComparison.Ordinal) ||
+         path.StartsWith("res://images/packed/combat_ui/", StringComparison.Ordinal) ||
+         path.StartsWith("res://images/packed/sprite_fonts/", StringComparison.Ordinal) ||
+         path.StartsWith("res://images/ui/", StringComparison.Ordinal) ||
+         path.StartsWith("res://materials/cards/", StringComparison.Ordinal) ||
+         path.StartsWith("res://materials/ui/", StringComparison.Ordinal) ||
+         path.StartsWith("res://shaders/", StringComparison.Ordinal)) &&
         path is not ("res://scenes/ui/treasure_relic_holder.tscn" or "res://scenes/ui/hand_image.tscn"
-            or "res://scenes/screens/card_selection/deck_transform_select_screen.tscn") &&
-        !path.StartsWith("res://scenes/creature_visuals/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://animations/monsters/", StringComparison.Ordinal) &&
-        !path.StartsWith("res://scenes/backgrounds/", StringComparison.Ordinal) &&
-        (!path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal) || cacheEffects && CombatEffects.Contains(path));
+            or "res://scenes/screens/card_selection/deck_transform_select_screen.tscn");
 
     private static bool IsHeavyMenuResource(string path) =>
         path.StartsWith("res://scenes/screens/character_select", StringComparison.Ordinal) ||

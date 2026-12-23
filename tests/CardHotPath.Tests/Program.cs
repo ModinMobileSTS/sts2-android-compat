@@ -38,7 +38,52 @@ if (cursor <= reset || cursor >= publish || publish >= layout || rewritten[curso
     rewritten[cursor - 1].operand is not Label empty ||
     rewritten.FindIndex(publish + 1, layout - publish - 1, i => i.labels.Contains(empty)) < 0)
     throw new Exception("Grid continuation clears earlier rows or an empty filter builds holders");
+// A deadline can expire on a wide row, at a row boundary, or on the
+// partially filled final row. The recycler must see the same contiguous
+// window in every case, including when the full deck does not fit.
+int visits120 = DeckVisits(120, 7, 4, 51);
+int visits60 = DeckVisits(60, 7, 4, 51);
+if (visits120 <= visits60 || visits60 <= 1)
+    throw new Exception("High refresh displays no longer leave enough frame time for rendering");
+DeckVisits(120, 7, 3, 19);
+DeckVisits(60, 1, 3, 5);
+DeckVisits(120, 8, 1, 3);
+Console.WriteLine("PASS: deck slices preserve holder order, the visible window and the short last row.");
+
+static int DeckVisits(float refresh, int columns, int visible, int count)
+{
+    var slice = new LibraryGridPatches.DeckWindow(columns, refresh);
+    var window = new List<List<NGridCardHolder>>();
+    var expected = Enumerable.Range(0, Math.Min(count, columns * visible)).Select(_ => Identity<NGridCardHolder>()).ToArray();
+    int visits = 0;
+    do
+    {
+        if (++visits > expected.Length) throw new Exception("A deck slice made no progress");
+        int first = window.Count == 0 ? 0 : slice.Cursor(window.Count, window[^1].Count);
+        slice.Start(first, 0);
+        int next = slice.First;
+        // Simulate a cold, already over-budget entry. It must still make one card.
+        long now = visits == 1 ? slice.Budget : 0;
+        for (int i = 0; i < slice.RowLimit(visible); i++)
+        {
+            var row = slice.ResumeRow(window) ?? new List<NGridCardHolder>();
+            for (int j = slice.Column; j < slice.ColumnLimit(row.Count, now) && next < count; j++)
+            {
+                row.Add(expected[next++]);
+                now += System.Diagnostics.Stopwatch.Frequency / 1000;
+            }
+            if (slice.Column == 0) window.Add(row);
+        }
+        if (next <= first || visits == 1 && next != 1) throw new Exception("An expired deadline split or skipped a card");
+    } while (slice.More(window.Count, window[^1].Count, visible, count));
+    if (window.Count != visible || window.Take(visible - 1).Any(row => row.Count != columns) ||
+        !window.SelectMany(row => row).SequenceEqual(expected, ReferenceEqualityComparer.Instance))
+        throw new Exception("Resuming a short row duplicated, omitted or reordered a deck selection");
+    return visits;
+}
 Console.WriteLine("PASS: library grid resumes past cleanup and skips empty rows.");
+PreviewTests.Run();
+RewardWarmTests.Run();
 #endif
 
 // Compare actual markup, not a frame or a hash. Include same-length preview

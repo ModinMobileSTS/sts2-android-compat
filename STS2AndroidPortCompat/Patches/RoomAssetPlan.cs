@@ -434,6 +434,8 @@ internal sealed class RoomAssetPlan(Func<bool> expired)
                 break;
             case EventRoom story:
                 Types.Add(typeof(NEventRoom));
+                Types.Add(typeof(NDeckCardSelectScreen));
+                Local.Add("res://scenes/screens/card_selection/deck_card_select_screen.tscn");
                 Local.Add("res://scenes/rooms/event_room.tscn");
                 AddEvent(story.CanonicalEvent);
                 break;

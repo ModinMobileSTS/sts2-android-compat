@@ -244,7 +244,11 @@ Current implementation (`STS2AndroidPortCompat`):
   learned and runtime pins remain protected. Low-level optimizations default
   on independently of the saved legacy preload settings. The four options
   cover GLES program caching, common combat effects, combat code compilation
-  and missed-resource learning. Only shared stock paths can be learned. After
+  and missed-resource learning. On verified solo builds, the standard deck
+  picker can populate across frames and card rewards can warm blank displays.
+  The game still owns selection, rerolls and upgrades. Unknown layouts and
+  conflicting hooks retain the original behavior for the affected optimization.
+  Only shared stock paths can be learned. After
   model and menu initialization, CoreCLR and the paired Mono VM can prepare code
   without invoking game methods. Runtime-specific profiles rank game-thread misses
   by native code size (CoreCLR) or compile time (Mono). Learning excludes worker

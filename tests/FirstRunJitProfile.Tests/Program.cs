@@ -226,6 +226,7 @@ internal static partial class Program
         foreach (string node in new[] { "Combat.NCombatUi", "Combat.NMouseCardPlay", "Cards.Holders.NHandCardHolder", "Cards.NCardGrid",
             "Screens.CardLibrary.NCardLibraryGrid", "Events.NAncientEventLayout", "CommonUi.NGlobalUi", "CommonUi.NTopBar",
             "Screens.Map.NMapPoint", "Vfx.NThoughtBubbleVfx", "Ftue.NCannotPlayCardFtue", "Screens.CardSelection.NDeckTransformSelectScreen",
+            "Screens.CardSelection.NDeckCardSelectScreen", "Screens.CardSelection.NCardGridSelectionScreen", "Cards.Holders.NPreviewCardHolder",
             "Screens.CardSelection.NCardRewardSelectionScreen", "Screens.Shops.NMerchantInventory", "Rooms.NRestSiteRoom", "Rooms.NTreasureRoom",
             "Relics.NRelicInventoryHolder", "Vfx.NRelicFlashVfx", "Vfx.Forms.NEchoFormVfx" })
             Hot(Method("Nodes." + node, "InvokeGodotClassMethod"));

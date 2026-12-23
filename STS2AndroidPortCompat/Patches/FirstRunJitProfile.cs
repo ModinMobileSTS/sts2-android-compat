@@ -195,6 +195,7 @@ internal sealed class FirstRunJitProfile
             "NAncientEventLayout" or "NMerchantRoom" or "NMerchantInventory" or "NMerchantSlot" or "NRestSiteRoom" or
             "NRestSiteButton" or "NTreasureRoom" or "NTreasureRoomRelicCollection" or "NTreasureRoomRelicHolder" or
             "NRewardButton" or "NRewardsScreen" or "NCardRewardSelectionScreen" or "NCardRewardAlternativeButton" or
+            "NDeckCardSelectScreen" or "NCardGridSelectionScreen" or "NPreviewCardHolder" or
             "NDeckTransformSelectScreen" or "NCardLibrary" or "NCardLibraryGrid" or "NRelicInventoryHolder" or
             "NRelicFlashVfx" or "NThoughtBubbleVfx" or "NSpeechBubbleVfx" or "NMonsterDeathVfx" or "NEchoFormVfx" or
             "NCannotPlayCardFtue" or "NCombatRewardFtue" or "NPowerCardFtue" or "NRelicRewardFtue" or
@@ -218,6 +219,9 @@ internal sealed class FirstRunJitProfile
             owner.Name is "RunHistory" or "RunHistoryPlayer" or "RunHistoryUtilities" or "RunHistorySaveManager" or
                 "ScoreUtility" or "JsonSerializationUtility" or "NThoughtBubbleVfx" or "NCannotPlayCardFtue" or "NMonsterDeathVfx") return 1;
         if (FirstTurn(entry) && !entry.IsSpecialName) return 1;
+        if (owner.Name is "NDeckCardSelectScreen" or "NCardGridSelectionScreen" or "NCardRewardSelectionScreen" or "NGridCardHolder" or "NCardGrid" &&
+            entry.Name is "InitGrid" or "UpdateGridPositions" or "UpdateGridNavigation" or "ConnectSignalsAndInitGrid" or
+                "SetCards" or "RefreshOptions" or "ShowScreen" or "SetIsPreviewingUpgrade" or "UpdateCardModel") return 2;
         if (entry.Name is "_Ready" or "Create" or "CreateInternal" or "InvokeGodotClassMethod" or
             "GetGodotClassPropertyValue" or "SetGodotClassPropertyValue" || entry.IsConstructor && ns.StartsWith(Core + "Nodes", StringComparison.OrdinalIgnoreCase)) return 2;
         if (ns == Core + "CardSelection" || entry.Name is "get_Energy" or "get_Cost" or "get_CombatState" or "get_Owner") return 3;

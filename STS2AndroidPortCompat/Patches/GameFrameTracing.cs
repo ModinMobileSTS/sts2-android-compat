@@ -45,6 +45,9 @@ internal static class GameFrameTracing
                 out int progress, out int maskFlags);
             FrameLocation.Read(out string room, out string screen, out string action,
                 out int floor, out int round, out int gameFlags, out int act);
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+            CardSelectionTrace.BeforeDraw(screen, mask);
+#endif
             FrameTrace.Draw(Engine.GetProcessFrames(), mask, progress, maskFlags, floor, round, gameFlags, act,
                 room, screen, action);
         }
@@ -69,6 +72,9 @@ internal static class GameFrameTracing
             }
             else
             {
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+                CardSelectionTrace.Reset();
+#endif
                 RenderingServer.FramePreDraw -= BeforeDraw;
                 RenderingServer.FramePostDraw -= AfterDraw;
                 _draw = default;
@@ -118,6 +124,20 @@ internal static class GameFrameTracing
         Observe(typeof(RunManager), "ToSave", "save.snapshot");
         Observe(typeof(RunSaveManager), "SaveRun", "save.run", parameters: [typeof(AbstractRoom)]);
         Observe(typeof(ProgressSaveManager), "SaveProgress", "save.progress");
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+        const string picker = screens + "CardSelection.";
+        var grid = game.GetType("MegaCrit.Sts2.Core.Nodes.Cards.NCardGrid");
+        Observe(grid, "InitGrid", "cards.grid_init", parameters: Type.EmptyTypes);
+        Observe(grid, "UpdateGridNavigation", "cards.grid_navigation");
+        Observe(game.GetType(picker + "NDeckCardSelectScreen"), "PreviewSelection", "cards.preview", parameters: Type.EmptyTypes);
+        Observe(game.GetType(picker + "NCardRewardSelectionScreen"), "RefreshOptions", "cards.reward_refresh");
+        Observe(game.GetType(picker + "NCardRewardSelectionScreen"), "InspectCard", "cards.inspect");
+        Observe(game.GetType("MegaCrit.Sts2.Core.Nodes.Cards.Holders.NGridCardHolder"), "Create", "cards.holder_create");
+        Observe(typeof(CardModel), "GetDescriptionForPile", "cards.description", nameof(Description),
+            [typeof(MegaCrit.Sts2.Core.Entities.Cards.PileType), typeof(MegaCrit.Sts2.Core.Entities.Creatures.Creature)]);
+        try { CardSelectionTrace.Install(harmony); }
+        catch (Exception error) { PatchHelper.Log($"Card selection probes unavailable: {error.Message}"); }
+#endif
         PatchHelper.Log($"Frame trace: {Phases.Count} synchronous game probes installed.");
 
         void Observe(Type owner, string name, string phase, string prefix = nameof(Begin), Type[] parameters = null)
@@ -160,6 +180,11 @@ internal static class GameFrameTracing
 
     private static void Card(CardModel __instance, out FrameTrace.Scope __state) =>
         __state = FrameTrace.Active ? FrameTrace.Measure("card.play", __instance.GetType().Name) : default;
+
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+    private static void Description(out FrameTrace.Scope __state) =>
+        __state = CardSelectionTrace.Painting ? FrameTrace.Measure("cards.description") : default;
+#endif
 
     private static void End(FrameTrace.Scope __state) => __state.Dispose();
 }

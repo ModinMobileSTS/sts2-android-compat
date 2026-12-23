@@ -9,6 +9,10 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(Sts2Target1110)' == 'true' Or '$(Sts2Target1130)' == 'true'">
     <Compile Include="../../STS2AndroidPortCompat/Patches/LibraryGridPatches.cs" Link="LibraryGridPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/DeckGridPatches.cs" Link="DeckGridPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/CardSelectionPreview.cs" Link="CardSelectionPreview.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/CardSelectionTrace.cs" Link="CardSelectionTrace.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/RewardDisplayWarmup.cs" Link="RewardDisplayWarmup.cs" />
     <Compile Include="../../STS2AndroidPortCompat/ManagedRuntime.cs" Link="ManagedRuntime.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RunEntryCollection.cs" Link="RunEntryCollection.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FrameTrace.cs" Link="FrameTrace.cs" />

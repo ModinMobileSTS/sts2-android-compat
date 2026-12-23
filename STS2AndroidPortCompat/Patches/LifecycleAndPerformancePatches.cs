@@ -186,6 +186,12 @@ public static class LifecycleAndPerformancePatches
                 Install(CollectionListPatches.Install);
                 Install(OrbReusePatches.Install);
 #if STS2_TARGET_1130 || STS2_TARGET_1110
+                if (PerformanceGameBuild.Series(typeof(NGame).Assembly) >= 111)
+                {
+                    CardSelectionPolicy.Snapshot(harmony);
+                    Install(RewardDisplayWarmup.Install);
+                    Install(CardSelectionPreview.Install);
+                }
                 Install(HandBatchPatches.Install);
                 Install(CombatSpineVisibility.Install);
 #endif

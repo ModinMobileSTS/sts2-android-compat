@@ -18,12 +18,12 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CardLibrary;
 
 namespace STS2Mobile.Patches;
 
-internal static class LibraryGridPatches
+internal static partial class LibraryGridPatches
 {
     internal static void Install(Harmony harmony)
     {
 #if STS2_TARGET_1130 || STS2_TARGET_1110
-        if (_installed || PerformanceGameBuild.Series(typeof(NCardGrid).Assembly) < 111) return;
+        if (_installed || _deckOwner != null || PerformanceGameBuild.Series(typeof(NCardGrid).Assembly) < 111) return;
         try
         {
             var grid = typeof(NCardGrid);
@@ -39,13 +39,14 @@ internal static class LibraryGridPatches
             var opened = AccessTools.DeclaredMethod(screen, "OnSubmenuOpened");
             var closed = AccessTools.DeclaredMethod(screen, "OnSubmenuClosed");
             bool Modified(MethodBase method) => method == null || Harmony.GetPatchInfo(method)?.Owners.Any(id => id != harmony.Id) == true;
-            if (Modified(init) || Modified(change) || Modified(AccessTools.AsyncMoveNext(change)) || Modified(refresh) ||
+            if (Modified(init) || Modified(change) || Modified(AccessTools.AsyncMoveNext(change)) ||
                 Modified(enter) || Modified(AccessTools.AsyncMoveNext(enter)) || Modified(leave) || Modified(allocate) ||
-                Modified(display) || Modified(opened) || Modified(closed) || Modified(AccessTools.DeclaredMethod(grid, "_ExitTree")) ||
+                Modified(AccessTools.DeclaredMethod(grid, "_ExitTree")) ||
                 Modified(AccessTools.DeclaredMethod(grid, "SetCards")) || Modified(AccessTools.DeclaredMethod(grid, "ClearGrid")) ||
                 Modified(AccessTools.DeclaredMethod(typeof(NGridCardHolder), "_ExitTree")) ||
                 Modified(AccessTools.DeclaredMethod(typeof(NGridCardHolder), "Create")) || Modified(AccessTools.DeclaredMethod(typeof(NCard), "Create"))) return;
 
+            bool libraryAvailable = !Modified(refresh) && !Modified(display) && !Modified(opened) && !Modified(closed);
             _rows = AccessTools.FieldRefAccess<NCardGrid, List<List<NGridCardHolder>>>("_cardRows");
             _scroll = AccessTools.FieldRefAccess<NCardGrid, Control>("_scrollContainer");
             _resize = AccessTools.FieldRefAccess<NCardGrid, bool>("_needsReinit");
@@ -54,6 +55,10 @@ internal static class LibraryGridPatches
             var patch = typeof(LibraryGridPatches);
             harmony.Patch(init, transpiler: new HarmonyMethod(patch, nameof(SplitRows)));
             if (!_split) return;
+            _allocate = allocate.CreateDelegate<Action<NCardGrid>>();
+            harmony.Patch(allocate, prefix: new HarmonyMethod(patch, nameof(CanRecycle)));
+            if (_deckSplit) InstallDeck(harmony, init, change, allocate);
+            if (!libraryAvailable) return;
             var holderExit = AccessTools.DeclaredMethod(typeof(NGridCardHolder), "_ExitTree");
             harmony.Patch(holderExit, transpiler: new HarmonyMethod(patch, nameof(RecycleCardCall)));
             // Gate the scheduling call before any synchronous trace prefix. The
@@ -63,13 +68,11 @@ internal static class LibraryGridPatches
             if (!_stats) return;
             harmony.Patch(enter, prefix: new HarmonyMethod(patch, nameof(AnimateIn)));
             harmony.Patch(leave, prefix: new HarmonyMethod(patch, nameof(AnimateOut)));
-            harmony.Patch(allocate, prefix: new HarmonyMethod(patch, nameof(CanRecycle)));
             harmony.Patch(display, prefix: new HarmonyMethod(patch, nameof(CanDisplay)));
             harmony.Patch(closed, prefix: new HarmonyMethod(patch, nameof(Close)));
             harmony.Patch(opened, prefix: new HarmonyMethod(patch, nameof(Open)));
             _init = refresh.CreateDelegate<Action<NCardLibraryGrid>>();
             _animate = enter.CreateDelegate<Func<NCardGrid, Task>>();
-            _allocate = allocate.CreateDelegate<Action<NCardGrid>>();
             _installed = true;
         }
         catch (Exception error)
@@ -150,8 +153,9 @@ internal static class LibraryGridPatches
 
     // The stock recycler indexes a second row and assumes a complete window.
     // Continue to process drag, wheel and scrollbar input while the window fills.
-    private static bool CanRecycle(NCardGrid __instance) => __instance is not NCardLibraryGrid grid ||
-        !Pages.TryGetValue(grid, out var page) || !page.Partial;
+    private static bool CanRecycle(NCardGrid __instance) => __instance is NCardLibraryGrid grid
+        ? !Pages.TryGetValue(grid, out var page) || !page.Partial
+        : !Decks.TryGetValue(__instance, out var deck) || !deck.More;
 
     private sealed class Page
     {
@@ -271,10 +275,10 @@ internal static class LibraryGridPatches
 
     // Keep vanilla's exact factories, signal bindings, upgrade handling, and
     // AddChild/Ready stack. On continuation only, enter AFTER the cleanup loop
-    // and seed the card cursor. Never yield between renting and publishing a row.
+    // and seed the card cursor. Even a short deck row is published before yielding.
     private static IEnumerable<CodeInstruction> SplitRows(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
     {
-        _split = false;
+        _split = _deckSplit = false;
         var code = instructions.ToList();
         var type = typeof(NCardGrid);
         var focus = AccessTools.DeclaredField(type, "_lastFocusedHolder");
@@ -307,15 +311,30 @@ internal static class LibraryGridPatches
             !code[layout + 4].Calls(AccessTools.DeclaredMethod(type, "UpdateGridNavigation")) ||
             code.FindLastIndex(i => i.Calls(add)) != publish || code.FindLastIndex(i => i.Calls(count)) != end) return code;
 
-        // Publish the full scroll extent at once, but compute positions and
-        // GetPath focus neighbors only once, when all the rows are present.
+        // Decks can also stop at the next column test. Require the stock
+        // column initializer, back-edge and row publication, independently
+        // of the less restrictive library shape.
+        _deckSplit = code[start + 7].LoadsConstant(0) && code[publish - 5].Calls(AccessTools.DeclaredPropertyGetter(type, "Columns")) &&
+            code[publish - 4].opcode == OpCodes.Blt && code[publish - 3].IsLdarg(0) &&
+            code[publish - 2].LoadsField(AccessTools.DeclaredField(type, "_cardRows")) &&
+            code[publish - 1].IsLdloc() && code[publish + 1].IsLdloc() && code[layout + 3].IsLdarg(0) &&
+            code[end + 1].operand is System.Reflection.Emit.Label next && code[start + 5].labels.Contains(next);
+
+        // Publish the full scroll extent at once, but compute GetPath focus
+        // neighbors only once, when all the rows are present.
         var finish = generator.DefineLabel();
         code[reset].labels.Add(finish);
+        if (_deckSplit)
+            code.InsertRange(layout + 3, [new CodeInstruction(OpCodes.Ldarg_0),
+                CodeInstruction.Call(typeof(LibraryGridPatches), nameof(SkipNavigation)), new CodeInstruction(OpCodes.Brtrue, finish)]);
         code.InsertRange(layout, [new CodeInstruction(OpCodes.Ldarg_0), CodeInstruction.Call(typeof(LibraryGridPatches), nameof(Incomplete)),
             new CodeInstruction(OpCodes.Brtrue, finish)]);
         var resume = generator.DefineLabel();
         code.InsertRange(end + 1, [new CodeInstruction(OpCodes.Ldarg_0), CodeInstruction.Call(typeof(LibraryGridPatches), nameof(Limit))]);
-        code.InsertRange(start + 6, [new CodeInstruction(OpCodes.Dup), new CodeInstruction(OpCodes.Ldarg_0),
+        var storeRow = code[start + 6];
+        if (_deckSplit) SplitColumns(code, generator, start, publish);
+        int track = code.IndexOf(storeRow, start + 6);
+        code.InsertRange(track, [new CodeInstruction(OpCodes.Dup).MoveLabelsFrom(code[track]), new CodeInstruction(OpCodes.Ldarg_0),
             CodeInstruction.Call(typeof(LibraryGridPatches), nameof(TrackRow))]);
         code[start] = new CodeInstruction(OpCodes.Ldarg_0).WithLabels(resume);
         code.Insert(start + 1, CodeInstruction.Call(typeof(LibraryGridPatches), nameof(Cursor)));
@@ -375,9 +394,10 @@ internal static class LibraryGridPatches
     }
 
     private static bool Incomplete(NCardGrid grid) => _step?.Grid == grid && _rows(grid).Count < _rowCount(grid);
-    private static bool Appending(NCardGrid grid) => _step?.Grid == grid && _step.First != 0;
-    private static int Cursor(NCardGrid grid) => _step?.Grid == grid ? _step.First : 0;
-    private static int Limit(int rows, NCardGrid grid) => _step?.Grid == grid ? 1 : rows;
+    private static bool Appending(NCardGrid grid) => Cursor(grid) != 0;
+    private static int Cursor(NCardGrid grid) => _deckStep?.Grid == grid ? _deckStep.Window.First : _step?.Grid == grid ? _step.First : 0;
+    private static int Limit(int rows, NCardGrid grid) => _deckStep?.Grid == grid
+        ? _deckStep.Window.RowLimit(rows) : _step?.Grid == grid ? 1 : rows;
 
     private static IEnumerable<CodeInstruction> RowStats(IEnumerable<CodeInstruction> instructions)
     {
@@ -393,6 +413,7 @@ internal static class LibraryGridPatches
     private static void TrackRow(List<NGridCardHolder> row, NCardGrid grid)
     {
         if (_step?.Grid == grid) _step.Stats.Add(row);
+        if (_deckStep?.Grid == grid) _deckStep.Row = row;
     }
 
     private static List<List<NGridCardHolder>> RowsToRefresh(NCardLibraryGrid grid) =>

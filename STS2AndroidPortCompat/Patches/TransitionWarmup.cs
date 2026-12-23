@@ -256,6 +256,10 @@ internal static class TransitionWarmup
             // Even a saturated asset slice can yield a useful partial snapshot.
             // Overlap its compilation with orb, GLES and preview preparation.
             if (PreloadPolicy.CombatCodeEnabled && Active()) FirstRunCodeWarmup.Prioritize(plan.Types);
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+            if (room is EventRoom or MerchantRoom && Time.GetTicksUsec() < deadline && Active() && Opaque())
+                await RewardDisplayWarmup.PrepareDeckAsync(deadline, () => Active() && Opaque());
+#endif
             if (visual && Time.GetTicksUsec() < deadline && Active())
                 await OrbReusePatches.WarmAsync(combat, plan.Types, Math.Min(Time.GetTicksUsec() + 45_000, deadline), Active);
             if (inputs is { Count: > 0 } && Active() && Time.GetTicksUsec() < deadline)

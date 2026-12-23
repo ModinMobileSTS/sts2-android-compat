@@ -33,6 +33,17 @@ internal static class FrameTrace
     [DllImport(Library, EntryPoint = "sts2_trace_coreclr_v1")]
     private static extern void SetCoreClr(long jitNs, long methods, long pauseNs, int gen2);
 
+    [DllImport(Library, EntryPoint = "sts2_trace_selection_v1")]
+    private static extern void SetSelection(long visibleUs, long interactiveUs);
+
+    private static bool _selectionUnavailable;
+    internal static void Selection(long visibleUs, long interactiveUs)
+    {
+        if (_selectionUnavailable) return;
+        try { SetSelection(visibleUs, interactiveUs); }
+        catch (Exception error) when (Missing(error)) { _selectionUnavailable = true; }
+    }
+
     private static bool _allocationsUnavailable;
     private static bool _coreClrUnavailable;
 

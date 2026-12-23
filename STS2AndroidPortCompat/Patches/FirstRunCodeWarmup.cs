@@ -180,7 +180,11 @@ internal static class FirstRunCodeWarmup
         foreach (Type owner in new[] { typeof(MobileInputPolicyPatches), typeof(MobileTapPreviewPatches),
             typeof(MobileTooltipPatches), typeof(AndroidFontCoveragePatches), typeof(DisplaySettingsPatches),
             typeof(CombatVfxPoolPatches), typeof(IntentAnimationPatches), typeof(AndroidInputCompatPatches),
-            typeof(CardHotPathPatches), typeof(MobileHandLayoutPatches), typeof(IdleFramePacingPatches) })
+            typeof(CardHotPathPatches), typeof(MobileHandLayoutPatches), typeof(IdleFramePacingPatches),
+#if STS2_TARGET_1130 || STS2_TARGET_1110
+            typeof(CardSelectionPreview), typeof(CardSelectionPolicy), typeof(RewardDisplayWarmup), typeof(LibraryGridPatches),
+#endif
+            })
         {
             foreach (MethodInfo method in owner.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public |
                 BindingFlags.NonPublic | BindingFlags.Static))

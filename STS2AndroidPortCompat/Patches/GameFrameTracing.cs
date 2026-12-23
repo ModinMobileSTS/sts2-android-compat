@@ -34,6 +34,7 @@ internal static class GameFrameTracing
     private static void BeforeDraw()
     {
         if (!FrameTrace.Active) return;
+        FrameTrace.SampleAllocations();
         if (!FrameTrace.DrawUnavailable)
         {
             // Sample what is about to be drawn, not the state when a loading

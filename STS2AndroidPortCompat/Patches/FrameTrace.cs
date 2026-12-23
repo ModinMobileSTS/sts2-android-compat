@@ -27,6 +27,24 @@ internal static class FrameTrace
     private static extern void SetDraw(ulong frame, int mask, int progress, int maskFlags, int floor, int round,
         int gameFlags, int act, string room, int roomLength, string screen, int screenLength, string action, int actionLength);
 
+    [DllImport(Library, EntryPoint = "sts2_trace_alloc_v1")]
+    private static extern void SetAllocations(long threadBytes, long totalBytes, int gen0, int gen1);
+
+    private static bool _allocationsUnavailable;
+
+    // Called only inside the active render thread's pre-draw hook. On SGen the
+    // approximate total is a cached GC snapshot; precise:true stops the world.
+    internal static void SampleAllocations()
+    {
+        if (_allocationsUnavailable) return;
+        try
+        {
+            SetAllocations(GC.GetAllocatedBytesForCurrentThread(), GC.GetTotalAllocatedBytes(precise: false),
+                GC.CollectionCount(0), GC.CollectionCount(1));
+        }
+        catch (Exception error) when (Missing(error)) { _allocationsUnavailable = true; }
+    }
+
     // A newer pack on an older launcher can still record scopes and context.
     internal static bool DrawUnavailable { get; private set; }
 

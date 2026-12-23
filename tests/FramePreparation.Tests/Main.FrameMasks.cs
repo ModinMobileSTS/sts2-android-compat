@@ -12,7 +12,7 @@ public partial class Main
         };
         shader.TakeOverPath("res://shaders/fade_transition.gdshader");
         using var material = new ShaderMaterial { Shader = shader };
-        var fade = new ColorRect { Size = viewport.Size, Material = material, Color = Colors.Black };
+        var fade = new ColorRect { Size = viewport.Size, Material = material, Color = Colors.Black, MouseFilter = Control.MouseFilterEnum.Stop };
         var simple = new ColorRect { Name = "SimpleTransition", Size = fade.Size, Modulate = Colors.Transparent };
         var gradient = new Control { Name = "GradientTransition", Size = fade.Size, Visible = false };
         fade.AddChild(simple);
@@ -27,12 +27,18 @@ public partial class Main
             material.SetShaderParameter("threshold", 0.9999f);
             Require(FrameMask.Read(fade, false, out progress, out _) == 2 && progress == 999,
                 "A partial fade must not round to an opaque loading interval.");
+            Require(!RunEntryCollection.Opaque(fade, true), "A partial fade cannot admit a scene GC.");
             material.SetShaderParameter("threshold", 1f);
             await RenderWarmupFrame();
             using var pixels = viewport.GetTexture().GetImage();
             Require(pixels.GetPixel(32, 32).IsEqualApprox(Colors.Black) &&
                 FrameMask.Read(fade, false, out progress, out _) == 3 && progress == 1000,
                 "The last black draw must remain covered even after InTransition clears.");
+            Require(RunEntryCollection.Opaque(fade, true) && !RunEntryCollection.Opaque(fade, false),
+                "GC must finish inside the transition, not in a leftover black frame.");
+            fade.MouseFilter = Control.MouseFilterEnum.Ignore;
+            Require(!RunEntryCollection.Opaque(fade, true), "An unlocked screen cannot host a scene GC.");
+            fade.MouseFilter = Control.MouseFilterEnum.Stop;
             fade.Position = new Vector2(12, 0);
             Require(FrameMask.Read(fade, true, out _, out _) == 2, "A clipped rectangle cannot prove coverage.");
             fade.Position = Vector2.Zero;
@@ -43,6 +49,7 @@ public partial class Main
             simple.Modulate = Colors.Black;
             Require(FrameMask.Read(fade, true, out _, out var flags) == 3 && (flags & FrameMaskPolicy.SimpleBlack) != 0,
                 "The room backdrop can cover the screen independently of the shader.");
+            Require(RunEntryCollection.Opaque(fade, true), "Room GC missed the independent black backdrop.");
             simple.Modulate = Colors.Transparent;
             gradient.Visible = true;
             Require(FrameMask.Read(fade, false, out _, out _) == 2, "An intersecting sweep is a transition.");

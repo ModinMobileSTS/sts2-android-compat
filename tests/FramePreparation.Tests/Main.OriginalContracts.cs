@@ -26,6 +26,18 @@ public partial class Main
                         call.FullName == "System.Void System.GC::Collect()") == 1, $"Unknown collection boundary: {path}: {method}");
                 }
             }
+            var room = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Rooms.AbstractRoom");
+            var enter = room.Methods.Single(method => method.Name == "Enter");
+            var manager = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Runs.RunManager");
+            var entering = manager.NestedTypes.Single(t => t.Name.StartsWith("<EnterRoomInternal>d__", StringComparison.Ordinal));
+            var entry = entering.Methods.Single(m => m.Name == "MoveNext").Body.Instructions;
+            var invocation = entry.Single(i => i.Operand is MethodReference call && call.FullName == enter.FullName);
+            Require(!enter.IsStatic && !enter.IsVirtual && enter.ReturnType.FullName == "System.Threading.Tasks.Task" &&
+                enter.Parameters.Count == 2 && enter.Parameters[0].ParameterType.FullName == "MegaCrit.Sts2.Core.Runs.IRunState" &&
+                enter.Parameters[1].ParameterType.MetadataType == MetadataType.Boolean &&
+                invocation.Next.Operand is MethodReference { Name: "GetAwaiter" } &&
+                entry.SkipWhile(i => i != invocation).Any(i => i.Operand is MethodReference { Name: "GetResult" }),
+                $"Room setup is no longer awaited before RunManager resumes: {path}");
             var clickable = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl");
             Require(clickable.Fields.Any(f => f.Name == "_isPressed" && f.FieldType.MetadataType == MetadataType.Boolean),
                 $"Unsupported menu button press state: {path}");

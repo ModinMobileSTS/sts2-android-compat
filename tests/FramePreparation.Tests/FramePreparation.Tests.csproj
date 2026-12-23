@@ -14,10 +14,12 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" Link="ShaderCompatibilityPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" Link="RenderReplicaWarmup.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" Link="CombatVfxPoolPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/CardInterop.cs" Link="CardInterop.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RuntimeAssetLoadingPatches.cs" Link="RuntimeAssetLoadingPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RunEntryCollection.cs" Link="RunEntryCollection.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FrameTrace.cs" Link="FrameTrace.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FrameMask.cs" Link="FrameMask.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCodeHash.cs" Link="ShaderCodeHash.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FrameMaskPolicy.cs" Link="FrameMaskPolicy.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/WarmupSlice.cs" Link="WarmupSlice.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" Link="PoolSignalVisitor.cs" />

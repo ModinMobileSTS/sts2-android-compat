@@ -11,11 +11,15 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/LibraryGridPatches.cs" Link="LibraryGridPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RunEntryCollection.cs" Link="RunEntryCollection.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FrameTrace.cs" Link="FrameTrace.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/FrameMask.cs" Link="FrameMask.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCodeHash.cs" Link="ShaderCodeHash.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/FrameMaskPolicy.cs" Link="FrameMaskPolicy.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/StartupMemory.cs" Link="StartupMemory.cs" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/PatchHelper.cs" Link="PatchHelper.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CardHotPathPatches.cs" Link="CardHotPathPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/CardInterop.cs" Link="CardInterop.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" Link="PerformanceGameBuild.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/TextLayoutPatches.cs" Link="TextLayoutPatches.cs" />
     <Reference Include="sts2" HintPath="$(CompatReferenceDir)/sts2.dll" />

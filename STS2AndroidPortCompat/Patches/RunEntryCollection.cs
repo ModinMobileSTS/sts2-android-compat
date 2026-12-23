@@ -17,12 +17,16 @@ internal static class RunEntryCollection
     private const long ManagedGrowthThreshold = 28L * 1024 * 1024;
     private const int MaxRoomsBetweenCollections = 4;
     private const long ConcurrentFinishTimeoutMs = 275;
+    private const long SceneFinishTimeoutMs = 80;
+    [ThreadStatic] private static bool _gameThread;
     [ThreadStatic] private static long _lastCollectionHeap;
     [ThreadStatic] private static int _roomsSinceCollection;
     [ThreadStatic] private static int _lastMajorCount;
     [ThreadStatic] private static bool _firstRoom;
     [ThreadStatic] private static int _roomsSinceTrim;
     private static bool _useConcurrent;
+
+    internal static bool CanCollectScene => _gameThread && _useConcurrent;
 
     // Zero starts an opt-in collection. Positive tickets identify that exact
     // major cycle; a later, unrelated GC must never be driven by a stale poll.
@@ -31,6 +35,7 @@ internal static class RunEntryCollection
 
     internal static void Install(Harmony harmony, Type preloadManager)
     {
+        _gameThread = OS.GetThreadCallerId() == OS.GetMainThreadId();
         _useConcurrent = OS.GetName() == "Android";
         foreach (var (name, replacement) in new[]
         {
@@ -49,14 +54,14 @@ internal static class RunEntryCollection
 
     private static void AfterLoad(ref Task __result)
     {
-        if (OS.GetThreadCallerId() == OS.GetMainThreadId() && !__result.IsFaulted && !__result.IsCanceled)
+        if (_gameThread && !__result.IsFaulted && !__result.IsCanceled)
             __result = FinishAfterCollection(__result);
     }
 
     private static async Task FinishAfterCollection(Task loading)
     {
         await loading;
-        await WaitForDraw();
+        if (_gameThread) await WaitForDraw();
     }
 
     internal static async Task WaitForDraw()
@@ -129,16 +134,49 @@ internal static class RunEntryCollection
         // is a boundary only if no intervening major already reclaimed the room.
         bool due = stage == Stage.Act && !_firstRoom && _roomsSinceCollection != 0 ||
             _roomsSinceCollection >= MaxRoomsBetweenCollections;
-        if (!grew && !due)
+        if (grew || due)
+            await CollectAsync(stage switch { Stage.Run => "run", Stage.Act => "act", _ => "room" }, null);
+        if (stage == Stage.Room) NoteRoomCompletion();
+    }
+
+    // InTransition and input blocking also hold during the tween. Require the
+    // transition's own opaque pixels, not an unrelated startup/preview overlay.
+    internal static bool Opaque(ColorRect fade, bool inTransition) => inTransition &&
+        FrameMask.Read(fade, inTransition, out _, out int flags) == 3 && (flags & FrameMaskPolicy.InputBlocked) != 0 &&
+        (flags & (FrameMaskPolicy.ShaderBlack | FrameMaskPolicy.SimpleBlack)) != 0;
+
+    // Snapshot before AbstractRoom.Enter. Its successful asset load advances the
+    // room count exactly once. A collection there (or any other major while the
+    // scene is being built) consumes this opportunity, even on a very large room.
+    internal readonly struct RoomEntry
+    {
+        private readonly int _major;
+        private readonly int _rooms;
+        internal readonly int Generation;
+
+        internal RoomEntry(int generation)
         {
-            if (stage == Stage.Room) NoteRoomCompletion();
-            return;
+            Generation = generation;
+            _major = GC.CollectionCount(GC.MaxGeneration);
+            _rooms = _roomsSinceCollection;
         }
 
+        internal bool Due(long heap) => _lastCollectionHeap != 0 && _roomsSinceCollection == _rooms + 1 &&
+            _major == _lastMajorCount && _major == GC.CollectionCount(GC.MaxGeneration) &&
+            heap - _lastCollectionHeap >= ManagedGrowthThreshold;
+
+        internal Task CollectIfDue(Func<bool> covered) =>
+            CanCollectScene && Due(GC.GetTotalMemory(false)) && covered()
+                ? CollectAsync("room.scene", covered) : Task.CompletedTask;
+    }
+
+    private static async Task CollectAsync(string detail, Func<bool> covered)
+    {
         int ticket = -1;
-        string detail = stage switch { Stage.Run => "run", Stage.Act => "act", _ => "room" };
-        if (_useConcurrent && OS.GetThreadCallerId() == OS.GetMainThreadId() && Engine.GetMainLoop() is SceneTree tree)
+        if (CanCollectScene && Engine.GetMainLoop() is SceneTree tree)
         {
+            long started = covered == null ? 0 : System.Environment.TickCount64;
+            long timeout = covered == null ? ConcurrentFinishTimeoutMs : SceneFinishTimeoutMs;
             try
             {
                 using var trace = FrameTrace.Measure("gc.start", detail);
@@ -152,26 +190,33 @@ internal static class RunEntryCollection
             if (ticket > 0)
             {
                 int frames = 0;
-                long started = System.Environment.TickCount64;
+                if (covered == null) started = System.Environment.TickCount64;
                 do
                 {
                     await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+                    // Losing the scene/cover surrenders the ticket to normal SGen
+                    // scheduling. Never drive the finishing pause over gameplay.
+                    if (!_gameThread || (covered != null && !covered())) return;
                     frames++;
                     using var trace = FrameTrace.Measure("gc.step", detail);
-                    ticket = CollectStep(ticket, System.Environment.TickCount64 - started >= ConcurrentFinishTimeoutMs ? 1 : 0);
+                    ticket = CollectStep(ticket, System.Environment.TickCount64 - started >= timeout ? 1 : 0);
                 } while (ticket > 0);
-                PatchHelper.Log($"SGen {stage} asset collection completed in {frames} frame(s), elapsed_ms={System.Environment.TickCount64 - started}.");
+                PatchHelper.Log($"SGen {detail} collection completed in {frames} frame(s), elapsed_ms={System.Environment.TickCount64 - started}.");
             }
         }
         if (ticket < 0)
         {
+            // Only the original asset request warrants a synchronous fallback.
+            if (covered != null) return;
             using var trace = FrameTrace.Measure("gc.full", detail);
             GC.Collect();
         }
         _lastCollectionHeap = GC.GetTotalMemory(false);
         _lastMajorCount = GC.CollectionCount(GC.MaxGeneration);
         _roomsSinceCollection = 0;
-        if (stage == Stage.Room) NoteRoomCompletion();
+        // Asset loads already yield in AfterLoad. Give a late finishing pause
+        // the same black draw before RunManager can advance the reveal tween.
+        if (covered != null && covered()) await WaitForDraw();
     }
 
     private static void NoteRoomCompletion()
@@ -180,16 +225,16 @@ internal static class RunEntryCollection
         {
             // The outgoing menu is still attached at Run/Act.
             _firstRoom = false;
-            StartupMemory.ReleaseAllocatorSlack();
+            if (_gameThread) StartupMemory.ReleaseAllocatorSlack();
         }
         else if (_roomsSinceTrim < MaxRoomsBetweenCollections) _roomsSinceTrim++;
     }
 
     // Only the owning single-player transition calls this after the collection
     // task succeeds and the cover is still opaque. Don't trigger another GC.
-    internal static void TrimCoveredRoom()
+    internal static void TrimCoveredRoom(ColorRect fade)
     {
-        if (_roomsSinceTrim < MaxRoomsBetweenCollections) return;
+        if (_roomsSinceTrim < MaxRoomsBetweenCollections || !Opaque(fade, true)) return;
         _roomsSinceTrim = 0;
         StartupMemory.ReleaseAllocatorSlack();
     }

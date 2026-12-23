@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using Godot;
 using HarmonyLib;
@@ -21,7 +20,23 @@ public static class AndroidInputCompatPatches
 {
     private const float TriggerPressThreshold = 0.55f;
     private const float TriggerReleaseThreshold = 0.35f;
-    private static readonly StringName MobileBackAction = "back_button";
+    private static readonly FieldInfo ControllerMap = typeof(NInputManager).GetField("_controllerInputMap", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    // OS identity and feature tags are fixed for the running game. Initialize
+    // only from the game thread, never during early patch registration.
+    private static class Platform
+    {
+        internal static readonly bool Android;
+        internal static readonly bool Mobile;
+        internal static readonly StringName MobileBackAction;
+
+        static Platform()
+        {
+            Android = OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase);
+            Mobile = Android || OS.HasFeature("mobile");
+            MobileBackAction = "back_button";
+        }
+    }
     private static readonly Dictionary<(int Device, StringName Action), bool> TriggerStates = new();
     private static readonly Dictionary<int, TouchPointState> ActiveTouchPoints = new();
     private static readonly HashSet<int> SuppressedSecondaryTouchIndices = new();
@@ -52,8 +67,7 @@ public static class AndroidInputCompatPatches
     {
         try
         {
-            if ((OS.HasFeature("mobile") || OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase))
-                && what == (int)Node.NotificationWMGoBackRequest)
+            if (what == (int)Node.NotificationWMGoBackRequest && Platform.Mobile)
             {
                 ConfigureMobileBackHandling(__instance);
                 DispatchMobileBackAsEscape(__instance);
@@ -71,7 +85,7 @@ public static class AndroidInputCompatPatches
     {
         try
         {
-            if (!OS.HasFeature("mobile") && !OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase))
+            if (!Platform.Mobile)
                 return true;
             if (TryHandleMobileBackInput(__instance, inputEvent))
                 return false;
@@ -93,10 +107,8 @@ public static class AndroidInputCompatPatches
     {
         try
         {
-            if (inputEvent is not InputEventJoypadMotion || !OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase))
-                return true;
-            foreach (var mapped in EnumerateCompatibleControllerEvents(inputEvent))
-                DispatchMappedControllerInput(__instance, mapped.Action, mapped.Pressed);
+            if (inputEvent is InputEventJoypadMotion motion && Platform.Android)
+                HandleControllerMotion(__instance, motion);
         }
         catch (Exception exception)
         {
@@ -109,7 +121,7 @@ public static class AndroidInputCompatPatches
     {
         // The PC payload also binds Escape to back_button. Keep physical Escape
         // on the game's rebindable keyboard path, including its real key-up.
-        if (inputEvent is InputEventKey ? !IsAndroidBackKeyEvent(inputEvent) : !inputEvent.IsActionPressed(MobileBackAction))
+        if (inputEvent is InputEventKey ? !IsAndroidBackKeyEvent(inputEvent) : !inputEvent.IsActionPressed(Platform.MobileBackAction))
             return false;
         DispatchMobileBackAsEscape(inputManager);
         inputManager.GetViewport()?.SetInputAsHandled();
@@ -120,16 +132,17 @@ public static class AndroidInputCompatPatches
     {
         try
         {
-            if (!OS.HasFeature("mobile") && !OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase))
+            if (!Platform.Mobile)
                 return;
             var tree = node?.GetTree();
             if (tree != null)
                 tree.QuitOnGoBack = false;
-            if (!InputMap.HasAction(MobileBackAction))
-                InputMap.AddAction(MobileBackAction, 0.5f);
+            var action = Platform.MobileBackAction;
+            if (!InputMap.HasAction(action))
+                InputMap.AddAction(action, 0.5f);
             var backKey = new InputEventKey { PhysicalKeycode = Key.Back };
-            if (!InputMap.ActionHasEvent(MobileBackAction, backKey))
-                InputMap.ActionAddEvent(MobileBackAction, backKey);
+            if (!InputMap.ActionHasEvent(action, backKey))
+                InputMap.ActionAddEvent(action, backKey);
         }
         catch (Exception exception)
         {
@@ -158,47 +171,32 @@ public static class AndroidInputCompatPatches
         GD.Print("[AndroidInput] dispatched Android Back as Escape/cancel");
     }
 
-    private static IEnumerable<(StringName Action, bool Pressed)> EnumerateCompatibleControllerEvents(InputEvent inputEvent)
+    private static void HandleControllerMotion(NInputManager inputManager, InputEventJoypadMotion motion)
     {
-        if (inputEvent is InputEventJoypadMotion motion)
+        var axis = motion.Axis;
+        if (axis is not (JoyAxis.TriggerLeft or JoyAxis.TriggerRight or JoyAxis.RightX or JoyAxis.RightY)) return;
+        int device = motion.Device;
+        float value = motion.AxisValue;
+        if (axis == JoyAxis.TriggerLeft || axis == JoyAxis.TriggerRight)
         {
-            if (motion.Axis == JoyAxis.TriggerLeft || motion.Axis == JoyAxis.TriggerRight)
-            {
-                var action = motion.Axis == JoyAxis.TriggerLeft ? Controller.leftTrigger : Controller.rightTrigger;
-                var pressed = GetTriggerState(motion.Device, action) ? motion.AxisValue >= TriggerReleaseThreshold : motion.AxisValue >= TriggerPressThreshold;
-                if (UpdateTriggerState(motion.Device, action, pressed))
-                    yield return (action, pressed);
-            }
-            else if (motion.Axis == (JoyAxis)2 || motion.Axis == (JoyAxis)3)
-            {
-                var leftPressed = GetTriggerState(motion.Device, Controller.leftTrigger) ? motion.AxisValue <= -TriggerReleaseThreshold : motion.AxisValue <= -TriggerPressThreshold;
-                var rightPressed = GetTriggerState(motion.Device, Controller.rightTrigger) ? motion.AxisValue >= TriggerReleaseThreshold : motion.AxisValue >= TriggerPressThreshold;
-                if (Mathf.Abs(motion.AxisValue) < TriggerReleaseThreshold)
-                {
-                    leftPressed = false;
-                    rightPressed = false;
-                }
-                if (UpdateTriggerState(motion.Device, Controller.leftTrigger, leftPressed))
-                    yield return (Controller.leftTrigger, leftPressed);
-                if (UpdateTriggerState(motion.Device, Controller.rightTrigger, rightPressed))
-                    yield return (Controller.rightTrigger, rightPressed);
-            }
+            var action = axis == JoyAxis.TriggerLeft ? Controller.leftTrigger : Controller.rightTrigger;
+            bool pressed = value >= (GetTriggerState(device, action) ? TriggerReleaseThreshold : TriggerPressThreshold);
+            DispatchTrigger(inputManager, device, action, pressed);
+            return;
         }
+        // Both decisions precede dispatch; ParseInputEvent may reenter this hook.
+        bool left = value <= -(GetTriggerState(device, Controller.leftTrigger) ? TriggerReleaseThreshold : TriggerPressThreshold);
+        bool right = value >= (GetTriggerState(device, Controller.rightTrigger) ? TriggerReleaseThreshold : TriggerPressThreshold);
+        DispatchTrigger(inputManager, device, Controller.leftTrigger, left);
+        DispatchTrigger(inputManager, device, Controller.rightTrigger, right);
     }
 
-    private static void DispatchMappedControllerInput(NInputManager inputManager, StringName controllerInput, bool pressed)
+    private static void DispatchTrigger(NInputManager inputManager, int device, StringName action, bool pressed)
     {
-        foreach (var item in GetControllerInputMap(inputManager))
-        {
-            if (item.Value == controllerInput)
-                DispatchMegaInput(item.Key, pressed);
-        }
-    }
-
-    private static Dictionary<StringName, StringName> GetControllerInputMap(NInputManager inputManager)
-    {
-        return typeof(NInputManager).GetField("_controllerInputMap", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(inputManager) as Dictionary<StringName, StringName>
-            ?? new Dictionary<StringName, StringName>();
+        if (!UpdateTriggerState(device, action, pressed) ||
+            ControllerMap?.GetValue(inputManager) is not Dictionary<StringName, StringName> map) return;
+        foreach (var item in map)
+            if (item.Value == action) DispatchMegaInput(item.Key, pressed);
     }
 
     private static bool GetTriggerState(int device, StringName action)
@@ -339,7 +337,7 @@ public static class AndroidInputCompatPatches
                 return true;
             }
             GD.Print($"[MobileRightClick] direct card alt press holder={cardHolder.GetType().Name} pos={position}");
-            cardHolder.EmitSignal(NCardHolder.SignalName.AltPressed, cardHolder);
+            CardInterop.EmitObject(cardHolder, NCardHolder.SignalName.AltPressed, cardHolder);
             return true;
         }
         catch (Exception exception)
@@ -353,15 +351,15 @@ public static class AndroidInputCompatPatches
     {
         if (holder.CardModel == null || NPlayerHand.Instance == null)
             return false;
-        var cards = NPlayerHand.Instance.ActiveHolders
-            .Select(h => h.CardModel)
-            .Where(card => card != null)
-            .Cast<CardModel>()
-            .ToList();
+        var holders = NPlayerHand.Instance.ActiveHolders;
+        var cards = new List<CardModel>(holders.Count);
+        foreach (var active in holders)
+            if (active.CardModel is { } card) cards.Add(card);
         var index = cards.IndexOf(holder.CardModel);
         if (index < 0)
         {
-            cards = new List<CardModel> { holder.CardModel };
+            cards.Clear();
+            cards.Add(holder.CardModel);
             index = 0;
         }
         NGame.Instance.GetInspectCardScreen().Open(cards, index);

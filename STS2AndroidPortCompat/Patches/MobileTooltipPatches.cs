@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -610,7 +611,7 @@ public static class MobileTooltipPatches
             if (TryResolve(item.Value, out var tip))
                 SetTipVisible(tip, false);
         }
-        HideHoverTipNodes(exceptOwner);
+        SetHoverTipNodes(false, exceptOwner);
     }
 
     private static void ApplyModeVisibility(string mode)
@@ -640,7 +641,7 @@ public static class MobileTooltipPatches
             if (TryResolve(item.Value, out var tip))
                 SetTipVisible(tip, true);
         }
-        ShowHoverTipNodes();
+        SetHoverTipNodes(true);
     }
 
     private static void RemoveAllManagedTips()
@@ -689,7 +690,7 @@ public static class MobileTooltipPatches
             _forceRemoving = false;
         }
 
-        HideHoverTipNodes();
+        SetHoverTipNodes(false);
         Owners.Clear();
         Tips.Clear();
     }
@@ -701,34 +702,27 @@ public static class MobileTooltipPatches
         tip.Visible = visible;
     }
 
-    private static void HideHoverTipNodes(Control exceptOwner = null)
+    private static void SetHoverTipNodes(bool visible, Control exceptOwner = null)
     {
         var container = NGame.Instance?.HoverTipsContainer;
-        if (container == null || !GodotObject.IsInstanceValid(container))
-            return;
+        if (container == null || !GodotObject.IsInstanceValid(container)) return;
         var exceptTip = exceptOwner != null && TryGetTip(exceptOwner, out var tip) ? tip : null;
-        foreach (var child in container.GetChildren())
+        int count = container.GetChildCount();
+        if (count == 0) return;
+        // VisibilityChanged can remove, add or reparent tips and reenter this
+        // method. Keep the original child order without a native Array snapshot.
+        var tips = ArrayPool<NHoverTipSet>.Shared.Rent(count);
+        try
         {
-            if (child is not NHoverTipSet hoverTip || !GodotObject.IsInstanceValid(hoverTip))
-                continue;
-            if (exceptTip != null && ReferenceEquals(hoverTip, exceptTip))
-                continue;
-            if (IsExplicitDetailTip(hoverTip))
-                continue;
-            hoverTip.Visible = false;
+            int used = 0;
+            for (int i = 0; i < count; i++)
+                if (container.GetChild(i) is NHoverTipSet child && !ReferenceEquals(child, exceptTip))
+                    tips[used++] = child;
+            for (int i = 0; i < used; i++)
+                if (GodotObject.IsInstanceValid(tips[i]) && !IsExplicitDetailTip(tips[i]))
+                    SetTipVisible(tips[i], visible);
         }
-    }
-
-    private static void ShowHoverTipNodes()
-    {
-        var container = NGame.Instance?.HoverTipsContainer;
-        if (container == null || !GodotObject.IsInstanceValid(container))
-            return;
-        foreach (var child in container.GetChildren())
-        {
-            if (child is NHoverTipSet hoverTip && GodotObject.IsInstanceValid(hoverTip) && !IsExplicitDetailTip(hoverTip))
-                hoverTip.Visible = true;
-        }
+        finally { ArrayPool<NHoverTipSet>.Shared.Return(tips, clearArray: true); }
     }
 
     private static bool IsExplicitDetailTip(NHoverTipSet tip)

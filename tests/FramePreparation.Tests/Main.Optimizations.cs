@@ -261,10 +261,19 @@ public partial class Main
         int start = GC.CollectionCount(GC.MaxGeneration);
         GC.Collect(0);
         await EntryAssets.LoadActAssets();
-        for (int i = 0; i < 3; ++i) await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        var entry = new RunEntryCollection.RoomEntry(1);
+        Require(!entry.Due(long.MaxValue), "Scene growth alone cannot stand in for a successful room load.");
+        await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        Require(!entry.Due(GC.GetTotalMemory(false)) && entry.Due(long.MaxValue),
+            "A light load should admit GC only if subsequent scene initialization raises pressure.");
+        await EntryAssets.LoadRoomAssets(Task.CompletedTask);
+        Require(!entry.Due(long.MaxValue), "A stale scene cannot use a later room's collection budget.");
+        await EntryAssets.LoadRoomAssets(Task.CompletedTask);
         Require(GC.CollectionCount(GC.MaxGeneration) == start, "Light run/act/room loads repeated a full collection.");
+        entry = new RunEntryCollection.RoomEntry(2);
         await EntryAssets.LoadRoomAssets(Task.CompletedTask);
         Require(GC.CollectionCount(GC.MaxGeneration) == start + 1, "A long run must eventually release old rooms.");
+        Require(!entry.Due(long.MaxValue), "An asset GC must suppress a second collection after construction.");
         await EntryAssets.LoadRoomAssets(Task.CompletedTask);
         await EntryAssets.LoadActAssets();
         Require(GC.CollectionCount(GC.MaxGeneration) == start + 2, "A later act must collect outgoing room assets.");
@@ -292,6 +301,7 @@ public partial class Main
 
         pending = new TaskCompletionSource();
         start = GC.CollectionCount(GC.MaxGeneration);
+        entry = new RunEntryCollection.RoomEntry(3);
         room = EntryAssets.LoadRoomAssets(pending.Task);
         var error = new InvalidOperationException("asset failed");
         pending.SetException(error);
@@ -310,9 +320,11 @@ public partial class Main
         try { await canceledSync; throw new Exception("Synchronous room cancellation must propagate."); }
         catch (TaskCanceledException) { }
         Require(GC.CollectionCount(GC.MaxGeneration) == start, "Failed or cancelled sessions must not collect.");
+        Require(!entry.Due(long.MaxValue), "Failed or cancelled loads cannot admit GC at scene completion.");
         await EntryAssets.LoadRoomAssets(Task.CompletedTask);
         Require(GC.CollectionCount(GC.MaxGeneration) == start, "A failed load advanced the room counter.");
         GC.Collect(); // an unrelated collector also resets the budget
+        Require(!entry.Due(long.MaxValue), "A natural major during scene initialization must consume the opportunity.");
         start = GC.CollectionCount(GC.MaxGeneration);
         await EntryAssets.LoadRoomAssets(Task.CompletedTask);
         Require(GC.CollectionCount(GC.MaxGeneration) == start, "Redundant GC immediately after a natural major.");

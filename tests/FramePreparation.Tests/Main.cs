@@ -28,6 +28,7 @@ public partial class Main : Node
             await CheckCrystalSphereReveal(game);
             await CheckEnergyParticles(harmony, game);
             await CheckRenderWarmup();
+            await CheckCardInterop(harmony);
             await CheckVfxReuse();
             await CheckExpandedVfxReuse();
             CheckPoolSignals();

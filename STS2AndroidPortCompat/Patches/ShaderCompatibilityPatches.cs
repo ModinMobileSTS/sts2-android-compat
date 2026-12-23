@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
@@ -30,6 +28,18 @@ public static class ShaderCompatibilityPatches
     private const string IroncladEnergyCounterScene = "res://scenes/combat/energy_counters/ironclad_energy_counter.tscn";
     private const string IroncladEnergyFrontScene = "res://scenes/vfx/energy/ironclad/ironclad_energy_vfx_front.tscn";
     private const string FireEmbersScene = "res://scenes/vfx/fire_impact/vfx_fire_embers_straight.tscn";
+
+    private static class Names
+    {
+        internal static readonly NodePath BlurBackstop = new("BlurBackstop");
+        internal static readonly NodePath Rect = new("Rect");
+        internal static readonly NodePath EnergyFront = new("EnergyVfxFront");
+        internal static readonly NodePath Embers = new("vfx_fire_embers_straight");
+#if !STS2_TARGET_1130
+        internal static readonly NodePath Blur = new("%Blur");
+        internal static readonly StringName Mask = new("mask");
+#endif
+    }
 
     private static readonly Dictionary<string, string> ShaderOverrides = new(StringComparer.Ordinal)
     {
@@ -188,7 +198,7 @@ public static class ShaderCompatibilityPatches
                 return;
             }
 #endif
-            if (TryResolveReplacement(shaderMaterial.Shader, shaderMaterial.ResourcePath, out var replacementPath)
+            if (TryResolveReplacement(shaderMaterial, out var replacementPath)
                 && TryCreateReplacement(shaderMaterial, replacementPath, out var replacement))
             {
                 __result = replacement;
@@ -205,7 +215,7 @@ public static class ShaderCompatibilityPatches
         if (!IsEnabled())
             return;
         EnsureOverlayPackLoadedForDiagnostics();
-        ReplaceCachedField(__instance, "_blur", "BlurBackstop");
+        ReplaceCachedField(__instance, "_blur", Names.BlurBackstop);
     }
 
 #if !STS2_TARGET_1130
@@ -214,7 +224,7 @@ public static class ShaderCompatibilityPatches
         if (!IsEnabled())
             return;
         EnsureOverlayPackLoadedForDiagnostics();
-        ReplaceCachedField(__instance, "_blurShader", "%Blur");
+        ReplaceCachedField(__instance, "_blurShader", Names.Blur);
     }
 #endif
 
@@ -223,7 +233,7 @@ public static class ShaderCompatibilityPatches
         if (!IsEnabled())
             return;
         EnsureOverlayPackLoadedForDiagnostics();
-        ReplaceCachedField(__instance, "_blurShader", "Rect");
+        ReplaceCachedField(__instance, "_blurShader", Names.Rect);
     }
 
     public static void EnergyCounterCreatePostfix(NEnergyCounter __result)
@@ -242,13 +252,13 @@ public static class ShaderCompatibilityPatches
             if (adapter.IndexOf("Maleoon", StringComparison.OrdinalIgnoreCase) < 0)
                 return;
 
-            var front = __result.GetNodeOrNull<Node2D>("EnergyVfxFront");
+            var front = __result.GetNodeOrNull<Node2D>(Names.EnergyFront);
             if (front?.SceneFilePath != IroncladEnergyFrontScene)
                 return;
-            var particles = front.GetNodeOrNull<GpuParticles2D>("vfx_fire_embers_straight");
-            if (particles == null || particles.SceneFilePath != FireEmbersScene
-                || !particles.OneShot || particles.GetScript().VariantType != Variant.Type.Nil
-                || particles.ProcessMaterial is not ParticleProcessMaterial original
+            var particles = front.GetNodeOrNull<GpuParticles2D>(Names.Embers);
+            if (particles == null || particles.SceneFilePath != FireEmbersScene || !particles.OneShot) return;
+            using var script = particles.GetScript();
+            if (script.VariantType != Variant.Type.Nil || particles.ProcessMaterial is not ParticleProcessMaterial original
                 || !original.TurbulenceEnabled
                 || !original.ResourcePath.StartsWith(IroncladEnergyFrontScene + "::", StringComparison.Ordinal))
                 return;
@@ -369,7 +379,8 @@ public static class ShaderCompatibilityPatches
 
     private static bool IsEnabled()
     {
-        if (!OS.GetName().Equals("Android", StringComparison.OrdinalIgnoreCase) && !OS.GetName().Equals("iOS", StringComparison.OrdinalIgnoreCase))
+        var os = OS.GetName();
+        if (!os.Equals("Android", StringComparison.OrdinalIgnoreCase) && !os.Equals("iOS", StringComparison.OrdinalIgnoreCase))
             return false;
         var enabled = AndroidSettingsBridge.GetBool("shader_compatibility_mode", false);
         if (!enabled && !_loggedDisabled)
@@ -416,7 +427,7 @@ public static class ShaderCompatibilityPatches
         if (!IsEnabled() || material is not ShaderMaterial shaderMaterial)
             return material;
         EnsureOverlayPackLoadedForDiagnostics();
-        return TryResolveReplacement(shaderMaterial.Shader, shaderMaterial.ResourcePath, out var path)
+        return TryResolveReplacement(shaderMaterial, out var path)
             && TryCreateReplacement(shaderMaterial, path, out var replacement)
             ? replacement : material;
     }
@@ -426,50 +437,53 @@ public static class ShaderCompatibilityPatches
         if (canvasItem is NCrystalSphereMask)
         {
             // Cell fades and time are written through the mask's _Ready cache.
-            ReplaceCachedField(canvasItem, "_material", ".");
+            ReplaceCachedField(canvasItem, "_material", null);
             return;
         }
         if (canvasItem.Material is not ShaderMaterial shaderMaterial)
             return;
-        if (!TryResolveReplacement(shaderMaterial.Shader, shaderMaterial.ResourcePath, out var replacementPath))
+        if (!TryResolveReplacement(shaderMaterial, out var replacementPath))
             return;
         if (TryCreateReplacement(shaderMaterial, replacementPath, out var replacementMaterial))
             canvasItem.Material = replacementMaterial;
     }
 
-    private static bool TryResolveReplacement(Shader shader, string ownerResourcePath, out string replacementPath)
+    private static bool TryResolveReplacement(ShaderMaterial material, out string replacementPath)
     {
         replacementPath = null;
+        var shader = material.Shader;
         if (shader == null)
             return false;
+        // Both ResourcePath getters marshal a new managed string. The material
+        // path only contributes provenance for an anonymous embedded shader.
+        var resourcePath = shader.ResourcePath ?? string.Empty;
 #if STS2_TARGET_1130
         // v113 replaced the step-based blur with per-instance atlas bounds and
         // screen-space derivatives. Keep its two-pass/Ancient-glass contract;
         // the older mobile variants cannot consume those parameters.
-        if (shader.ResourcePath == "res://shaders/blur/Blur.gdshader"
-            || shader.ResourcePath == "res://shaders/blur/canvas_group_mask_blur.gdshader")
+        if (resourcePath == "res://shaders/blur/Blur.gdshader"
+            || resourcePath == "res://shaders/blur/canvas_group_mask_blur.gdshader")
             return false;
 #endif
-        var resourcePath = shader.ResourcePath ?? string.Empty;
         if (ShaderOverrides.TryGetValue(resourcePath, out replacementPath))
             return true;
 
         var provenancePath = resourcePath;
         if (string.IsNullOrWhiteSpace(provenancePath))
-            provenancePath = ownerResourcePath ?? string.Empty;
+            provenancePath = material.ResourcePath ?? string.Empty;
         if (string.IsNullOrWhiteSpace(provenancePath) || !IsBuiltInEmbeddedResource(provenancePath))
             return false;
         var code = shader.Code;
         if (string.IsNullOrEmpty(code))
             return false;
-        var hash = ComputeCodeHash(code);
+        var hash = ShaderCodeHash.Compute(code);
         if (EmbeddedShaderOverrides.TryGetValue(hash, out replacementPath))
             return true;
         // Godot resources normally use LF, but accepting CRLF avoids making
         // the identity depend on the packer's text newline conversion.
         var normalized = code.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         return !string.Equals(normalized, code, StringComparison.Ordinal)
-            && EmbeddedShaderOverrides.TryGetValue(ComputeCodeHash(normalized), out replacementPath);
+            && EmbeddedShaderOverrides.TryGetValue(ShaderCodeHash.Compute(normalized), out replacementPath);
     }
 
     private static bool IsBuiltInEmbeddedResource(string resourcePath)
@@ -486,12 +500,6 @@ public static class ShaderCompatibilityPatches
             PatchHelper.Log($"Shader compatibility skipped embedded shader outside built-in roots: {resourcePath}");
         }
         return allowed;
-    }
-
-    private static string ComputeCodeHash(string code)
-    {
-        using var sha = SHA256.Create();
-        return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(code))).ToLowerInvariant();
     }
 
     private static bool TryCreateReplacement(ShaderMaterial source, string replacementPath, out ShaderMaterial replacement)
@@ -528,7 +536,7 @@ public static class ShaderCompatibilityPatches
         }
     }
 
-    private static void ReplaceCachedField(object instance, string fieldName, string nodePath)
+    private static void ReplaceCachedField(Node instance, string fieldName, NodePath nodePath)
     {
         if (instance == null)
             return;
@@ -537,12 +545,12 @@ public static class ShaderCompatibilityPatches
             var field = AccessTools.Field(instance.GetType(), fieldName);
             if (field?.GetValue(instance) is not ShaderMaterial original)
                 return;
-            if (!TryResolveReplacement(original.Shader, original.ResourcePath, out var replacementPath)
+            if (!TryResolveReplacement(original, out var replacementPath)
                 || !TryCreateReplacement(original, replacementPath, out var replacement))
                 return;
             field.SetValue(instance, replacement);
-            if (instance is Node node && node.GetNodeOrNull<CanvasItem>(nodePath) is CanvasItem item)
-                item.Material = replacement;
+            var item = nodePath is null ? instance as CanvasItem : instance.GetNodeOrNull<CanvasItem>(nodePath);
+            if (item != null) item.Material = replacement;
         }
         catch (Exception exception)
         {
@@ -567,7 +575,9 @@ public static class ShaderCompatibilityPatches
 
     private static bool IsMaskedCanvasGroup(ShaderMaterial material)
     {
-        return material != null && material.GetShaderParameter("mask").AsBool();
+        if (material == null) return false;
+        using var mask = material.GetShaderParameter(Names.Mask);
+        return mask.AsBool();
     }
 
     private static void ReplaceCardNodeMaterial(object instance, string fieldName, ShaderMaterial original, ShaderMaterial replacement)

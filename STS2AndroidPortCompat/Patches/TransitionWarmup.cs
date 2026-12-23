@@ -41,6 +41,13 @@ internal static class TransitionWarmup
         harmony.Patch(run, prefix: new HarmonyMethod(typeof(TransitionWarmup), nameof(BeginRun)));
         harmony.Patch(room, postfix: new HarmonyMethod(typeof(TransitionWarmup), nameof(AfterRoomLoad)));
         _installed = true;
+        // RunManager awaits this task before resuming actions, publishing
+        // RoomEntered and starting the reveal. Never intercept the fade itself.
+        var enter = AccessTools.DeclaredMethod(typeof(AbstractRoom), nameof(AbstractRoom.Enter), [typeof(IRunState), typeof(bool)]);
+        if (enter is { IsStatic: false, IsVirtual: false } && enter.ReturnType == typeof(Task) &&
+            Harmony.GetPatchInfo(enter)?.Owners.Count is not > 0)
+            harmony.Patch(enter, prefix: new HarmonyMethod(typeof(TransitionWarmup), nameof(BeforeEnter)),
+                postfix: new HarmonyMethod(typeof(TransitionWarmup), nameof(AfterEnter)));
         if (AccessTools.DeclaredMethod(preload, "LoadAssets", [typeof(IEnumerable<string>), typeof(string)]) is { } load)
             harmony.Patch(load, prefix: new HarmonyMethod(typeof(TransitionWarmup), nameof(MenuRequests)));
         var screen = preload.Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen");
@@ -72,6 +79,35 @@ internal static class TransitionWarmup
 
     private static bool Covered() => NGame.Instance?.Transition is { InTransition: true, MouseFilter: Control.MouseFilterEnum.Stop } fade &&
         fade.IsVisibleInTree();
+
+    private static bool Opaque() => NGame.Instance?.Transition is { } fade && RunEntryCollection.Opaque(fade, fade.InTransition);
+
+    private static void BeforeEnter(AbstractRoom __instance, IRunState __0, bool __1, out RunEntryCollection.RoomEntry? __state)
+    {
+        __state = null;
+        if (!RunEntryCollection.CanCollectScene || __1 || __instance is MapRoom || __instance.GetType().Assembly != typeof(AbstractRoom).Assembly ||
+            !SinglePlayer() || !PreloadManager.Enabled || RunManager.Instance.IsAbandoned ||
+            __0?.CurrentRoom != __instance || !Opaque()) return;
+        // Exactly one eligible LoadRoomAssets postfix must belong to this entry.
+        __state = new RunEntryCollection.RoomEntry(_generation + 1);
+    }
+
+    private static void AfterEnter(AbstractRoom __instance, IRunState __0, ref Task __result,
+        RunEntryCollection.RoomEntry? __state)
+    {
+        if (__state is { } entry && !__result.IsCanceled && !__result.IsFaulted)
+            __result = FinishEntryAsync(__result, __0, __instance, entry);
+    }
+
+    private static async Task FinishEntryAsync(Task entering, IRunState state, AbstractRoom room, RunEntryCollection.RoomEntry entry)
+    {
+        // Includes the original scene's Ready stack, game hooks and any preview.
+        // Keep the early pressure guard; only reconsider rooms it did not collect.
+        await entering;
+        await entry.CollectIfDue(() => entry.Generation == _generation && SinglePlayer() &&
+            !RunManager.Instance.IsAbandoned && RunManager.Instance.DebugOnlyGetState() == state &&
+            state.CurrentRoom == room && Opaque());
+    }
 
     internal static Task PrepareRunAsync()
     {
@@ -112,7 +148,7 @@ internal static class TransitionWarmup
             try { if (room.RoomType is RoomType.Elite or RoomType.Boss) budget = 240_000; }
             catch (Exception error) { PatchHelper.Log($"Using ordinary combat budget: {error.Message}"); }
         }
-        RunEntryCollection.TrimCoveredRoom();
+        RunEntryCollection.TrimCoveredRoom(NGame.Instance.Transition);
         bool firstCombat = room is CombatRoom && _firstCombat;
         if (firstCombat) _firstCombat = false;
         await PrepareAsync(state, room, generation, budget, firstCombat);

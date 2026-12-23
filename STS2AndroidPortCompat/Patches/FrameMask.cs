@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Security.Cryptography;
-using System.Text;
 using Godot;
 using static STS2Mobile.Patches.FrameMaskPolicy;
 
@@ -112,7 +110,7 @@ internal static class FrameMask
     {
         // Subresource IDs vary between characters and copies may have no path.
         string code = shader.Code.ReplaceLineEndings("\n");
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code))) == CharacterShaderHash;
+        return ShaderCodeHash.Compute(code) == CharacterShaderHash;
     }
 
     private static float Parameter(ShaderMaterial material, StringName name)
@@ -127,13 +125,13 @@ internal static class FrameMask
         var simple = transition.GetNodeOrNull<ColorRect>(Names.Simple);
         if (!GodotObject.IsInstanceValid(simple))
             return -1f;
-        var color = simple.Modulate;
-        if (color.A == 0f || !simple.IsVisibleInTree())
+        float opacity = simple.Modulate.A;
+        if (opacity == 0f || !simple.IsVisibleInTree())
             return 0f;
         if (simple.UseParentMaterial || simple.Material != null)
             return -1f;
-        color = simple.Color * simple.SelfModulate;
-        float alpha = color.A * simple.Modulate.A * transition.Modulate.A;
+        var color = simple.Color * simple.SelfModulate;
+        float alpha = color.A * opacity * transition.Modulate.A;
         if (alpha > 0f) flags |= Simple;
         if (alpha >= 1f && CoversBlack(simple, color)) flags |= SimpleBlack;
         return Math.Clamp(alpha, 0f, 1f);

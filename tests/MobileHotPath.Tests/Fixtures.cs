@@ -77,6 +77,8 @@ namespace Godot
         public void Reparent(Node parent) { Exit(); _parent?._children.Remove(this); parent.AddChild(this); }
         public void Free() { Exit(); _parent?._children.Remove(this); Valid = false; }
         public IEnumerable<Node> GetChildren() => _children;
+        public int GetChildCount() => _children.Count;
+        public Node GetChild(int index) => _children[index];
         public bool IsInsideTree() => Valid;
         public SceneTree GetTree() => SceneTree.Shared;
         public Viewport GetViewport() => Viewport.Shared;

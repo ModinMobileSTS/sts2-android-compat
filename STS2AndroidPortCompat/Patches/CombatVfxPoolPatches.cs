@@ -22,7 +22,6 @@ internal static class CombatVfxPoolPatches
     private static readonly ConditionalWeakTable<NCombatRoom, RoomPool> Rooms = new();
     private static readonly Dictionary<Type, Contract> Contracts = new();
     private static readonly AsyncLocal<Playback> CurrentPlayback = new();
-    private static StringName ColorParameter;
     private static Harmony _harmony;
     private static bool _installed;
 
@@ -38,7 +37,6 @@ internal static class CombatVfxPoolPatches
         _installed = true;
         try
         {
-            ColorParameter = "color";
             Install(typeof(NDamageNumVfx), "AnimVfx", 16);
             Install(typeof(NHitSparkVfx), "FlashAndFree", 8);
             Install(typeof(NShivThrowVfx), "PlaySequence", 8);
@@ -130,9 +128,11 @@ internal static class CombatVfxPoolPatches
                 var type = node.GetType();
                 if (type != typeof(Node2D) && type != typeof(GpuParticles2D)
                     && type != typeof(MegaCrit.Sts2.addons.mega_text.MegaLabel)) return false;
-                using var script = node.GetScript();
-                if (type != typeof(MegaCrit.Sts2.addons.mega_text.MegaLabel)
-                    && script.VariantType != Variant.Type.Nil) return false;
+                if (type != typeof(MegaCrit.Sts2.addons.mega_text.MegaLabel))
+                {
+                    using var script = node.GetScript();
+                    if (script.VariantType != Variant.Type.Nil) return false;
+                }
             }
             result.Add(new Snapshot((CanvasItem)node));
             for (int i = 0; i < node.GetChildCount(); i++) if (!Visit(node.GetChild(i))) return false;
@@ -201,7 +201,8 @@ internal static class CombatVfxPoolPatches
                 entry.Materials[i] = (ParticleProcessMaterial)material.Duplicate();
                 particle.ProcessMaterial = entry.Materials[i];
             }
-            entry.Materials[i].Set(ColorParameter, __0);
+            // Keep script interception without a second GetScript query per tint.
+            entry.Materials[i].Set(ParticleProcessMaterial.PropertyName.Color, __0);
         }
         return false;
     }

@@ -14,6 +14,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 
 namespace STS2Mobile.Patches;
 
@@ -42,6 +43,7 @@ internal static class CardHotPathPatches
             Install(harmony, Method(Card, "UpdateEnergyCostColor", typeof(void), typeof(PileType)), nameof(Colors));
             Install(harmony, Method(Card, "UpdateStarCostColor", typeof(void), typeof(PileType)), nameof(Colors));
             Install(harmony, Method(Card, "UpdatePortrait", typeof(void)), nameof(Portrait));
+            InstallInterop(harmony);
 
             // Modded hand enumeration, event accessors and ShouldPlay hooks can
             // have side effects even when their callers have no Harmony patches.
@@ -83,6 +85,37 @@ internal static class CardHotPathPatches
             return false;
         }
     }
+
+    private static void InstallInterop(Harmony harmony)
+    {
+        // No MOD exclusion: every getter is evaluated afresh, and native signal
+        // dispatch (including user connections) is still performed in place.
+        if (Unpatched(Method(typeof(Node), nameof(Node.GetChildren), typeof(Godot.Collections.Array<Node>), typeof(bool))) &&
+            Unpatched(Method(typeof(Node), nameof(Node.GetChildCount), typeof(int), typeof(bool))) &&
+            Unpatched(typeof(Node).GetMethod(nameof(Node.GetChild), 0, [typeof(int), typeof(bool)])))
+            Install(harmony, Method(typeof(NPlayerHand), "get_Holders", typeof(IReadOnlyList<NHandCardHolder>)), nameof(HolderSnapshot));
+
+        if (!Unpatched(typeof(Variant).GetMethod("op_Implicit", [typeof(GodotObject)])) ||
+            !Unpatched(Method(typeof(GodotObject), nameof(GodotObject.EmitSignal), typeof(Error), typeof(StringName), typeof(Variant[]))) ||
+            !Unpatched(Method(typeof(GodotObject), nameof(GodotObject.EmitSignal), typeof(Error), typeof(StringName), typeof(ReadOnlySpan<Variant>)))) return;
+        var clickable = typeof(NClickableControl);
+        Install(harmony, Method(clickable, "_GuiInput", typeof(void), typeof(InputEvent)), nameof(ObjectSignals));
+        Install(harmony, Method(clickable, "OnReleaseHandler", typeof(void)), nameof(ObjectSignals));
+        Install(harmony, Method(clickable, "RefreshFocus", typeof(void)), nameof(ObjectSignals));
+        Install(harmony, Method(typeof(NCardHolder), "EmitPressed", typeof(void)), nameof(ObjectSignals));
+        Install(harmony, Method(typeof(NCardHolder), "EmitAltPressed", typeof(void)), nameof(ObjectSignals));
+        Install(harmony, Method(typeof(NCardHolder), "OnMouseReleased", typeof(void), typeof(InputEvent)), nameof(ObjectSignals));
+        Install(harmony, Method(Holder, "OnFocus", typeof(void)), nameof(ObjectSignals));
+        Install(harmony, Method(Holder, "OnUnfocus", typeof(void)), nameof(ObjectSignals));
+        Install(harmony, Method(Holder, "OnMousePressed", typeof(void), typeof(InputEvent)), nameof(ObjectSignals));
+    }
+
+    // If a later Harmony owner rebuilds the method it sees the stock expression.
+    private static IEnumerable<CodeInstruction> HolderSnapshot(IEnumerable<CodeInstruction> instructions) =>
+        _installing ? CardInterop.HolderSnapshot(instructions) : instructions;
+
+    private static IEnumerable<CodeInstruction> ObjectSignals(IEnumerable<CodeInstruction> instructions) =>
+        _installing ? CardInterop.ObjectSignals(instructions) : instructions;
 
     private static void Call(CodeInstruction instruction, string helper)
     {

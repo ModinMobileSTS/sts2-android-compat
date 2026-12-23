@@ -65,6 +65,7 @@ internal sealed class RoomAssetPlan(Func<bool> expired)
         "res://materials/ui/energy_orb_dark.tres",
         "res://scenes/cards/card.tscn",
         "res://scenes/cards/holders/hand_card_holder.tscn",
+        "res://scenes/cards/holders/grid_card_holder.tscn",
         "res://scenes/combat/creature.tscn",
         "res://scenes/combat/power.tscn",
         "res://scenes/combat/intent.tscn",

@@ -182,6 +182,7 @@ internal sealed class FirstRunJitProfile
         if (root is "Combat" or "Commands" or "Hooks" or "Runs" or "Map" or "Saves" or "Entities" or
             "Rooms" or "GameActions" or "Rewards" or "CardSelection") return true;
         if (path is "Models") return type.IsAbstract && !type.IsSealed;
+        if (path is "HoverTips") return type.Name is "IHoverTip" or "HoverTip" or "HoverTipFactory";
         if (path is "Multiplayer.Serialization") return type.Name is "PacketWriter" or "PacketReader";
         if (root is not "Nodes") return false;
         return path.StartsWith("Nodes.Screens.GameOverScreen", StringComparison.Ordinal) || type.Name is
@@ -191,11 +192,12 @@ internal sealed class FirstRunJitProfile
             "NSingleplayerSubmenu" or "NCharacterSelectScreen" or "NCombatUi" or "NCard" or "NCardGrid" or
             "NCardHolder" or "NHandCardHolder" or "NGridCardHolder" or "NCardPlay" or "NMouseCardPlay" or "NControllerCardPlay" or
             "NCreature" or "NEnergyCounter" or "NIntent" or "NPlayerHand" or "NPower" or "NOrb" or "NOrbManager" or
-            "NHoverTipSet" or "NMapScreen" or "NMapPoint" or "NMapRoom" or "NCombatRoom" or "NEventRoom" or
+            "NHoverTipSet" or "NHoverTipCardContainer" or "NConfirmButton" or "NCardRareGlow" or "NCardUncommonGlow" or
+            "NMapScreen" or "NMapPoint" or "NMapRoom" or "NCombatRoom" or "NEventRoom" or
             "NAncientEventLayout" or "NMerchantRoom" or "NMerchantInventory" or "NMerchantSlot" or "NRestSiteRoom" or
             "NRestSiteButton" or "NTreasureRoom" or "NTreasureRoomRelicCollection" or "NTreasureRoomRelicHolder" or
             "NRewardButton" or "NRewardsScreen" or "NCardRewardSelectionScreen" or "NCardRewardAlternativeButton" or
-            "NDeckCardSelectScreen" or "NCardGridSelectionScreen" or "NPreviewCardHolder" or
+            "NDeckCardSelectScreen" or "NCardGridSelectionScreen" or "NPreviewCardHolder" or "NOverlayStack" or
             "NDeckTransformSelectScreen" or "NCardLibrary" or "NCardLibraryGrid" or "NRelicInventoryHolder" or
             "NRelicFlashVfx" or "NThoughtBubbleVfx" or "NSpeechBubbleVfx" or "NMonsterDeathVfx" or "NEchoFormVfx" or
             "NCannotPlayCardFtue" or "NCombatRewardFtue" or "NPowerCardFtue" or "NRelicRewardFtue" or
@@ -210,6 +212,19 @@ internal sealed class FirstRunJitProfile
         "CombatState" or "NPlayerHand" or "NCardPlay" or "NMouseCardPlay" or "NCard" or
         "NHandCardHolder" or "NCreature" or "NHitSparkVfx" or "NDamageNumVfx" or "Hook";
 
+    // Only stock selectors and the few asynchronous producers that actually
+    // push them. In particular, never invoke reward generation to prepare UI.
+    internal static bool OpensSelection(MethodBase entry) => (entry.DeclaringType.Name, entry.Name) switch
+    {
+        ("CardReward", "OnSelect") or ("Reward", "SelectUnsynchronized") or ("NRewardButton", "GetReward") or
+        ("CardRewardAlternative", "Generate") or
+        ("NCardRewardSelectionScreen", "OptionSelected" or "AfterOverlayOpened" or "DisableCardsForShortTimeAfterOpening") or
+        ("CardSelectCmd", "FromDeckForRemoval" or "FromDeckGeneric") or ("MerchantEntry", "OnTryPurchaseUnsynchronized") or
+        ("MerchantCardRemovalEntry", "DoCardRemoval" or "OnTryPurchaseInternal") or
+        ("NCardGridSelectionScreen", "CardsSelected") or ("NOverlayStack", "Push") => true,
+        _ => false
+    };
+
     // Order by the entry, so its MoveNext is never demoted to a cold nested type.
     internal static int Priority(MethodBase entry)
     {
@@ -219,6 +234,13 @@ internal sealed class FirstRunJitProfile
             owner.Name is "RunHistory" or "RunHistoryPlayer" or "RunHistoryUtilities" or "RunHistorySaveManager" or
                 "ScoreUtility" or "JsonSerializationUtility" or "NThoughtBubbleVfx" or "NCannotPlayCardFtue" or "NMonsterDeathVfx") return 1;
         if (FirstTurn(entry) && !entry.IsSpecialName) return 1;
+        // A tap pins the card and builds its tips before the next draw. Compile
+        // the formatting and placement paths, never evaluate a live card's tips.
+        if (owner.Name == "CardModel" && entry.Name == "get_HoverTips" ||
+            owner.Name == "NCardHolder" && entry.Name is "CreateHoverTips" or "DoCardHoverEffects" ||
+            (!entry.IsSpecialName || entry.IsConstructor) && (ns == Core + "HoverTips" ||
+                owner.Name is "NHoverTipSet" or "NHoverTipCardContainer" or "NCardRewardAlternativeButton" or
+                    "NConfirmButton" or "NCardRareGlow" or "NCardUncommonGlow")) return 1;
         if (owner.Name is "NDeckCardSelectScreen" or "NCardGridSelectionScreen" or "NCardRewardSelectionScreen" or "NGridCardHolder" or "NCardGrid" &&
             entry.Name is "InitGrid" or "UpdateGridPositions" or "UpdateGridNavigation" or "ConnectSignalsAndInitGrid" or
                 "SetCards" or "RefreshOptions" or "ShowScreen" or "SetIsPreviewingUpgrade" or "UpdateCardModel") return 2;

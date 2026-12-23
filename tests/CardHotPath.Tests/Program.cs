@@ -48,9 +48,11 @@ if (visits120 <= visits60 || visits60 <= 1)
 DeckVisits(120, 7, 3, 19);
 DeckVisits(60, 1, 3, 5);
 DeckVisits(120, 8, 1, 3);
+if (DeckVisits(120, 7, 4, 51, externalRead: true) != 2)
+    throw new Exception("Synchronous consumers saw a partial card list after a read barrier");
 Console.WriteLine("PASS: deck slices preserve holder order, the visible window and the short last row.");
 
-static int DeckVisits(float refresh, int columns, int visible, int count)
+static int DeckVisits(float refresh, int columns, int visible, int count, bool externalRead = false)
 {
     var slice = new LibraryGridPatches.DeckWindow(columns, refresh);
     var window = new List<List<NGridCardHolder>>();
@@ -60,7 +62,7 @@ static int DeckVisits(float refresh, int columns, int visible, int count)
     {
         if (++visits > expected.Length) throw new Exception("A deck slice made no progress");
         int first = window.Count == 0 ? 0 : slice.Cursor(window.Count, window[^1].Count);
-        slice.Start(first, 0);
+        slice.Start(first, 0, externalRead && visits == 2);
         int next = slice.First;
         // Simulate a cold, already over-budget entry. It must still make one card.
         long now = visits == 1 ? slice.Budget : 0;

@@ -137,6 +137,7 @@ internal sealed class CombatJitPlan
     {
         var seen = new HashSet<RuntimeMethodHandle>();
         var roots = new List<FirstRunJitProfile.Candidate>();
+        var selection = new List<FirstRunJitProfile.Candidate>();
         var secondary = new List<FirstRunJitProfile.Candidate>();
         // CoreCLR misses come from methods *outside* the last warm set. Replacing
         // the tail of that set every launch just trades one set of stalls for another.
@@ -155,7 +156,9 @@ internal sealed class CombatJitPlan
             if (!overlay && learned != null && item.Entry != target && !target.DeclaringType.IsGenericType)
                 cost = Math.Max(cost, learned.Cost(target.DeclaringType.MetadataToken));
             if (cost > 0) _learned++;
+            bool opensSelection = !replay && FirstRunJitProfile.OpensSelection(item.Entry);
             if (replay) roots.Add(item);
+            else if (opensSelection) selection.Add(item);
             else if (FirstRunJitProfile.FirstTurn(item.Entry) && !item.Entry.IsSpecialName)
             {
                 // Don't let hundreds of unrelated hook definitions displace
@@ -167,12 +170,17 @@ internal sealed class CombatJitPlan
             }
             if (FirstRunJitProfile.IsDispatcher(target)) _dispatchers++;
             _startup.Enqueue(new(target.MetadataToken, target.MethodHandle),
-                (cost > 0 ? -cost : replay ? 1 : FirstRunJitProfile.Priority(item.Entry), Count++));
+                (cost > 0 ? -cost : replay || opensSelection ? 1 : FirstRunJitProfile.Priority(item.Entry), Count++));
         }
         learned?.FinishRanking();
         // Do not let a large generic family consume all of startup. Only add
         // missing handles; reference-type sharing itself is decided by the VM.
         int allowance = Math.Min(1152, StartupBudget / 4);
+        // Reserve at most 1/16 of the edge allowance, shared between reward
+        // and deck continuations. Other edges retain the remainder.
+        int limit = allowance / 16;
+        foreach (var root in selection) ExpandRoot(root);
+        limit = allowance;
         foreach (var root in roots) ExpandRoot(root);
         if (_startupEdges < allowance)
             foreach (var root in secondary) ExpandRoot(root);
@@ -180,7 +188,7 @@ internal sealed class CombatJitPlan
 
         void ExpandRoot(FirstRunJitProfile.Candidate root)
         {
-            if (_startupEdges >= allowance) return;
+            if (_startupEdges >= limit) return;
             foreach (var edge in _edges.From(root))
             {
                 var target = edge.Target;
@@ -188,7 +196,7 @@ internal sealed class CombatJitPlan
                     "MegaCrit.Sts2.Core.Models.", StringComparison.Ordinal) == true) continue;
                 if (PatchedEntry(edge) || !seen.Add(target.MethodHandle)) continue;
                 _startup.Enqueue(new(target.MetadataToken, target.MethodHandle), (1, Count++));
-                if (++_startupEdges == allowance) break;
+                if (++_startupEdges == limit) break;
             }
         }
     }

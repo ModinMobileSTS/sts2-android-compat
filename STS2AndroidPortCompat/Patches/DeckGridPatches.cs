@@ -42,7 +42,10 @@ internal static partial class LibraryGridPatches
             var ready = AccessTools.DeclaredMethod(screen, "_Ready");
             var focus = AccessTools.DeclaredPropertyGetter(screen, "DefaultFocusedControl");
             var fromTop = AccessTools.DeclaredPropertyGetter(screen, "FocusedControlFromTopBar");
-            _deckMethods = [ready, init, change, AccessTools.AsyncMoveNext(change), allocate, focus, fromTop,
+            var lookup = AccessTools.DeclaredMethod(grid, "GetCardHolder", [typeof(CardModel)]);
+            var displayed = AccessTools.DeclaredPropertyGetter(grid, "CurrentlyDisplayedCardHolders");
+            var topRow = AccessTools.DeclaredMethod(grid, "GetTopRowOfCardNodes", Type.EmptyTypes);
+            _deckMethods = [ready, init, change, AccessTools.AsyncMoveNext(change), allocate, focus, fromTop, lookup, displayed, topRow,
                 AccessTools.DeclaredMethod(grid, "UpdateGridPositions", [typeof(int)]),
                 AccessTools.DeclaredMethod(screen, "Create"), AccessTools.DeclaredMethod(screen, "OnCardClicked"),
                 AccessTools.DeclaredMethod(typeof(NCardGridSelectionScreen), "ConnectSignalsAndInitGrid"),
@@ -57,6 +60,9 @@ internal static partial class LibraryGridPatches
             _changing = AccessTools.FieldRefAccess<NCardGrid, bool>("_cardsAnimatingOutForSetCards");
             _windowStart = AccessTools.FieldRefAccess<NCardGrid, int>("_slidingWindowCardIndex");
             var patch = typeof(LibraryGridPatches);
+            harmony.Patch(lookup, prefix: new HarmonyMethod(patch, nameof(BeforeLookup)));
+            harmony.Patch(displayed, prefix: new HarmonyMethod(patch, nameof(BeforeEnumeration)));
+            harmony.Patch(topRow, prefix: new HarmonyMethod(patch, nameof(BeforeEnumeration)));
             harmony.Patch(focus, prefix: new HarmonyMethod(patch, nameof(CanFocusDeck)));
             harmony.Patch(fromTop, prefix: new HarmonyMethod(patch, nameof(CanFocusDeck)));
             harmony.Patch(init, prefix: new HarmonyMethod(patch, nameof(BeginDeck)),
@@ -70,6 +76,23 @@ internal static partial class LibraryGridPatches
         {
             PatchHelper.Log($"Deck selection scheduling unavailable: {error.Message}");
         }
+    }
+
+    // Consumers (including overlay mods) can synchronously inspect the complete
+    // window after Ready. Finish through the original loop before such a read.
+    // Highlighting an already published card in response to a tap need not wait.
+    private static void BeforeLookup(NCardGrid __instance, CardModel __0)
+    {
+        if (_deckStep != null || !Decks.TryGetValue(__instance, out var page)) return;
+        foreach (var row in _rows(__instance))
+            foreach (var holder in row)
+                if (ReferenceEquals(holder.CardModel, __0)) return;
+        page.CompleteForRead();
+    }
+
+    private static void BeforeEnumeration(NCardGrid __instance)
+    {
+        if (_deckStep == null && Decks.TryGetValue(__instance, out var page)) page.CompleteForRead();
     }
 
     // Only the synchronous first SetCards made by this screen's Ready is
@@ -95,11 +118,11 @@ internal static partial class LibraryGridPatches
         if (Decks.TryGetValue(__instance, out var pending))
         {
             pending.Close();
-            __state = pending;
             return;
         }
         var screen = _opening;
         if (screen == null || !_deckSplit || _deckOwner == null || !CardSelectionPolicy.Solo() ||
+            NControllerManager.Instance?.IsUsingDirectionalNavigation == true ||
             __instance.GetParent() != screen || __instance.IsShowingUpgrades || _rows(__instance).Count != 0 ||
             screen.SceneFilePath != "res://scenes/screens/card_selection/deck_card_select_screen.tscn" ||
             __instance.SceneFilePath != "res://scenes/cards/card_grid.tscn") return;
@@ -123,13 +146,7 @@ internal static partial class LibraryGridPatches
 
     private static void EndDeck(DeckPage __state, Exception __exception)
     {
-        if (__state == null) return;
-        if (__state != _deckStep)
-        {
-            // A synchronous resize, replacement or clear superseded the page.
-            if (__exception == null) CardSelectionTrace.Interactive(__state.Grid);
-            return;
-        }
+        if (__state == null || __state != _deckStep) return;
         _deckStep = null;
         if (__exception != null) __state.FreeUnpublished();
         else if (__state.More) TaskHelper.RunSafely(__state.Fill());
@@ -172,10 +189,10 @@ internal static partial class LibraryGridPatches
         private long _deadline;
         private bool _paused;
 
-        internal void Start(int first, long now)
+        internal void Start(int first, long now, bool synchronous = false)
         {
             First = first;
-            _deadline = now + Budget;
+            _deadline = synchronous ? long.MaxValue : now + Budget;
             _paused = false;
         }
 
@@ -249,8 +266,32 @@ internal static partial class LibraryGridPatches
             Decks.Remove(Grid);
             if (GodotObject.IsInstanceValid(Grid)) Grid.TreeExiting -= Close;
             if (!GodotObject.IsInstanceValid(_contents)) return;
-            _contents.MouseBehaviorRecursive = Control.MouseBehaviorRecursiveEnum.Inherited;
             _contents.FocusBehaviorRecursive = Control.FocusBehaviorRecursiveEnum.Inherited;
+        }
+
+        internal void CompleteForRead()
+        {
+            if (_closed || !More || _changing(Grid) || !Grid.IsInsideTree() || Grid.IsQueuedForDeletion()) return;
+            try { Continue(true); }
+            finally { Close(); }
+        }
+
+        private void Continue(bool synchronous)
+        {
+            if (!_deckSplit || _resize(Grid) || _columns(Grid) != _width || !CardSelectionPolicy.Solo() ||
+                !CardSelectionPolicy.Clean(_deckInit.Method, _deckOwner))
+            {
+                _deckInit(Grid); // owner of the replacement grid also owns cleanup
+                return;
+            }
+            Window.Start(Window.Cursor(_rows(Grid).Count, Row.Count), Stopwatch.GetTimestamp(), synchronous);
+            _deckStep = this;
+            try { _deckInit(Grid); }
+            finally
+            {
+                _deckStep = null;
+                FreeUnpublished();
+            }
         }
 
         internal async Task Fill()
@@ -259,11 +300,9 @@ internal static partial class LibraryGridPatches
             try
             {
                 Grid.TreeExiting += Close;
-                // Block only the holders. Drag, scrollbar and the stock cancel
-                // button remain live; CanRecycle defers sliding the window.
-                _contents.MouseBehaviorRecursive = Control.MouseBehaviorRecursiveEnum.Disabled;
+                // Already-painted cards accept taps immediately. Only directional
+                // focus and sliding the window require a complete navigation graph.
                 _contents.FocusBehaviorRecursive = Control.FocusBehaviorRecursiveEnum.Disabled;
-                CardSelectionTrace.FirstRow(Grid);
                 do
                 {
                     var draw = Engine.GetFramesDrawn();
@@ -272,20 +311,7 @@ internal static partial class LibraryGridPatches
                     if (_closed || !GodotObject.IsInstanceValid(Grid) || !Grid.IsInsideTree() || Grid.IsQueuedForDeletion() ||
                         !GodotObject.IsInstanceValid(_screen) || _screen.IsQueuedForDeletion() || Grid.GetParent() != _screen) return;
                     if (_changing(Grid)) continue; // SetCards is awaiting its caller's task.
-                    if (!_deckSplit || _resize(Grid) || _columns(Grid) != _width || !CardSelectionPolicy.Solo() ||
-                        !CardSelectionPolicy.Clean(_deckInit.Method, _deckOwner))
-                    {
-                        _deckInit(Grid);
-                        return;
-                    }
-                    Window.Start(Window.Cursor(_rows(Grid).Count, Row.Count), Stopwatch.GetTimestamp());
-                    _deckStep = this;
-                    try { _deckInit(Grid); }
-                    finally
-                    {
-                        _deckStep = null;
-                        FreeUnpublished();
-                    }
+                    Continue(NControllerManager.Instance?.IsUsingDirectionalNavigation == true);
                     if (_closed) return;
                 } while (More);
 
@@ -295,7 +321,6 @@ internal static partial class LibraryGridPatches
                 if (NControllerManager.Instance?.IsUsingDirectionalNavigation == true && Grid.IsVisibleInTree() &&
                     ActiveScreenContext.Instance.IsCurrent(_screen) && Grid.GetViewport().GuiGetFocusOwner() == null)
                     ActiveScreenContext.Instance.FocusOnDefaultControl();
-                CardSelectionTrace.Interactive(Grid);
             }
             finally { Close(); }
         }

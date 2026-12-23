@@ -215,7 +215,18 @@ internal static partial class Program
             throw new InvalidOperationException("Compat JIT queue was placed behind core work");
         var startup = new HashSet<RuntimeMethodHandle>();
         while (plan.TryTake(out var job))
+        {
             if (!startup.Add(job.Handle)) throw new InvalidOperationException("Startup duplicate");
+            if (plan.StartupAttempts == CombatJitPlan.CoreStartupBudget)
+            {
+                Hot(Method("Models.CardModel", "get_HoverTips"));
+                Hot(Method("HoverTips.IHoverTip", "RemoveDupes"));
+                Hot(Method("Nodes.HoverTips.NHoverTipSet", "SetAlignmentForCardHolder"));
+                Hot(Method("Nodes.Cards.Holders.NCardHolder", "CreateHoverTips"));
+                Hot(Method("Nodes.Screens.CardSelection.NCardRewardSelectionScreen", "DisableCardsForShortTimeAfterOpening")
+                    .GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared));
+            }
+        }
         if (plan.StartupAttempts != Math.Min(plan.StartupBudget, plan.Count) ||
             entries.Any(m => m.DeclaringType.Namespace?.StartsWith(Core + "Models.", StringComparison.Ordinal) == true && startup.Contains(m.MethodHandle)))
             throw new InvalidOperationException("Startup admitted cold content or lost budget");
@@ -235,6 +246,11 @@ internal static partial class Program
         Hot(Method("Nodes.Vfx.NThoughtBubbleVfx", "_Ready"));
         Hot(Method("Nodes.Vfx.NThoughtBubbleVfx", "AnimateThoughtBubble").GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared));
         Hot(Method("GameActions.ActionExecutor", "ExecuteActions"));
+        foreach (var entry in new[] { Method("Rewards.CardReward", "OnSelect"), Method("Commands.CardSelectCmd", "FromDeckGeneric") })
+        {
+            Hot(entry);
+            Hot(entry.GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared));
+        }
         Hot(Method("Nodes.Vfx.NHitSparkVfx", "FlashAndFree"));
         var wrapper = Method("Models.CardModel", "OnPlayWrapper");
         var wrapperBody = wrapper.GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared);

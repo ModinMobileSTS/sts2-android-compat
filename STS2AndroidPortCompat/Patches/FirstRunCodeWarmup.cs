@@ -182,7 +182,8 @@ internal static class FirstRunCodeWarmup
             typeof(CombatVfxPoolPatches), typeof(IntentAnimationPatches), typeof(AndroidInputCompatPatches),
             typeof(CardHotPathPatches), typeof(MobileHandLayoutPatches), typeof(IdleFramePacingPatches),
 #if STS2_TARGET_1130 || STS2_TARGET_1110
-            typeof(CardSelectionPreview), typeof(CardSelectionPolicy), typeof(RewardDisplayWarmup), typeof(LibraryGridPatches),
+            typeof(MobileSelectionConfirmationPatches), typeof(CardSelectionPreview), typeof(CardSelectionPolicy),
+            typeof(RewardDisplayWarmup), typeof(LibraryGridPatches),
 #endif
             })
         {

@@ -1,7 +1,6 @@
 #if STS2_TARGET_1110 || STS2_TARGET_1130
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using Godot;
@@ -24,7 +23,8 @@ internal static class CardSelectionTrace
     private static AccessTools.FieldRef<NCardRewardSelectionScreen, Control> _row;
     private static AccessTools.FieldRef<NCardGridSelectionScreen, NCardGrid> _grid;
     private static ulong _opened;
-    private static bool _partial, _visible;
+    private static AccessTools.FieldRef<NCardGrid, List<List<NGridCardHolder>>> _rows;
+    private static bool _visible;
     [ThreadStatic] internal static bool Painting;
 
     internal static void Install(Harmony harmony)
@@ -35,6 +35,7 @@ internal static class CardSelectionTrace
         _clickable = AccessTools.FieldRefAccess<NCardHolder, bool>("_isClickable");
         _row = AccessTools.FieldRefAccess<NCardRewardSelectionScreen, Control>("_cardRow");
         _grid = AccessTools.FieldRefAccess<NCardGridSelectionScreen, NCardGrid>("_grid");
+        _rows = AccessTools.FieldRefAccess<NCardGrid, List<List<NGridCardHolder>>>("_cardRows");
         var probes = typeof(CardSelectionTrace);
         foreach (var screen in new[] { reward, deck })
         {
@@ -53,42 +54,30 @@ internal static class CardSelectionTrace
         if (!FrameTrace.Active) return;
         _view = new(__instance);
         _opened = Godot.Time.GetTicksUsec();
-        _partial = _visible = false;
+        _visible = false;
     }
 
-    internal static void FirstRow(Node grid)
-    {
-        if (_view != null && _view.TryGetTarget(out var owner) && grid.GetParent() == owner) _partial = true;
-    }
-
-    internal static void Interactive(Node grid)
-    {
-        if (_partial && _view.TryGetTarget(out var owner) && grid.GetParent() == owner) _partial = false;
-    }
-
-    internal static void Reset()
-    {
-        _view = null;
-        _partial = false;
-    }
+    internal static void Reset() => _view = null;
 
     internal static void BeforeDraw(string screen, int mask)
     {
         if (_view == null) return;
         if (!_view.TryGetTarget(out var owner) || !GodotObject.IsInstanceValid(owner) ||
             owner.IsQueuedForDeletion() || !owner.IsInsideTree()) { Reset(); return; }
-        if (mask != 1 || screen != owner.GetType().Name || !owner.IsVisibleInTree() || _visible && _partial) return;
+        if (mask != 1 || screen != owner.GetType().Name || !owner.IsVisibleInTree()) return;
         NGridCardHolder first = null;
         if (owner is NDeckCardSelectScreen deck)
         {
             if (_grid(deck) is not { } grid || !grid.IsVisibleInTree()) return;
-            first = grid.CurrentlyDisplayedCardHolders.FirstOrDefault();
+            // Do not invoke the public synchronous enumeration barrier from the recorder.
+            var rows = _rows(grid);
+            if (rows.Count > 0 && rows[0].Count > 0) first = rows[0][0];
         }
         else if (owner is NCardRewardSelectionScreen reward && _row(reward) is { } row && row.GetChildCount() > 0)
             first = row.GetChild(0) as NGridCardHolder;
         if (!GodotObject.IsInstanceValid(first) || first.IsQueuedForDeletion() || !first.IsVisibleInTree() ||
             !GodotObject.IsInstanceValid(first.CardNode) || !first.CardNode.IsVisibleInTree()) return;
-        bool interactive = !_partial && _clickable(first);
+        bool interactive = _clickable(first) && first.Hitbox is { IsEnabled: true } hitbox && hitbox.IsVisibleInTree();
         if (_visible && !interactive) return;
         long elapsed = (long)(Godot.Time.GetTicksUsec() - _opened);
         FrameTrace.Selection(_visible ? -1 : elapsed, interactive ? elapsed : -1);

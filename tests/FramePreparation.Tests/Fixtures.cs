@@ -8,8 +8,12 @@ namespace MegaCrit.Sts2.Core.Nodes
 {
     public partial class NGame : Node
     {
-        public override void _Ready() { }
+        public static NGame Instance { get; private set; }
+        public TransitionState Transition { get; } = new();
+        public override void _Ready() => Instance = this;
     }
+
+    public class TransitionState { public bool InTransition; }
 }
 
 namespace MegaCrit.Sts2.Core.Assets

@@ -22,6 +22,7 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/StartupMemory.cs" Link="StartupMemory.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/AndroidFontSizeScaler.cs" Link="AndroidFontSizeScaler.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/MobileLayoutPatches.cs" Link="MobileLayoutPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/MainMenuTouchScrollPatches.cs" Link="MainMenuTouchScrollPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/BackdropLayoutPatches.cs" Link="BackdropLayoutPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CardViewLayoutPatches.cs" Link="CardViewLayoutPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/UiScalePatches.cs" Link="UiScalePatches.cs" />

@@ -150,6 +150,9 @@ Current implementation (`STS2AndroidPortCompat`):
   serializes settings, including an explicit `false`. A later launch must not
   silently re-enable compatibility because the PC serializer omitted this key.
   Consumer round-trip: `tests/AndroidSettingsMerge.Tests`.
+- Swipe vertically on overflowing main-menu buttons to scroll without selecting
+  an entry. No MOD is required. A custom scrolling list such as RitsuLib's
+  retains its own layout, limits and animation. Regression: `tests/FramePreparation.Tests`.
 - `TouchInputPatches` adds the first touch-friendly card-play cancellation path
   for releases outside the play zone / untargeted releases.
 - `MobileTapPreviewPatches` adds a first-pass tap-to-lift card preview flow using

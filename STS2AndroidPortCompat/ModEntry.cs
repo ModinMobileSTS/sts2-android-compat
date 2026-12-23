@@ -148,6 +148,7 @@ public static class ModEntry
             LifecycleAndPerformancePatches.Apply(_harmony);
         });
 
+        ApplyPatchGroup("Main menu touch scrolling", () => MainMenuTouchScrollPatches.Apply(_harmony));
         ApplyPatchGroup("Android idle frame pacing", () => IdleFramePacingPatches.Apply(_harmony));
         ApplyPatchGroup("Android map segment indexing", () => MapSegmentPatches.Apply(_harmony));
         ApplyPatchGroup("Android run scene scheduling", () => RunScenePatches.Apply(_harmony));

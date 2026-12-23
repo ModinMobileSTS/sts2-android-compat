@@ -34,6 +34,7 @@ public partial class Main : Node
             await CheckRuntimeBudgets();
             await CheckRuntimeResidency(harmony);
             await CheckMenuLayoutRoundTrip();
+            await CheckMenuTouchScroll(harmony);
             await CheckReducedGameScale(harmony);
             await CheckFontScaling();
             ExtendedMultiplayerRoomPatches.Apply(harmony);

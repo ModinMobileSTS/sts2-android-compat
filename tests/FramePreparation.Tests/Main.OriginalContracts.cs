@@ -26,6 +26,9 @@ public partial class Main
                         call.FullName == "System.Void System.GC::Collect()") == 1, $"Unknown collection boundary: {path}: {method}");
                 }
             }
+            var clickable = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl");
+            Require(clickable.Fields.Any(f => f.Name == "_isPressed" && f.FieldType.MetadataType == MetadataType.Boolean),
+                $"Unsupported menu button press state: {path}");
             var session = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Assets.AssetLoadingSession");
             Require(session.Fields.Any(f => f.Name == "_vfxLoading" && f.FieldType.FullName == "System.Boolean"),
                 $"Unsupported VFX poll state: {path}");

@@ -38,6 +38,23 @@ internal static class ConsumerPolicyTests
         TouchReleaseOwnershipAndReset();
     }
 
+    public static void PeripheralFromStartup()
+    {
+        Require(!MobileInputPolicyPatches.UseTouchControls, "controller-only startup must not wait for a hardware key");
+        AndroidSettingsBridge.InputMode = "auto";
+        SetTouchControls(true);
+        Require(!MobileInputPolicyPatches.UseTouchControls, "a finger or preference change cannot reactivate touch until restart");
+        CheckOriginalControls();
+        var cursor = NGame.Instance.CursorManager = new NCursorManager();
+        cursor.SetAppearance(new Image(), new Vector2(9, 7));
+        var target = new NTargetManager { TargetingArrow = new NTargetingArrow() };
+        target.StartTargeting();
+        target._Input(new InputEventScreenTouch { Pressed = false });
+        Require(!target.Cancelled, "untargeted touch release must not cancel original targeting");
+        target.CompleteTargeting();
+        Require(Input.PointerVisible, "Android cursor recovery remains active without touch patches");
+    }
+
     public static void RunMerchantCases()
     {
         MerchantConfirmationAndReset();
@@ -53,6 +70,11 @@ internal static class ConsumerPolicyTests
         OS.Platform = mobile ? "Android" : "Linux";
         NGame.Instance._EnterTree();
         SetTouchControls(!mobile);
+        CheckOriginalControls();
+    }
+
+    private static void CheckOriginalControls()
+    {
         var hand = NewHand(out var holder);
         hand.OnHolderPressed(holder);
         Require(hand.CardPlays == 1 && !MobileTapPreviewPatches.IsPinned(holder), "hardware/desktop card press uses vanilla play");

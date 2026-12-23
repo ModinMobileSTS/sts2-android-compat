@@ -35,7 +35,10 @@ public static class TouchInputPatches
                 harmony.Patch(method, postfix: new HarmonyMethod(PatchHelper.Method(typeof(TouchInputPatches), nameof(TargetManagerStartPostfix))));
         }
         PatchHelper.Patch(harmony, targetManagerType, "_Input", prefix: PatchHelper.Method(typeof(TouchInputPatches), nameof(TargetManagerInputPrefix)));
+    }
 
+    internal static void ApplyCursorFix(Harmony harmony)
+    {
         var cursorPrefix = PatchHelper.Method(typeof(TouchInputPatches), nameof(TargetingCursorFinishPrefix));
         var cursorPostfix = PatchHelper.Method(typeof(TouchInputPatches), nameof(TargetingCursorFinishPostfix));
         PatchHelper.Patch(harmony, typeof(NTargetingArrow), "StopDrawing", prefix: cursorPrefix, postfix: cursorPostfix);

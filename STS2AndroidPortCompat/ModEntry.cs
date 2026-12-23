@@ -108,6 +108,10 @@ public static class ModEntry
 
         ApplyPatchGroup("Android ambient particle safety", () => AndroidParticlePreprocessPatches.Apply(_harmony));
 
+        ApplyPatchGroup("Android input policy", () => MobileInputPolicyPatches.Apply(_harmony));
+        ApplyPatchGroup("Android targeting cursor", () => TouchInputPatches.ApplyCursorFix(_harmony));
+        ApplyPatchGroup("Android Back and controller", () => AndroidInputCompatPatches.Apply(_harmony));
+
         ApplyPatchGroup("Mobile layout/input patches", () =>
         {
             MobileLayoutPatches.Apply(_harmony);
@@ -115,8 +119,6 @@ public static class ModEntry
             CardViewLayoutPatches.Apply(_harmony);
             EventLayoutPatches.Apply(_harmony);
             MerchantLayoutPatches.Apply(_harmony);
-            MobileInputPolicyPatches.Apply(_harmony);
-            TouchInputPatches.Apply(_harmony);
             CardRewardPatches.Apply(_harmony);
             EarlyAccessDisclaimerPatches.Apply(_harmony);
             FeedbackScreenPatches.Apply(_harmony);
@@ -132,13 +134,11 @@ public static class ModEntry
             DebugMenuPatches.Apply(_harmony);
             TransitionMaterialPatches.Apply(_harmony);
             MapDrawingSceneCachePatches.Apply(_harmony);
-            AndroidInputCompatPatches.Apply(_harmony);
-            MobileSelectionConfirmationPatches.Apply(_harmony);
-            MerchantSelectionConfirmationPatches.Apply(_harmony);
-            MobileTooltipPatches.Apply(_harmony);
-            MobileTapPreviewPatches.Apply(_harmony);
-            MobileReactionButtonPatches.Apply(_harmony);
-            MobileHandLayoutPatches.Apply(_harmony);
+            if (!MobileInputPolicyPatches.PeripheralMode)
+            {
+                MobileReactionButtonPatches.Apply(_harmony);
+                MobileHandLayoutPatches.Apply(_harmony);
+            }
             ExtendedMultiplayerRoomPatches.Apply(_harmony);
             IntentAnimationPatches.Apply(_harmony);
             CombatAnimationWarmupPatches.Apply(_harmony);

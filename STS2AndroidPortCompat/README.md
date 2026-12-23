@@ -338,3 +338,10 @@ It also emits touch-marked right-clicks for two-finger inspect when
 `mobile_two_finger_inspect` is enabled and normalizes trigger-axis controller
 input on Android. Automatic touch/keyboard-mouse policy requires the current
 APK and full compat; offline bootstrap does not contain these interaction patches.
+
+The launcher's **Peripheral controls (PC mode)** switch takes effect on the
+next game launch. It keeps the original keyboard, mouse and gamepad behavior
+without requiring a first mouse event. Touch cannot re-enable mobile previews,
+confirmations or gestures. Android Back, trigger normalization, mouse cursor
+recovery, wheel scrolling and directional focus remain available. Switch back
+and restart to resume automatic switching with the existing touch preferences.

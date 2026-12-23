@@ -2,6 +2,7 @@ using System;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes;
+using STS2Mobile.Android;
 
 namespace STS2Mobile.Patches;
 
@@ -25,13 +26,27 @@ public static class MobileInputPolicyPatches
     private static bool _attachQueued;
     private static bool _flushingForReset;
 
+    internal static bool PeripheralMode { get; private set; }
     public static bool UseTouchControls => _mobile && Policy.UseTouchControls;
 
     public static void Apply(Harmony harmony)
     {
+        // Snapshot before Ready. Without the observer, even the first finger press
+        // goes through the original game and cannot re-enable mobile controls.
+        PeripheralMode = AndroidSettingsBridge.GetString("android_input_mode", "auto") == "peripheral";
+        if (PeripheralMode)
+        {
+            PatchHelper.Log("Peripheral input mode: using original keyboard, mouse and controller controls.");
+            return;
+        }
         PatchHelper.Patch(harmony, typeof(NGame), "_EnterTree", postfix: PatchHelper.Method(typeof(MobileInputPolicyPatches), nameof(GameEnterTreePostfix)));
         PatchHelper.Patch(harmony, typeof(NGame), "_Ready", postfix: PatchHelper.Method(typeof(MobileInputPolicyPatches), nameof(GameReadyPostfix)));
         PatchHelper.Patch(harmony, typeof(NGame), "_Notification", postfix: PatchHelper.Method(typeof(MobileInputPolicyPatches), nameof(GameNotificationPostfix)));
+        TouchInputPatches.Apply(harmony);
+        MobileSelectionConfirmationPatches.Apply(harmony);
+        MerchantSelectionConfirmationPatches.Apply(harmony);
+        MobileTooltipPatches.Apply(harmony);
+        MobileTapPreviewPatches.Apply(harmony);
     }
 
     public static void GameEnterTreePostfix()

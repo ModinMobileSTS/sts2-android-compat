@@ -42,6 +42,7 @@ public static class AndroidSettingsMerge
         "ui_font_scale_percent",
         "show_more_hand_card_text",
         "show_more_hand_card_text_lift_height_percent",
+        "android_input_mode",
         "touch_lift_preview",
         "touch_lift_retap_action",
         "mobile_selection_confirmation",

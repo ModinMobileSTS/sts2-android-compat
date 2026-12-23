@@ -13,16 +13,19 @@ internal static class Program
     private static void Main(string[] args)
     {
         var harmony = new Harmony("tests.mobile.hot-paths");
+        if (args is ["--peripheral"]) AndroidSettingsBridge.InputMode = "peripheral";
         MobileInputPolicyPatches.Apply(harmony);
-        MobileTooltipPatches.Apply(harmony);
+        TouchInputPatches.ApplyCursorFix(harmony);
         IntentAnimationPatches.Apply(harmony);
-        TouchInputPatches.Apply(harmony);
-        MobileTapPreviewPatches.Apply(harmony);
-        MobileSelectionConfirmationPatches.Apply(harmony);
-        MerchantSelectionConfirmationPatches.Apply(harmony);
         OS.Platform = "Android";
         OS.MobileFeature = true;
         NGame.Instance._EnterTree();
+        if (args is ["--peripheral"])
+        {
+            ConsumerPolicyTests.PeripheralFromStartup();
+            Console.WriteLine("PASS: peripheral cold start, touch isolation, original selection, targeting and cursor recovery.");
+            return;
+        }
         if (args is ["--merchant-only"])
         {
             ConsumerPolicyTests.SetTouchControls(true);

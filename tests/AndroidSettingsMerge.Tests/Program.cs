@@ -18,10 +18,14 @@ internal static class Program
             AndroidSettingsBridge.SettingsPath = Path.Combine(directory, "settings.save");
             File.WriteAllText(AndroidSettingsBridge.SettingsPath,
                 "{\"volume_master\":0.75,\"android_compat_pack_enabled\":false,\"android_builtin_full_keyboard\":false,\"android_floating_keyboard_enabled\":true,\"android_block_automatic_keyboard\":true,"
+                + "\"android_input_mode\":\"peripheral\",\"touch_lift_preview\":true,\"mobile_tooltip_mode\":\"hidden\","
                 + "\"android_combat_render_scale_enabled\":true,\"android_combat_render_scale_percent\":75,\"fullscreen_render_size\":{\"X\":1920,\"Y\":1080},"
                 + "\"preload_enabled\":false,\"preload_render_warmup_enabled\":true,\"preload_runtime_enabled\":false,"
                 + "\"preload_vfx_tree_warmup_enabled\":false,\"preload_combat_animation_warmup_mode\":\"safe\"}");
             JsonObject saved = SaveInGame();
+            if (saved["android_input_mode"]?.GetValue<string>() != "peripheral"
+                || saved["touch_lift_preview"]?.GetValue<bool>() != true || saved["mobile_tooltip_mode"]?.GetValue<string>() != "hidden")
+                throw new InvalidOperationException("Saving in-game settings lost the input mode or suspended touch preferences.");
             if (saved["android_compat_pack_enabled"]?.GetValue<bool>() != false)
                 throw new InvalidOperationException("Saving in-game settings lost the launcher's disabled compatibility choice.");
             if (saved["android_floating_keyboard_enabled"]?.GetValue<bool>() != true

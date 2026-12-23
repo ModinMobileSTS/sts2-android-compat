@@ -52,6 +52,20 @@ public partial class Main
             Require(rows[0].GlobalPosition.Y == 60, "A list that fits must keep its native layout.");
             for (int i = 3; i < rows.Length; i++) box.AddChild(rows[i]);
             await Frame();
+            MobileInputPolicyPatches.PeripheralMode = true;
+            Swipe(135, 95);
+            Require(rows[0].GlobalPosition.Y == 60, "PC mode must not capture finger scrolling.");
+            Mouse(95, true, MouseButton.WheelDown);
+            Mouse(95, false, MouseButton.WheelDown);
+            Require(rows[0].GlobalPosition.Y == 20, "PC mode must preserve physical wheel scrolling.");
+            rows[5].GrabFocus();
+            Require(rows[5].GetGlobalRect().End.Y == 240, "PC mode must keep directional focus visible.");
+            rows[0].GrabFocus();
+            Mouse(95, true, MouseButton.WheelUp);
+            Mouse(95, false, MouseButton.WheelUp);
+            Mouse(95, true, MouseButton.WheelUp);
+            Mouse(95, false, MouseButton.WheelUp);
+            MobileInputPolicyPatches.PeripheralMode = false;
             int before = rows[1].Clicks;
             Swipe(135, 138);
             Require(rows[1].Clicks == before + 1 && rows[0].GlobalPosition.Y == 60, "Tap jitter must still select once.");
@@ -149,6 +163,13 @@ public partial class Main
     }
 }
 
+namespace STS2Mobile.Patches
+{
+    internal static class MobileInputPolicyPatches
+    {
+        internal static bool PeripheralMode;
+    }
+}
 // Managed button and mod input contracts only; Godot owns layout, hit testing,
 // event propagation, mouse capture, focus, transforms and scene transitions.
 public partial class ScrollingMenu : Control

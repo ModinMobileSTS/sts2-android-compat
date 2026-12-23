@@ -257,6 +257,15 @@ public static class AndroidInGameSettingsPatches
             DisplaySettingsPatches.ApplyRuntimeDisplaySettings();
         }, readCurrent: () => Mathf.RoundToInt(AndroidSettingsBridge.GetFloat("global_scale", 1f) * 100f));
 
+        if (MobileInputPolicyPatches.PeripheralMode)
+            AddBaseRow(content, T("外设操作（PC 模式）已启用，请在安卓外部设置中调整", "PC mode is on. Manage it in Android companion settings."));
+        else
+            AddTouchRows(content);
+        AddSystemRows(content);
+    }
+
+    private static void AddTouchRows(VBoxContainer content)
+    {
         AddHeader(content, T("触摸 / 手牌", "Touch / Hand"));
         AddSwitchRow(content, "show_more_hand_card_text", T("显示更多手牌文字", "Show more hand-card text"), true, _ => RefreshHandLayout());
         AddIntPaginatorRow(content, "show_more_hand_card_text_lift_height_percent", T("手牌抬起高度", "Hand-card lift height"), Range(25, 100, 5), 50, v => $"{v}%", _ => RefreshHandLayout());
@@ -285,7 +294,10 @@ public static class AndroidInGameSettingsPatches
             }, "put_down", null);
         AddSwitchRow(content, "mobile_selection_confirmation", T("手机选择二次确认", "Mobile selection confirmation"), true, null);
         AddSwitchRow(content, "mobile_two_finger_inspect", T("双指查看", "Two-finger inspect"), true, null);
+    }
 
+    private static void AddSystemRows(VBoxContainer content)
+    {
         AddHeader(content, T("系统 / 兼容", "System / Compatibility"));
         if (PreloadPolicy.Optimized)
             AddBaseRow(content, T("底层优化已启用，请在安卓外部设置中调整", "Low-level optimization is on. Manage it in Android companion settings."));
@@ -310,7 +322,8 @@ public static class AndroidInGameSettingsPatches
         }
         AddSwitchRow(content, "audio_compatibility_mode", T("声音兼容模式", "Audio compatibility mode"), false, null);
         AddSwitchRow(content, "android_volume_up_soft_keyboard", T("音量上键打开软键盘", "Volume up opens keyboard"), false, null);
-        AddSwitchRow(content, "show_mobile_emoji_button", T("显示联机表情按钮", "Show multiplayer emoji button"), true, null);
+        if (!MobileInputPolicyPatches.PeripheralMode)
+            AddSwitchRow(content, "show_mobile_emoji_button", T("显示联机表情按钮", "Show multiplayer emoji button"), true, null);
         AddSwitchRow(content, "quick_sl_enabled", T("启用快速 SL / 重打按钮", "Enable quick retry button"), true, null);
         AddSwitchRow(content, "max_multiplayer_enabled", T("启用实验性自定义最大联机人数", "Enable experimental custom max players"), true, null);
         AddIntPaginatorRow(content, "max_multiplayer_players", T("实验性最大联机人数", "Experimental max players"), Range(1, 128, 1), 4, v => v.ToString(), null);

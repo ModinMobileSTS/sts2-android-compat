@@ -89,6 +89,8 @@ public static class AndroidInputCompatPatches
                 return true;
             if (TryHandleMobileBackInput(__instance, inputEvent))
                 return false;
+            if (MobileInputPolicyPatches.PeripheralMode)
+                return true;
             if (!AndroidSettingsBridge.GetBool("mobile_two_finger_inspect", true))
             {
                 ResetForInputModeChange();

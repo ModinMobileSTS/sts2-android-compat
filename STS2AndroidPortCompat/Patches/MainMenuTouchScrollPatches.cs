@@ -32,8 +32,9 @@ internal sealed class MainMenuTouchScrollPatches
         __instance.Connect(Node.SignalName.Ready, Callable.From(() =>
         {
             var host = __instance.GetNodeOrNull<Control>("MainMenuTextButtons");
-            if (host != null && host is not ScrollContainer)
-                Menus.GetValue(host, static buttons => new MainMenuTouchScrollPatches(buttons));
+            if (host == null || host is ScrollContainer) return;
+            if (MobileInputPolicyPatches.PeripheralMode && !IsStockList(host)) return;
+            Menus.GetValue(host, static buttons => new MainMenuTouchScrollPatches(buttons));
         }), (uint)GodotObject.ConnectFlags.OneShot);
     }
 
@@ -54,11 +55,13 @@ internal sealed class MainMenuTouchScrollPatches
     private float _wheelRemainder;
     private bool _wheelOnly;
 
+    private static bool IsStockList(Control host) => host.GetType() == typeof(VBoxContainer) && host.GetScript().VariantType == Variant.Type.Nil;
+
     private MainMenuTouchScrollPatches(Control host)
     {
         _host = host;
         _menu = host.GetParent<NMainMenu>();
-        if (host.GetType() == typeof(VBoxContainer) && host.GetScript().VariantType == Variant.Type.Nil)
+        if (IsStockList(host))
         {
             _box = (VBoxContainer)host;
             _leftReticle = _menu.GetNodeOrNull<Control>("%ButtonReticleLeft");
@@ -175,7 +178,7 @@ internal sealed class MainMenuTouchScrollPatches
     {
         switch (input)
         {
-            case InputEventScreenTouch touch:
+            case InputEventScreenTouch touch when !MobileInputPolicyPatches.PeripheralMode:
                 if (touch.Canceled || !touch.Pressed)
                 {
                     if (_source == null || _finger != touch.Index) return;

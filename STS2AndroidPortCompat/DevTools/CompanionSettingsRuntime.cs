@@ -66,11 +66,11 @@ public static class CompanionSettingsRuntime
 
             if (applyDisplay)
                 DisplaySettingsPatches.ApplyRuntimeDisplaySettings();
-            if (applyTooltip)
+            if (applyTooltip && !MobileInputPolicyPatches.PeripheralMode)
                 MobileTooltipPatches.RefreshModeFromSettings();
             if ((applyPreload || keys == null || keys.Count == 0) && !PreloadPolicy.Optimized)
                 PreloadManager.Enabled = PreloadPolicy.Enabled;
-            if (applyHand)
+            if (applyHand && !MobileInputPolicyPatches.PeripheralMode)
             {
                 try
                 {

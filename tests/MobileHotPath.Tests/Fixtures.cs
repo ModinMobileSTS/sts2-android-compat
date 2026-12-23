@@ -394,11 +394,22 @@ namespace STS2Mobile.Android
     public static class AndroidSettingsBridge
     {
         public static string Mode = "immediate";
+        public static string InputMode = "auto";
         public static string RetapAction = "put_down";
         public static bool TouchPreviewEnabled = true;
         public static bool SelectionConfirmationEnabled = true;
         public static int Reads;
-        public static string GetString(string key, string fallback) { Reads++; return key == "touch_lift_retap_action" ? RetapAction : Mode; }
+        public static string GetString(string key, string fallback)
+        {
+            Reads++;
+            return key switch
+            {
+                "android_input_mode" => InputMode,
+                "touch_lift_retap_action" => RetapAction,
+                "mobile_tooltip_mode" => Mode,
+                _ => fallback,
+            };
+        }
         public static int GetInt(string key, int fallback) { Reads++; return fallback; }
         public static bool GetBool(string key, bool fallback)
         {

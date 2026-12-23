@@ -262,6 +262,9 @@ public static class LifecycleAndPerformancePatches
                 await WarmMainMenuHotspotsAsync(FindGameNode(owner), loadingScreen);
             ProtectWarmCacheIfEnabled();
             if (PreloadPolicy.Optimized) await ChineseGlyphWarmup.PrepareAsync(loadingScreen);
+            if (PreloadPolicy.Optimized && IsCombatCodeWarmupEnabled() && loadingScreen != null)
+                await FirstRunCodeWarmup.FinishCoveredAsync("startup", 900, () => GodotObject.IsInstanceValid(loadingScreen) &&
+                    !loadingScreen.IsQueuedForDeletion() && loadingScreen.IsVisibleInTree());
             await StartupMemory.TrimAsync();
             if (loadingScreen != null)
             {

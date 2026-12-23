@@ -7,14 +7,15 @@ using System.Text.Json;
 
 namespace STS2Mobile.Patches;
 
-// The VM emits (elapsed 100 ns ticks, MethodDef) only for the registered
-// thread and module. Learned methods must pass the same safety and patch gates.
-internal sealed class LearnedJitProfile(string path, string context)
+// Only tokens in the registered game image: MethodDefs, or the state-machine
+// TypeDef of a closed CoreLib async helper. Never persist process handles.
+internal sealed class LearnedJitProfile(string path, string context, Guid gameId = default)
 {
     private const int Limit = 2560;
     private readonly Dictionary<int, int> _cost = new();
     private readonly long[] _samples = new long[4096];
-    private sealed record Snapshot(int Schema, string Context, long[] Samples);
+    private sealed record Snapshot(int Schema, string Context, long[] Samples, Guid GameId);
+    private bool _rankOnly;
 
     [DllImport("libmonosgen-2.0.so", EntryPoint = "mono_sts2_jit_profile_v1")]
     private static extern int Profile(IntPtr anchor, [Out] long[] samples, int capacity);
@@ -22,7 +23,7 @@ internal sealed class LearnedJitProfile(string path, string context)
     internal void Begin(RuntimeMethodHandle anchor) => Profile(anchor.Value, null, 0);
     internal int Drain() => Profile(IntPtr.Zero, _samples, _samples.Length);
     internal int Cost(int token) => _cost.GetValueOrDefault(token);
-    internal IEnumerable<int> Tokens => _cost.Keys;
+    internal IEnumerable<int> Tokens => _rankOnly ? Array.Empty<int>() : _cost.Keys;
 
     internal int Count => _cost.Count;
 
@@ -31,10 +32,25 @@ internal sealed class LearnedJitProfile(string path, string context)
         if (!File.Exists(path)) return "missing";
         if (new FileInfo(path).Length > 128 * 1024) return "oversized";
         var data = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(path));
-        if (data is not { Schema: 1, Samples.Length: <= Limit }) return "invalid";
-        if (data.Context != context) return "context_changed";
+        if (data is not { Schema: 1 or 2, Samples.Length: <= Limit }) return "invalid";
+        if (data.Schema == 2 && data.GameId != gameId) return "context_changed";
+        if (data.Context != context)
+        {
+            if (gameId == Guid.Empty || data.Schema != 2) return "context_changed";
+            // Same stock assembly, different profile/compat/mods: only adjust
+            // the order of independently admitted startup methods. Never resolve
+            // cold content from a stale context or publish it under the new one.
+            _rankOnly = true;
+        }
         Merge(data.Samples);
-        return "loaded";
+        return _rankOnly ? "core_ranking" : "loaded";
+    }
+
+    internal void FinishRanking()
+    {
+        if (!_rankOnly) return;
+        _cost.Clear();
+        _rankOnly = false;
     }
 
     private bool Merge(ReadOnlySpan<long> samples)
@@ -43,7 +59,7 @@ internal sealed class LearnedJitProfile(string path, string context)
         foreach (long sample in samples)
         {
             int token = unchecked((int)sample), ticks = (int)(sample >> 32);
-            if ((token >> 24) != 6 || ticks <= Cost(token)) continue;
+            if ((token >> 24) is not (6 or 2) || ticks <= Cost(token)) continue;
             _cost[token] = ticks;
             changed = true;
         }
@@ -67,7 +83,7 @@ internal sealed class LearnedJitProfile(string path, string context)
         string temp = path + ".tmp";
         try
         {
-            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(new Snapshot(1, context, top)));
+            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(new Snapshot(2, context, top, gameId)));
             File.Move(temp, path, overwrite: true);
         }
         finally { File.Delete(temp); }

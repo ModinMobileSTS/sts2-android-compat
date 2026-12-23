@@ -8,6 +8,7 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using STS2Mobile.Patches;
 
 internal static partial class Program
@@ -181,6 +182,30 @@ internal static partial class Program
         Reject(Method("Multiplayer.Serialization.PacketWriter", "Write").MakeGenericMethod(external));
 
         ExerciseMods(game, dependencies, external.Assembly, args.Length == 2);
+        ExerciseCallEdges(game);
+        int draws = 0;
+        Task Draw() { draws++; return Task.CompletedTask; }
+        if (CombatJitPlan.WaitCoveredAsync(() => true, () => draws < 1, Draw, 600).GetAwaiter().GetResult() != 1 ||
+            CombatJitPlan.WaitCoveredAsync(() => draws < 3, () => true, Draw, 600).GetAwaiter().GetResult() != 2 ||
+            CombatJitPlan.WaitCoveredAsync(() => true, () => true, Draw, 0).GetAwaiter().GetResult() != 0 || draws != 3)
+            throw new InvalidOperationException("Wait survived reveal, publication or an exhausted deadline");
+        var bash = Method("Models.Cards.Bash", "OnPlay");
+        var bashBody = bash.GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared);
+        var asyncCalls = new JitCallEdges(game).From(new(bash, bashBody)).Where(e => e.Target.Name == "GetStateMachineBox").ToArray();
+        var hand = new CombatJitPlan(game, new());
+        hand.QueueOwners(new() { Stock("Models.Cards.EchoForm") }, room: true);
+        if (!hand.QueueDraw(bash.DeclaringType) || hand.QueueDraw(bash.DeclaringType) ||
+            !hand.TryTake(out var drawn) || drawn.Handle != bash.MethodHandle)
+            throw new InvalidOperationException("Draw did not promote the live card ahead of broad room work");
+        var prepared = new HashSet<RuntimeMethodHandle> { drawn.Handle };
+        while (hand.TryTake(out var job))
+            if (!prepared.Add(job.Handle)) throw new InvalidOperationException("Duplicated hand/room call edge");
+        if (!prepared.Contains(bashBody.MethodHandle) || !asyncCalls.Any(e => prepared.Contains(e.Target.MethodHandle)) ||
+            hand.QueueDraw(bash.DeclaringType)) throw new InvalidOperationException("Missing continuation or repeated hand job");
+        var veto = new CombatJitPlan(game, asyncCalls.Select(e => (e.Entry.Module, e.Entry.MetadataToken)).ToHashSet());
+        veto.QueueDraw(bash.DeclaringType);
+        while (veto.TryTake(out var job))
+            if (asyncCalls.Any(e => e.Target.MethodHandle == job.Handle)) throw new InvalidOperationException("Ignored patched CoreLib builder");
         var plan = new CombatJitPlan(game, new());
         plan.Discover();
         var compat = typeof(Program).GetMethod(nameof(ForegroundOnly), Declared);
@@ -208,6 +233,12 @@ internal static partial class Program
         Hot(Method("Nodes.Vfx.NThoughtBubbleVfx", "_Ready"));
         Hot(Method("Nodes.Vfx.NThoughtBubbleVfx", "AnimateThoughtBubble").GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared));
         Hot(Method("GameActions.ActionExecutor", "ExecuteActions"));
+        Hot(Method("Nodes.Vfx.NHitSparkVfx", "FlashAndFree"));
+        var wrapper = Method("Models.CardModel", "OnPlayWrapper");
+        var wrapperBody = wrapper.GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType.GetMethod("MoveNext", Declared);
+        Hot(wrapperBody);
+        foreach (var edge in new JitCallEdges(game).From(new(wrapper, wrapperBody)).Where(e => e.Target.Name == "GetStateMachineBox"))
+            Hot(edge.Target);
         Hot(Method("Hooks.Hook", "BeforeAttack"));
         Hot(Method("Entities.Creatures.Creature", "DamageBlockInternal"));
         Hot(Method("Combat.CombatState", "CloneCard"));
@@ -247,6 +278,32 @@ internal static partial class Program
                 !filtered.TryTake(out var first) || first.Token != slow ||
                 !filtered.TryTake(out var second) || second.Token != fast || filtered.Patched == 0)
                 throw new InvalidOperationException($"Incorrect learned priority/veto: {filtered.Count} planned, {filtered.Patched} vetoed");
+            var id = game.ManifestModule.ModuleVersionId;
+            int hint = bashBody.DeclaringType.MetadataToken;
+            var prior = new LearnedJitProfile(path, "before", id);
+            prior.Save(new[] { (60L << 32) | (uint)hint, (40L << 32) | (uint)slow });
+            var same = new LearnedJitProfile(path, "before", id);
+            same.Load();
+            var fromHint = new CombatJitPlan(game, new());
+            fromHint.Discover(same);
+            if (!fromHint.TryTake(out var firstHint) || firstHint.Handle != bashBody.MethodHandle)
+                throw new InvalidOperationException("Async helper miss did not promote its exact state machine");
+            var protectedPlan = new CombatJitPlan(game, patched);
+            protectedPlan.Discover(same);
+            while (protectedPlan.TryTake(out var job))
+                if (job.Handle == bashBody.MethodHandle || asyncCalls.Any(e => job.Handle == e.Target.MethodHandle))
+                    throw new InvalidOperationException("State hint bypassed the Harmony veto");
+            var changed = new LearnedJitProfile(path, "after", id);
+            changed.Load();
+            var ranked = new CombatJitPlan(game, new());
+            ranked.Discover(changed);
+            if (!ranked.TryTake(out var core) || core.Token != slow || changed.Count != 0)
+                throw new InvalidOperationException("Same-game ranking lost or retained stale samples");
+            while (ranked.TryTake(out var job))
+                if (job.Handle == bashBody.MethodHandle) throw new InvalidOperationException("Stale mod context admitted cold content");
+            var otherGame = new LearnedJitProfile(path, "before", Guid.Empty);
+            otherGame.Load();
+            if (otherGame.Count != 0) throw new InvalidOperationException("Ranked tokens from another DLL");
             if (args.Length == 2) ExerciseMono(game, patched, path);
         }
         finally { Directory.Delete(directory, true); }
@@ -289,6 +346,7 @@ internal static partial class Program
     private static int InvokeFailed() => FailedProbe.Read();
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int ForegroundOnly() => _initializations;
+    private static async Task AsyncProbe() => await Task.Yield();
 
     private static void ExerciseMono(Assembly game, HashSet<(Module, int)> patched, string path)
     {
@@ -313,12 +371,17 @@ internal static partial class Program
         catch (TypeInitializationException e) when (e.InnerException is InvalidOperationException) { }
         var foreground = typeof(Program).GetMethod(nameof(ForegroundOnly), Declared);
         _ = foreground.MethodHandle.GetFunctionPointer();
+        var asyncState = typeof(Program).GetMethod(nameof(AsyncProbe), Declared)
+            .GetCustomAttribute<AsyncStateMachineAttribute>().StateMachineType;
+        _ = typeof(AsyncTaskMethodBuilder).GetMethod("Start").MakeGenericMethod(asyncState).MethodHandle.GetFunctionPointer();
         // The persistence helper is part of this same test assembly. Its first
         // invocation can itself produce samples, unlike the separate game DLL.
         int count = profile.Drain();
         if (profile.Drain() != 0) throw new InvalidOperationException("JIT samples replayed after draining");
         profile.Save(count);
         int cold = profile.Cost(foreground.MetadataToken), warm = profile.Cost(typeof(Probe).GetMethod("Read").MetadataToken);
+        if (asyncState.IsValueType && profile.Cost(asyncState.MetadataToken) <= 0)
+            throw new InvalidOperationException("Missing foreground CoreLib specialization hint");
         if (cold == 0 || warm != 0)
             throw new InvalidOperationException($"JIT sampling did not isolate main-thread misses: {count} samples cold={cold} warm={warm}");
 
@@ -338,7 +401,7 @@ internal static partial class Program
         }
         Join(workers);
         int startup = plan.BackgroundAttempted;
-        if (requested == 0 || startup != plan.StartupBudget || plan.BackgroundCompiled != startup)
+        if (requested == 0 || plan.Busy || startup != plan.StartupBudget || plan.BackgroundCompiled != startup)
             throw new InvalidOperationException($"Concurrent JIT failed: attempted={startup}, compiled={plan.BackgroundCompiled}");
         var room = new HashSet<Type> { game.GetType(Core + "Models.Cards.Bash", true),
             game.GetType(Core + "Models.Powers.ShrinkPower", true), game.GetType(Core + "Models.Orbs.LightningOrb", true) };

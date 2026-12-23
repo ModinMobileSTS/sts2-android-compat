@@ -251,6 +251,11 @@ Current implementation (`STS2AndroidPortCompat`):
   or assemblies. Patched entry points and state machines are excluded per module.
   The worker prioritizes the party's cards, their powers and current act enemies;
   a pending job for the actual room or deck can still preempt that broad selection.
+  First-turn paths and current cards also warm the closed async helpers used by
+  their IL. Newly drawn cards preempt broad work. Only startup and confirmed
+  opaque solo combat transitions give pending compilation extra time; gameplay
+  never joins a compiler thread. Matching game builds may reuse core rankings
+  after a mod change, but not the old selection of cold content.
   In optimized single-player transitions, add shared resources for the current run
   and temporary resources for the actual room after normal eviction. Extra work
   yields after eight loads or 2 ms and stops admitting work at its wall deadline.

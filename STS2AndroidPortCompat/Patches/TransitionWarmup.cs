@@ -253,9 +253,9 @@ internal static class TransitionWarmup
                     if (candidates == plan.Shared || plan.Shared.Contains(path)) Shared.Add(path);
                 }
             }
-            // Submit a type snapshot only after the asset slice. Reflection and
-            // generic binding run on the low-priority workers, never in this window.
-            if (PreloadPolicy.CombatCodeEnabled && Time.GetTicksUsec() < start + budget && Active()) FirstRunCodeWarmup.Prioritize(plan.Types);
+            // Even a saturated asset slice can yield a useful partial snapshot.
+            // Overlap its compilation with orb, GLES and preview preparation.
+            if (PreloadPolicy.CombatCodeEnabled && Active()) FirstRunCodeWarmup.Prioritize(plan.Types);
             if (visual && Time.GetTicksUsec() < deadline && Active())
                 await OrbReusePatches.WarmAsync(combat, plan.Types, Math.Min(Time.GetTicksUsec() + 45_000, deadline), Active);
             if (inputs is { Count: > 0 } && Active() && Time.GetTicksUsec() < deadline)
@@ -269,6 +269,8 @@ internal static class TransitionWarmup
                 _visualBudget = budget - elapsed;
             }
             PatchHelper.Log($"Transition warmup: stage={stage} loaded={loaded} skipped={skipped} shared={Shared.Count} elapsed_us={elapsed} budget_us={budget} cutoff={elapsed >= deadline - start}");
+            if (combat != null && PreloadPolicy.CombatCodeEnabled)
+                await FirstRunCodeWarmup.FinishCoveredAsync(stage, firstCombat ? 600 : 120, () => Current() && Opaque());
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {

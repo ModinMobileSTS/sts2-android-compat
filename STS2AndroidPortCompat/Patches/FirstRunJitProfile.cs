@@ -31,7 +31,7 @@ internal sealed class FirstRunJitProfile
     private const BindingFlags Declared = BindingFlags.DeclaredOnly | BindingFlags.Instance |
         BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
 
-    private static bool IsGame(Assembly assembly) => assembly != null && !assembly.IsDynamic &&
+    internal static bool IsGame(Assembly assembly) => assembly != null && !assembly.IsDynamic &&
         string.Equals(assembly.GetName().Name, "sts2", StringComparison.Ordinal);
 
     private static bool IsGameplayType(Type type, Module module)
@@ -90,7 +90,7 @@ internal sealed class FirstRunJitProfile
     internal static bool IsSafeMethod(MethodBase method, Assembly assembly) =>
         IsGame(assembly) && IsSafeMethod(method, assembly.ManifestModule);
 
-    private static bool IsSafeMethod(MethodBase method, Module module)
+    internal static bool IsSafeMethod(MethodBase method, Module module)
     {
         if (method == null || method.Module != module || method.ReflectedType != method.DeclaringType ||
             method.ContainsGenericParameters || !IsGameplayType(method.DeclaringType, module)) return false;
@@ -186,6 +186,8 @@ internal sealed class FirstRunJitProfile
         if (path is "Multiplayer.Serialization") return type.Name is "PacketWriter" or "PacketReader";
         if (root is not "Nodes") return false;
         return path.StartsWith("Nodes.Screens.GameOverScreen", StringComparison.Ordinal) || type.Name is
+            "NHitSparkVfx" or "NDamageNumVfx" or "NBigSlashVfx" or "NFireBurstVfx" or "NShivThrowVfx" or
+            "NPlayerTurnBanner" or "NCombatStartBanner" or "NEnemyTurnBanner" or "NBlockVfx" or
             "NGame" or "NRun" or "NGlobalUi" or "NTopBar" or "NActBanner" or "NMainMenu" or
             "NSingleplayerSubmenu" or "NCharacterSelectScreen" or "NCombatUi" or "NCard" or "NCardGrid" or
             "NCardHolder" or "NHandCardHolder" or "NGridCardHolder" or "NCardPlay" or "NMouseCardPlay" or "NControllerCardPlay" or
@@ -200,6 +202,14 @@ internal sealed class FirstRunJitProfile
             "NMerchantFtue" or "NRestSiteFtue" or "NObtainPotionFtue";
     }
 
+    // These owners participate in the first hand, attack or turn regardless of
+    // character. Expand their actual call sites, not every method of every card.
+    internal static bool FirstTurn(MethodBase entry) => entry.DeclaringType.Name is
+        "ActionExecutor" or "PlayCardAction" or "CardModel" or "CardPileCmd" or "CardCmd" or
+        "AttackCommand" or "DamageCmd" or "CreatureCmd" or "Creature" or "CombatManager" or
+        "CombatState" or "NPlayerHand" or "NCardPlay" or "NMouseCardPlay" or "NCard" or
+        "NHandCardHolder" or "NCreature" or "NHitSparkVfx" or "NDamageNumVfx" or "Hook";
+
     // Order by the entry, so its MoveNext is never demoted to a cold nested type.
     internal static int Priority(MethodBase entry)
     {
@@ -208,6 +218,7 @@ internal sealed class FirstRunJitProfile
         if (ns is Core + "Nodes.Screens.GameOverScreen" or Core + "Runs.History" ||
             owner.Name is "RunHistory" or "RunHistoryPlayer" or "RunHistoryUtilities" or "RunHistorySaveManager" or
                 "ScoreUtility" or "JsonSerializationUtility" or "NThoughtBubbleVfx" or "NCannotPlayCardFtue" or "NMonsterDeathVfx") return 1;
+        if (FirstTurn(entry) && !entry.IsSpecialName) return 1;
         if (entry.Name is "_Ready" or "Create" or "CreateInternal" or "InvokeGodotClassMethod" or
             "GetGodotClassPropertyValue" or "SetGodotClassPropertyValue" || entry.IsConstructor && ns.StartsWith(Core + "Nodes", StringComparison.OrdinalIgnoreCase)) return 2;
         if (ns == Core + "CardSelection" || entry.Name is "get_Energy" or "get_Cost" or "get_CombatState" or "get_Owner") return 3;
@@ -350,7 +361,7 @@ internal sealed class FirstRunJitProfile
         }
     }
 
-    internal IEnumerable<Candidate> StartupMethods(IEnumerable<int> learnedTokens)
+    internal IEnumerable<Candidate> StartupMethods()
     {
         Type[] types;
         try { types = _module.Assembly.GetTypes(); }
@@ -360,21 +371,39 @@ internal sealed class FirstRunJitProfile
             if (owner == null || owner.IsNested || owner.IsEnum || !IsCoreType(owner)) continue;
             foreach (var item in MethodsForOwner(owner, startup: true)) yield return item;
         }
+    }
+
+    internal IEnumerable<Candidate> LearnedMethods(IEnumerable<int> learnedTokens)
+    {
         // Cold content may be admitted only by an actual miss. Preserve the
         // parent veto even if a profile recorded only an async continuation.
         var parents = new Dictionary<Type, MethodInfo>();
         foreach (int token in learnedTokens)
         {
             MethodBase method;
-            try { method = _module.ResolveMethod(token); }
+            try
+            {
+                // A CoreLib builder miss carries the game's state-machine TypeDef,
+                // never a foreign MethodDef or a process-specific handle.
+                if ((token >> 24) == 2)
+                {
+                    Type type = _module.ResolveType(token);
+                    if (!type.IsValueType || !typeof(IAsyncStateMachine).IsAssignableFrom(type)) continue;
+                    method = type.GetMethod("MoveNext", Declared, null, Type.EmptyTypes, null);
+                }
+                else method = _module.ResolveMethod(token);
+            }
             catch (ArgumentException) { continue; }
             catch (BadImageFormatException) { continue; }
             catch (NotSupportedException) { continue; }
+            catch (TypeLoadException) { continue; }
             if (!IsSafeMethod(method, _module)) continue;
             Type state = method.DeclaringType;
             if (!IsState(state))
             {
                 yield return new(method, method);
+                if (method is MethodInfo entry && StateBody(entry, AsyncState(entry)) is { } body && IsSafeMethod(body, _module))
+                    yield return new(entry, body);
                 continue;
             }
             if (method.Name != "MoveNext" || state.DeclaringType is not { } host) continue;
@@ -385,7 +414,11 @@ internal sealed class FirstRunJitProfile
                     if (!entry.ContainsGenericParameters && AsyncState(entry) is { } target && target.DeclaringType == host)
                         parents[target] = entry;
             }
-            if (parents.TryGetValue(state, out var parent) && IsSafeMethod(parent, _module)) yield return new(parent, method);
+            if (parents.TryGetValue(state, out var parent) && IsSafeMethod(parent, _module))
+            {
+                yield return new(parent, method);
+                yield return new(parent, parent);
+            }
         }
     }
 }

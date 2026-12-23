@@ -10,6 +10,9 @@ using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Nodes.Cards;
+using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Runs;
 using STS2Mobile.Android;
 #if STS2_TARGET_1130 || STS2_TARGET_1110
@@ -29,6 +32,17 @@ internal static class FirstRunCodeWarmup
         if (!CombatJitPlan.Supported()) return;
         PatchHelper.Patch(harmony, typeof(PreloadManager), "LoadAssetSets",
             prefix: PatchHelper.Method(typeof(FirstRunCodeWarmup), nameof(AssetSetPrefix)));
+        if (!PreloadPolicy.Optimized || PerformanceGameBuild.Series(typeof(NPlayerHand).Assembly) < 111) return;
+        var add = AccessTools.DeclaredMethod(typeof(NPlayerHand), "Add", [typeof(NCard), typeof(int)]);
+        if (add?.ReturnType == typeof(NHandCardHolder) && Harmony.GetPatchInfo(add)?.Owners.Count is not > 0)
+            harmony.Patch(add, postfix: new HarmonyMethod(typeof(FirstRunCodeWarmup), nameof(CardInHand)));
+    }
+
+    private static void CardInHand(NCard __0)
+    {
+        var plan = _activePlan;
+        if (plan == null || plan.Exhausted || !TransitionWarmup.SinglePlayer() || __0?.Model is not { } model) return;
+        if (plan.QueueDraw(model.GetType())) plan.StartBackground();
     }
 
     private static JitModScope LoadedMods()
@@ -51,7 +65,7 @@ internal static class FirstRunCodeWarmup
         foreach (var method in Harmony.GetAllPatchedMethods())
         {
             var module = method.Module;
-            if (module.Assembly != game && module.Assembly != typeof(FirstRunCodeWarmup).Assembly &&
+            if (module.Assembly != game && module.Assembly != typeof(object).Assembly && module.Assembly != typeof(FirstRunCodeWarmup).Assembly &&
                 !mods.Contains(module.Assembly)) continue;
             if (method.DeclaringType != null && Harmony.GetPatchInfo(method)?.Owners.Count > 0)
                 patched.Add((module, method.MetadataToken));
@@ -80,7 +94,8 @@ internal static class FirstRunCodeWarmup
             {
                 try
                 {
-                    _profile = new LearnedJitProfile(Path.Combine(AppPaths.DataDir, "launcher", "preload-jit.json"), contentContext());
+                    _profile = new LearnedJitProfile(Path.Combine(AppPaths.DataDir, "launcher", "preload-jit.json"),
+                        contentContext(), assembly.ManifestModule.ModuleVersionId);
                     string status = await Task.Run(_profile.Load);
                     PatchHelper.Log($"Combat JIT profile: {status} entries={_profile.Count}");
                 }
@@ -134,6 +149,19 @@ internal static class FirstRunCodeWarmup
         }
     }
 #endif
+
+    // Wait for publication, never Join a compiler from the game thread. The
+    // ordinary scene/load task still owns cancellation and reveal ordering.
+    internal static async Task FinishCoveredAsync(string stage, int budgetMs, Func<bool> covered)
+    {
+        var plan = _activePlan;
+        if (plan == null || !plan.Busy) return;
+        long start = System.Environment.TickCount64;
+        int before = plan.BackgroundAttempted;
+        int frames = await CombatJitPlan.WaitCoveredAsync(() => plan.Busy, covered, RunEntryCollection.WaitForDraw, budgetMs);
+        if (frames != 0)
+            PatchHelper.Log($"Combat JIT cover: stage={stage} frames={frames} elapsed_ms={System.Environment.TickCount64 - start} attempts={plan.BackgroundAttempted - before} pending={plan.Busy}");
+    }
 
     internal static HashSet<Type> RelatedPowers(Type owner) => Dependencies.For(owner).Powers;
     internal static bool UsesOrbs(Type owner) => Dependencies.For(owner).UsesOrbs;
@@ -221,7 +249,17 @@ internal static class FirstRunCodeWarmup
                     ForEach(pool.AllCards, card => owners.Add(card.GetType()), stop);
                 }
                 if (state?.Players is { Count: > 0 } players)
+                {
+                    // A card pool can exhaust a batch well before the starting
+                    // strikes, a saved deck or a selected mod relic are reached.
+                    ForEach(players, player =>
+                    {
+                        if (Array.IndexOf(ids, player.Character.Id?.Entry) < 0) return;
+                        ForEach(player.Deck.Cards, card => owners.Add(card.GetType()), stop);
+                        ForEach(player.Relics, relic => owners.Add(relic.GetType()), stop);
+                    }, stop);
                     ForEach(players, player => SelectCharacter(player.Character), stop);
+                }
                 else ForEach(ModelDb.AllCharacters, SelectCharacter, stop);
             }
             else

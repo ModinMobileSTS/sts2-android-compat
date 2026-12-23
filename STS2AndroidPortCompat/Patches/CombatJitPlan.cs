@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace STS2Mobile.Patches;
 
@@ -28,18 +29,21 @@ internal sealed class CombatJitPlan
 
     private readonly object _gate = new();
     private readonly Queue<Selection> _rooms = new(), _pools = new();
+    private readonly Queue<Selection> _hand = new();
+    private readonly HashSet<Type> _drawn = new();
     private readonly PriorityQueue<Work, (int Rank, int Order)> _startup = new();
     private readonly HashSet<RuntimeMethodHandle> _claimed = new();
     private readonly HashSet<Type> _scanned = new();
     // At most the tail of an interrupted owner, not every method of a pool.
     private readonly Dictionary<Type, Queue<Work>> _pending = new();
     private FirstRunJitProfile _profile;
+    private JitCallEdges _edges;
     private readonly Assembly _game;
     private readonly JitModScope _mods;
     private HashSet<(Module, int)> _patched;
     private bool _selecting;
     private int _workers, _compiled, _attempted, _startupAttempts, _modAttempts;
-    private int _learned, _dispatchers;
+    private int _learned, _dispatchers, _startupEdges;
 
     internal CombatJitPlan(Assembly game, HashSet<(Module, int)> patched, JitModScope mods = null,
         int startupBudget = DefaultStartupBudget, int totalBudget = DefaultTotalBudget)
@@ -47,6 +51,7 @@ internal sealed class CombatJitPlan
         _game = game;
         _mods = mods;
         _profile = new FirstRunJitProfile(game, mods);
+        _edges = new JitCallEdges(game);
         _patched = patched;
         TotalBudget = totalBudget;
         StartupBudget = Math.Min(startupBudget, totalBudget);
@@ -65,7 +70,22 @@ internal sealed class CombatJitPlan
     internal int BackgroundAttempted => Volatile.Read(ref _attempted);
     internal bool Exhausted => BackgroundAttempted >= TotalBudget;
     internal int ScannedOwners { get { lock (_gate) return _scanned.Count; } }
-    internal string Coverage => $"dispatchers={_dispatchers} learned={_learned} patched={Patched}";
+    internal string Coverage => $"dispatchers={_dispatchers} learned={_learned} edges={_startupEdges} patched={Patched}";
+    // Attempts include the last jobs *before* they publish code. Awaiting an
+    // empty queue or Exhausted here would leak the slowest job into gameplay.
+    internal bool Busy => Volatile.Read(ref _workers) != 0;
+
+    internal static async Task<int> WaitCoveredAsync(Func<bool> pending, Func<bool> covered, Func<Task> draw, int budgetMs)
+    {
+        long start = Environment.TickCount64;
+        int frames = 0;
+        while (pending() && Environment.TickCount64 - start < budgetMs && covered())
+        {
+            await draw();
+            frames++;
+        }
+        return frames;
+    }
     internal RuntimeMethodHandle GameAnchor { get; private set; }
 
     [DllImport("libmonosgen-2.0.so", EntryPoint = "mono_sts2_prejit_method_v1")]
@@ -91,17 +111,56 @@ internal sealed class CombatJitPlan
     internal void Discover(LearnedJitProfile learned = null)
     {
         var seen = new HashSet<RuntimeMethodHandle>();
-        foreach (var item in _profile.StartupMethods(learned?.Tokens ?? Array.Empty<int>()))
+        var roots = new List<FirstRunJitProfile.Candidate>();
+        var secondary = new List<FirstRunJitProfile.Candidate>();
+        if (learned != null)
+            foreach (var item in _profile.LearnedMethods(learned.Tokens)) Index(item, true);
+        foreach (var item in _profile.StartupMethods()) Index(item, false);
+
+        void Index(FirstRunJitProfile.Candidate item, bool replay)
         {
             MethodBase target = item.Target;
-            if (!seen.Add(target.MethodHandle)) continue;
-            if (PatchedEntry(item)) { Patched++; continue; }
+            if (PatchedEntry(item)) { Patched++; return; }
+            if (!seen.Add(target.MethodHandle)) return;
             if (Count == 0) GameAnchor = target.MethodHandle;
             int cost = target.IsGenericMethod || target.DeclaringType.IsGenericType ? 0 : learned?.Cost(target.MetadataToken) ?? 0;
+            if (learned != null && item.Entry != target && !target.DeclaringType.IsGenericType)
+                cost = Math.Max(cost, learned.Cost(target.DeclaringType.MetadataToken));
             if (cost > 0) _learned++;
+            if (replay) roots.Add(item);
+            else if (FirstRunJitProfile.FirstTurn(item.Entry) && !item.Entry.IsSpecialName)
+            {
+                // Don't let hundreds of unrelated hook definitions displace
+                // the first attack, damage application and initial hand.
+                if (item.Entry.DeclaringType.Name != "Hook" || item.Entry.Name is "BeforeAttack" or "AfterAttack" or
+                    "BeforeCardPlayed" or "AfterCardPlayed" or "AfterCardDrawn" or "AfterDamageGiven" or "AfterDamageReceived")
+                    roots.Add(item);
+                else secondary.Add(item);
+            }
             if (FirstRunJitProfile.IsDispatcher(target)) _dispatchers++;
             _startup.Enqueue(new(target.MetadataToken, target.MethodHandle),
-                (cost > 0 ? -cost : FirstRunJitProfile.Priority(item.Entry), Count++));
+                (cost > 0 ? -cost : replay ? 1 : FirstRunJitProfile.Priority(item.Entry), Count++));
+        }
+        learned?.FinishRanking();
+        // Do not let a large generic family consume all of startup. Only add
+        // missing handles; reference-type sharing itself is decided by Mono.
+        int allowance = Math.Min(1152, StartupBudget / 4);
+        foreach (var root in roots) ExpandRoot(root);
+        if (_startupEdges < allowance)
+            foreach (var root in secondary) ExpandRoot(root);
+
+        void ExpandRoot(FirstRunJitProfile.Candidate root)
+        {
+            if (_startupEdges >= allowance) return;
+            foreach (var edge in _edges.From(root))
+            {
+                var target = edge.Target;
+                if (target.Module == _game.ManifestModule && target.DeclaringType.Namespace?.StartsWith(
+                    "MegaCrit.Sts2.Core.Models.", StringComparison.Ordinal) == true) continue;
+                if (PatchedEntry(edge) || !seen.Add(target.MethodHandle)) continue;
+                _startup.Enqueue(new(target.MetadataToken, target.MethodHandle), (1, Count++));
+                if (++_startupEdges == allowance) break;
+            }
         }
     }
 
@@ -117,18 +176,38 @@ internal sealed class CombatJitPlan
     private Queue<Work> Expand(Type owner, int limit)
     {
         var jobs = new Queue<Work>();
+        var other = new Queue<Work>();
+        var seen = new HashSet<RuntimeMethodHandle>();
         foreach (var item in _profile.MethodsForOwner(owner))
         {
             if (PatchedEntry(item)) continue;
-            jobs.Enqueue(new(item.Target.MetadataToken, item.Target.MethodHandle));
-            if (jobs.Count == limit) break;
+            bool action = item.Entry.Name is "OnPlay" or "OnUse" or "OnDraw" || item.Target != item.Entry;
+            var target = item.Target;
+            // _selecting gives this worker exclusive access to the claimed set
+            // while expanding. Cached edges must not eat a truncated tail.
+            if (!_claimed.Contains(target.MethodHandle) && seen.Add(target.MethodHandle))
+                (action ? jobs : other).Enqueue(new(target.MetadataToken, target.MethodHandle));
+            if (action && owner.Assembly == _game)
+            {
+                foreach (var edge in _edges.From(item))
+                {
+                    if (PatchedEntry(edge) || _claimed.Contains(edge.Target.MethodHandle) || !seen.Add(edge.Target.MethodHandle)) continue;
+                    jobs.Enqueue(new(edge.Target.MetadataToken, edge.Target.MethodHandle));
+                    if (jobs.Count >= limit) break;
+                }
+            }
+            if (jobs.Count >= limit || other.Count >= limit) break;
         }
+        while (jobs.Count < limit && other.TryDequeue(out var job)) jobs.Enqueue(job);
         return jobs;
     }
 
     private void ReleaseLocked()
     {
         _rooms.Clear();
+        _hand.Clear();
+        _drawn.Clear();
+        _edges = null;
         _pools.Clear();
         _startup.Clear();
         _startup.TrimExcess();
@@ -160,8 +239,8 @@ internal sealed class CombatJitPlan
                 while (_selecting) Monitor.Wait(_gate);
                 job = default;
                 if (_attempted == TotalBudget) return false;
-                // Room > learned > compat > character/act > remaining core.
-                if (_rooms.Count == 0 && _startup.TryPeek(out _, out var priority) &&
+                // Live hand > room > learned > compat > character/act > remaining core.
+                if (_hand.Count == 0 && _rooms.Count == 0 && _startup.TryPeek(out _, out var priority) &&
                     (priority.Rank <= 0 || _pools.Count == 0))
                 {
                     job = _startup.Dequeue();
@@ -173,7 +252,7 @@ internal sealed class CombatJitPlan
                     }
                     return true;
                 }
-                var batches = _rooms.Count != 0 ? _rooms : _pools;
+                var batches = _hand.Count != 0 ? _hand : _rooms.Count != 0 ? _rooms : _pools;
                 if (!batches.TryPeek(out var batch)) return false;
                 bool mod = batch.ModAt > batch.ModStart && batch.ModRemaining > 0 && _modAttempts < ModBudget;
                 if ((!mod && batch.At == batch.StockEnd) || batch.Remaining == 0)
@@ -240,6 +319,23 @@ internal sealed class CombatJitPlan
         }
     }
 
+    // The draw observer never walks IL or retains the card. Promote even the
+    // unfinished tail of a pool owner, but only once per actual card type.
+    internal bool QueueDraw(Type owner)
+    {
+        lock (_gate)
+        {
+            if (_attempted == TotalBudget || (_scanned.Contains(owner) && !_pending.ContainsKey(owner) && !_selecting) ||
+                !Allows(owner.Assembly) || _hand.Count >= 32 || !_drawn.Add(owner)) return false;
+            var batch = new Selection(1, 32);
+            if (owner.Assembly == _game) batch.StockEnd = 1;
+            else batch.ModStart = 0;
+            batch.Owners[0] = owner;
+            _hand.Enqueue(batch);
+            return true;
+        }
+    }
+
     internal Thread[] EnqueueOwners(HashSet<Type> owners, bool room) =>
         QueueOwners(owners, room) ? StartBackground() : Array.Empty<Thread>();
 
@@ -251,7 +347,7 @@ internal sealed class CombatJitPlan
     private Thread[] StartWorkersLocked()
     {
         if (_workers != 0 || !HasWorkLocked()) return Array.Empty<Thread>();
-        _workers = Environment.ProcessorCount >= 8 ? 2 : 1;
+        _workers = _hand.Count == 0 && Environment.ProcessorCount >= 8 ? 2 : 1;
         var threads = new Thread[_workers];
         long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < threads.Length; i++)
@@ -265,7 +361,7 @@ internal sealed class CombatJitPlan
         return threads;
     }
 
-    private bool HasWorkLocked() => _rooms.Count != 0 || _pools.Count != 0 || _startup.Count != 0;
+    private bool HasWorkLocked() => _hand.Count != 0 || _rooms.Count != 0 || _pools.Count != 0 || _startup.Count != 0;
 
     private void CompileRemaining(long start)
     {

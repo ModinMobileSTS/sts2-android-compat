@@ -11,6 +11,9 @@
     <Compile Include="../../STS2AndroidPortCompat/PatchHelper.cs" Link="PatchHelper.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" Link="PerformanceGameBuild.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/GlesWarmupRecord.cs" Link="GlesWarmupRecord.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/GlesShaderProfile.cs" Link="GlesShaderProfile.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/LearnedWarmAssetStore.cs" Link="LearnedWarmAssetStore.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/WarmAssetPolicy.cs" Link="WarmAssetPolicy.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PoolSignalPatches.cs" Link="PoolSignalPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" Link="PoolSignalVisitor.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" Link="ReplayBufferPatches.cs" />

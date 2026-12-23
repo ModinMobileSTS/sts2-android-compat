@@ -289,7 +289,11 @@ public static class LifecycleAndPerformancePatches
             if (loadingScreen != null && GodotObject.IsInstanceValid(loadingScreen))
                 loadingScreen.QueueFree();
         }
-        if (_startup == Startup.Complete) FirstRunCodeWarmup.BeginLearning();
+        if (_startup == Startup.Complete)
+        {
+            FirstRunCodeWarmup.BeginLearning();
+            GlesProgramWarmup.BeginLearning();
+        }
     }
 
     private static async Task<AndroidStartupLoadingScreen> ShowDeferredPreloadScreenAsync(Node owner)

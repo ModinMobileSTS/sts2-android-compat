@@ -15,6 +15,16 @@ public partial class Main
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             var types = assembly.MainModule.Types;
+            if (assembly.MainModule.Mvid.ToString() is "5ea39e07-070b-4c4e-a0a4-4ba0e29ff9a5" or "6672e056-6803-48b0-bd60-8036a84e7fbd")
+            {
+                foreach (string root in new[] { "Rooms.NTreasureRoom", "Vfx.Utilities.NVfxParticleSystem" })
+                {
+                    var type = types.Single(t => t.FullName == "MegaCrit.Sts2.Core.Nodes." + root);
+                    Require(type.Methods.Any(m => m.Name == "_Ready" && m.IsPublic && m.IsVirtual && !m.IsStatic
+                        && !m.HasParameters && m.ReturnType.MetadataType == MetadataType.Void && m.HasBody),
+                        $"Missing floor particle emission boundary: {path}: {root}");
+                }
+            }
             if (assembly.MainModule.Mvid == new Guid("6672e056-6803-48b0-bd60-8036a84e7fbd"))
             {
                 var loader = types.Single(type => type.FullName == "MegaCrit.Sts2.Core.Assets.PreloadManager");

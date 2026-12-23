@@ -15,13 +15,17 @@ namespace STS2Mobile.Patches;
 // the matching custom engine can report a linked program and its actual cache key.
 internal sealed class GlesProgramWarmup
 {
-    private enum Kind { Material, Shader, ParticleCopy, DefaultCanvas, NativeParticle, CanvasGroup, ClipChildren }
+    private enum Kind { Material, Shader, ParticleCopy, DefaultCanvas, NativeParticle, CanvasGroup, ClipChildren, LearnedParticle }
     // The low four bits are independent canvas draw uses, not shader masks.
     private const int NativeParticle = 16;
     private static GodotObject _engine;
     private static StringName _inputs;
     private static StringName _prepare;
     private static StringName _stats;
+    private static StringName _drain;
+    private static GlesShaderProfile _profile;
+    private static bool _scoped;
+    private bool _startup;
     private static bool _maleoon;
     // A resource reloaded at the same path needs another scan. Keep only native
     // identities, never a Resource reference or a process-wide path blacklist.
@@ -108,7 +112,9 @@ internal sealed class GlesProgramWarmup
                 return;
             }
             _inputs = "_sts2_gles_inputs_2d_v2";
-            _prepare = "_sts2_gles_prepare_2d";
+            _prepare = "_sts2_gles_prepare_2d_v3";
+            _scoped = engine.HasMethod(_prepare);
+            if (!_scoped) _prepare = "_sts2_gles_prepare_2d";
             if (!engine.HasMethod(_inputs) || !engine.HasMethod(_prepare)) return;
             _engine = engine;
             _stats = "_sts2_gles_stats";
@@ -116,6 +122,13 @@ internal sealed class GlesProgramWarmup
             ulong start = Time.GetTicksMsec();
             string root = Path.Combine(AppPaths.DataDir, "shader_cache");
             string fingerprint = Fingerprint(gpu, contentContext);
+            if (_scoped && PreloadPolicy.LearningEnabled && fingerprint != null)
+            {
+                _drain = "_sts2_gles_drain_misses";
+                string file = Path.Combine(AppPaths.DataDir, "launcher", "preload-gles.json");
+                _profile = await Task.Run(() => new GlesShaderProfile(file, fingerprint));
+                await ReplayAsync(_profile);
+            }
             if (fingerprint != null && await Task.Run(() => GlesWarmupRecord.Matches(root, fingerprint)))
             {
                 PatchHelper.Log($"GLES precompile cache hit: skipped all startup scenes, elapsed_ms={Time.GetTicksMsec() - start} {Stats()}");
@@ -142,6 +155,83 @@ internal sealed class GlesProgramWarmup
         finally
         {
             StartupMemory.ReleaseAllocatorSlack();
+        }
+    }
+
+    // A valid disk receipt covers the static scan only. Replay dynamic misses even
+    // when skipping that scan. Native code checks the generated version and mask
+    // before linking; a stale or unsupported input cannot invalidate the receipt.
+    private static async Task ReplayAsync(GlesShaderProfile profile)
+    {
+        int attempted = 0, prepared = 0;
+        var tree = (SceneTree)Engine.GetMainLoop();
+        ulong deadline = Time.GetTicksUsec() + 5_000;
+        foreach (var miss in profile.Entries())
+        {
+            attempted++;
+            using (FrameTrace.Measure("gles.learned", miss.Path))
+            {
+                if (miss.ParticleKey != 0)
+                {
+                    if (Replay(miss.ParticleKey, Kind.LearnedParticle, miss)) prepared++;
+                }
+                else
+                {
+                    using var value = _engine.Call(_inputs, miss.Path, true, default(Variant));
+                    if (value.VariantType == Variant.Type.Array)
+                    {
+                        using var pair = value.AsGodotArray();
+                        if (pair.Count == 2)
+                        {
+                            using var resource = pair[1];
+                            if (resource.AsGodotObject() is Shader shader && shader.GetMode() is Shader.Mode.CanvasItem or Shader.Mode.Particles &&
+                                Replay(shader.GetRid(), Kind.Shader, miss)) prepared++;
+                        }
+                    }
+                }
+            }
+            if (Time.GetTicksUsec() >= deadline)
+            {
+                await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+                deadline = Time.GetTicksUsec() + 5_000;
+            }
+        }
+        if (attempted != 0) PatchHelper.Log($"GLES learned programs: requested={attempted} prepared={prepared}");
+
+        static bool Replay(Variant input, Kind kind, GlesMiss miss)
+        {
+            using var result = _engine.Call(_prepare, input, (int)kind, 0, miss.Path, true, miss.Program, miss.Mask);
+            return !string.IsNullOrEmpty(result.AsString());
+        }
+    }
+
+    internal static void BeginLearning()
+    {
+        if (_profile == null) return;
+        _ = LearnAsync(_profile);
+        _profile = null;
+    }
+
+    private static async Task LearnAsync(GlesShaderProfile profile)
+    {
+        var tree = (SceneTree)Engine.GetMainLoop();
+        _engine.Call(_drain, true).Dispose();
+        while (GodotObject.IsInstanceValid(tree))
+        {
+            var timer = tree.CreateTimer(5, ignoreTimeScale: true);
+            await tree.ToSignal(timer, SceneTreeTimer.SignalName.Timeout);
+            string[] batch;
+            using (var result = _engine.Call(_drain, true)) batch = result.AsStringArray();
+            if (batch.Length == 0) continue;
+            try
+            {
+                if (await Task.Run(() => profile.Record(batch)))
+                    PatchHelper.Log($"GLES learned programs saved: batch={batch.Length}");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                PatchHelper.Log($"GLES learning save skipped: {error.Message}");
+            }
         }
     }
 
@@ -186,6 +276,7 @@ internal sealed class GlesProgramWarmup
     {
         bool Expired() => active != null && (Time.GetTicksUsec() >= limit || !active());
         if (Expired()) return;
+        _startup = startup;
         ulong started = Time.GetTicksMsec();
         PatchHelper.Log($"GLES prepare begin: phase={phase} inputs={paths.Count} {Stats()}");
         var tree = (SceneTree)Engine.GetMainLoop();
@@ -343,7 +434,9 @@ internal sealed class GlesProgramWarmup
     private void Prepare(Variant input, Kind kind, string path, int uses = 0)
     {
         using var trace = FrameTrace.Measure("gles.prepare", path);
-        using var result = _engine.Call(_prepare, input, (int)kind, uses);
+        using var result = _scoped
+            ? _engine.Call(_prepare, input, (int)kind, uses, path, _startup, "", 0)
+            : _engine.Call(_prepare, input, (int)kind, uses);
         string file = result.AsString();
         if (string.IsNullOrEmpty(file)) Miss(path);
         else _files.Add(file);

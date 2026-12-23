@@ -40,6 +40,7 @@ public partial class Main : Node
             await CheckFontScaling();
             ExtendedMultiplayerRoomPatches.Apply(harmony);
             Program.RunTreasureScenarios();
+            await CheckFloorParticles(harmony, game);
             GD.Print("PASS: native Godot shader lifecycle/isolation, render replicas, VFX reuse, runtime resource budgets/failure recovery and font restoration.");
             GetTree().Quit();
         }

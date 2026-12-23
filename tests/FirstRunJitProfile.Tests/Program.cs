@@ -289,6 +289,19 @@ internal static partial class Program
             fromHint.Discover(same);
             if (!fromHint.TryTake(out var firstHint) || firstHint.Handle != bashBody.MethodHandle)
                 throw new InvalidOperationException("Async helper miss did not promote its exact state machine");
+            if (!ManagedRuntime.IsMono)
+            {
+                var replayPlan = new CombatJitPlan(game, new());
+                replayPlan.Discover(same);
+                replayPlan.EnqueueCompat(compat);
+                var replaySet = new HashSet<RuntimeMethodHandle>();
+                while (replayPlan.TryTake(out var replayJob))
+                    if (!replaySet.Add(replayJob.Handle)) throw new InvalidOperationException("Replay charged a duplicate");
+                if (!replaySet.IsSupersetOf(startup) || !replaySet.Contains(bashBody.MethodHandle) ||
+                    !asyncCalls.Any(e => replaySet.Contains(e.Target.MethodHandle)) ||
+                    replayPlan.TotalBudget - replayPlan.StartupBudget != plan.TotalBudget - plan.StartupBudget)
+                    throw new InvalidOperationException("Learned async work displaced first-turn or room work");
+            }
             var protectedPlan = new CombatJitPlan(game, patched);
             protectedPlan.Discover(same);
             while (protectedPlan.TryTake(out var job))

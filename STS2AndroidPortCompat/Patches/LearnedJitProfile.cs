@@ -11,8 +11,7 @@ namespace STS2Mobile.Patches;
 // TypeDef of a closed CoreLib async helper. Never persist process handles.
 internal sealed class LearnedJitProfile(string path, string context, Guid gameId = default)
 {
-    // Keep at least two thirds of the CoreCLR startup budget available for
-    // stable first-turn roots, compatibility methods and their call edges.
+    // Bound the runtime-specific history independently of the queue capacity.
     private static readonly int Limit = ManagedRuntime.IsMono ? 2560 : 1024;
     internal static string FileName => ManagedRuntime.IsMono ? "preload-jit.json" : "preload-jit-coreclr.json";
     private readonly Dictionary<int, int> _cost = new();
@@ -29,6 +28,7 @@ internal sealed class LearnedJitProfile(string path, string context, Guid gameId
     internal int Capacity => _samples.Length;
     internal int Cost(int token) => _cost.GetValueOrDefault(token);
     internal IEnumerable<int> Tokens => _rankOnly ? Array.Empty<int>() : _cost.Keys;
+    internal bool HasReplay => !_rankOnly && _cost.Count != 0;
 
     internal int Count => _cost.Count;
 

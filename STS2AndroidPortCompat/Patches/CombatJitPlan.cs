@@ -19,6 +19,8 @@ internal sealed class CombatJitPlan
     // preparing the entire catalogue on top of CoreCLR's own tiering workers.
     internal const int CoreStartupBudget = 3072;
     internal const int CoreTotalBudget = 5500;
+    private const int ReplayBudget = 1024;
+    private const int AsyncReplayBudget = 384;
     internal const int PoolBudget = 500;
     internal const int RoomBudget = 200;
     internal readonly record struct Work(int Token, RuntimeMethodHandle Handle);
@@ -63,8 +65,8 @@ internal sealed class CombatJitPlan
         ModBudget = Math.Min(1000, totalBudget / 5);
     }
 
-    internal int StartupBudget { get; }
-    internal int TotalBudget { get; }
+    internal int StartupBudget { get; private set; }
+    internal int TotalBudget { get; private set; }
     internal int ModBudget { get; }
     internal int ModAttempts => Volatile.Read(ref _modAttempts);
     internal bool Allows(Assembly assembly) => assembly == _game || (ModAttempts < ModBudget && _mods?.Contains(assembly) == true);
@@ -136,7 +138,10 @@ internal sealed class CombatJitPlan
         var seen = new HashSet<RuntimeMethodHandle>();
         var roots = new List<FirstRunJitProfile.Candidate>();
         var secondary = new List<FirstRunJitProfile.Candidate>();
-        if (learned != null)
+        // CoreCLR misses come from methods *outside* the last warm set. Replacing
+        // the tail of that set every launch just trades one set of stalls for another.
+        bool overlay = !ManagedRuntime.IsMono && learned?.HasReplay == true;
+        if (learned != null && !overlay)
             foreach (var item in _profile.LearnedMethods(learned.Tokens)) Index(item, true);
         foreach (var item in _profile.StartupMethods()) Index(item, false);
 
@@ -146,8 +151,8 @@ internal sealed class CombatJitPlan
             if (PatchedEntry(item)) { Patched++; return; }
             if (!seen.Add(target.MethodHandle)) return;
             if (Count == 0) GameAnchor = target.MethodHandle;
-            int cost = target.IsGenericMethod || target.DeclaringType.IsGenericType ? 0 : learned?.Cost(target.MetadataToken) ?? 0;
-            if (learned != null && item.Entry != target && !target.DeclaringType.IsGenericType)
+            int cost = overlay || target.IsGenericMethod || target.DeclaringType.IsGenericType ? 0 : learned?.Cost(target.MetadataToken) ?? 0;
+            if (!overlay && learned != null && item.Entry != target && !target.DeclaringType.IsGenericType)
                 cost = Math.Max(cost, learned.Cost(target.DeclaringType.MetadataToken));
             if (cost > 0) _learned++;
             if (replay) roots.Add(item);
@@ -171,6 +176,7 @@ internal sealed class CombatJitPlan
         foreach (var root in roots) ExpandRoot(root);
         if (_startupEdges < allowance)
             foreach (var root in secondary) ExpandRoot(root);
+        if (overlay) AddReplay(learned, seen);
 
         void ExpandRoot(FirstRunJitProfile.Candidate root)
         {
@@ -184,6 +190,43 @@ internal sealed class CombatJitPlan
                 _startup.Enqueue(new(target.MetadataToken, target.MethodHandle), (1, Count++));
                 if (++_startupEdges == allowance) break;
             }
+        }
+    }
+
+    private void AddReplay(LearnedJitProfile profile, HashSet<RuntimeMethodHandle> catalogue)
+    {
+        var promoted = new HashSet<RuntimeMethodHandle>();
+        int helpers = 0;
+        foreach (var item in _profile.LearnedMethods(profile.Tokens))
+        {
+            if (PatchedEntry(item)) { Patched++; continue; }
+            var target = item.Target;
+            int hint = item.Target == item.Entry ? 0 : profile.Cost(target.DeclaringType.MetadataToken);
+            int cost = Math.Max(hint, profile.Cost(target.MetadataToken));
+            if (cost > 0 && _learned < ReplayBudget && Promote(target, cost)) _learned++;
+            if (hint == 0 || helpers == AsyncReplayBudget) continue;
+            // A TypeDef hint also needs the closed builder helpers from its IL.
+            // Keep these separate from the first-turn edge allowance.
+            foreach (var edge in _edges.From(item))
+            {
+                if (edge.Target.Module != typeof(object).Module || PatchedEntry(edge)) continue;
+                if (Promote(edge.Target, hint) && ++helpers == AsyncReplayBudget) break;
+            }
+        }
+        int extra = _learned + helpers;
+        StartupBudget += extra;
+        TotalBudget += extra;
+        _startupEdges += helpers;
+
+        bool Promote(MethodBase method, int rank)
+        {
+            var handle = method.MethodHandle;
+            if (!promoted.Add(handle)) return false;
+            // An existing job may be outside the cutoff. Its later, lower-ranked
+            // queue entry is free: ClaimLocked charges only the first handle.
+            _startup.Enqueue(new(method.MetadataToken, handle), (-rank, promoted.Count));
+            if (catalogue.Add(handle)) Count++;
+            return true;
         }
     }
 

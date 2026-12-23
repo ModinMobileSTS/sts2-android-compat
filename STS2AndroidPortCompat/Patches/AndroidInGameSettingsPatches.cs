@@ -24,6 +24,13 @@ public static class AndroidInGameSettingsPatches
 {
     private const string MobileTabName = "AndroidMobile";
     private const string MobilePanelName = "AndroidMobileSettings";
+    private const string PerformanceTabName = "AndroidPerformance";
+    private const string PerformancePanelName = "AndroidPerformanceSettings";
+    private static readonly (string Tab, string Panel)[] CustomTabs =
+    {
+        (MobileTabName, MobilePanelName),
+        (PerformanceTabName, PerformancePanelName),
+    };
     private static readonly Color DividerColor = new Color(0.909804f, 0.862745f, 0.745098f, 0.25098f);
     private static Theme _lineTheme;
     private static Font _regularFont;
@@ -138,14 +145,10 @@ public static class AndroidInGameSettingsPatches
             var tabManager = __instance.GetNodeOrNull<NSettingsTabManager>("%SettingsTabManager");
             if (tabManager == null || tabManager.GetNodeOrNull(MobileTabName) != null)
                 return;
-            var panel = CreateMobilePanel(__instance);
-            if (panel == null)
-                return;
-            var tab = CreateMobileTab(tabManager, panel);
-            if (tab == null)
-                return;
-            tab.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => ShowMobilePanel(tabManager, tab, panel)));
-            PatchHelper.Log("Added Android/mobile settings tab to in-game settings screen.");
+            if (AddCustomTab(__instance, tabManager, MobileTabName, MobilePanelName, T("移动端", "Mobile"), BuildRows))
+                PatchHelper.Log("Added Android/mobile settings tab to in-game settings screen.");
+            if (AddCustomTab(__instance, tabManager, PerformanceTabName, PerformancePanelName, T("性能", "Performance"), BuildPerformanceRows))
+                PatchHelper.Log("Added performance settings tab to in-game settings screen.");
         }
         catch (Exception exception)
         {
@@ -155,15 +158,27 @@ public static class AndroidInGameSettingsPatches
 
     public static void SettingsTabManagerSwitchTabPostfix(NSettingsTabManager __instance)
     {
-        HideMobilePanel(__instance, deselectTab: true);
+        HideCustomPanels(__instance, deselectTabs: true);
     }
 
     public static void SettingsTabManagerResetTabsPostfix(NSettingsTabManager __instance)
     {
-        HideMobilePanel(__instance, deselectTab: true);
+        HideCustomPanels(__instance, deselectTabs: true);
     }
 
-    private static NSettingsTab CreateMobileTab(NSettingsTabManager tabManager, Control panel)
+    private static bool AddCustomTab(Node settingsScreen, NSettingsTabManager tabManager, string tabName, string panelName, string label, Action<VBoxContainer> buildRows)
+    {
+        var panel = CreatePanel(settingsScreen, panelName, buildRows);
+        if (panel == null)
+            return false;
+        var tab = CreateTab(tabManager, panel, tabName, label);
+        if (tab == null)
+            return false;
+        tab.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => ShowCustomPanel(tabManager, tab, panel)));
+        return true;
+    }
+
+    private static NSettingsTab CreateTab(NSettingsTabManager tabManager, Control panel, string tabName, string labelText)
     {
         var template = tabManager.GetNodeOrNull<NSettingsTab>("Input")
             ?? tabManager.GetNodeOrNull<NSettingsTab>("Sound")
@@ -174,32 +189,32 @@ public static class AndroidInGameSettingsPatches
         var tab = template.Duplicate((int)(Node.DuplicateFlags.Groups | Node.DuplicateFlags.Scripts)) as NSettingsTab;
         if (tab == null)
             return null;
-        tab.Name = MobileTabName;
+        tab.Name = tabName;
         tab.FocusMode = Control.FocusModeEnum.All;
         if (tab.GetNodeOrNull<Label>("Label") is { } label)
-            label.Text = T("移动端", "Mobile");
+            label.Text = labelText;
         var rightTrigger = tabManager.GetNodeOrNull<TextureRect>("RightTriggerIcon");
         tabManager.AddChild(tab);
-        tab.SetLabel(T("移动端", "Mobile"));
+        tab.SetLabel(labelText);
         if (rightTrigger != null)
             tabManager.MoveChild(tab, Math.Max(0, rightTrigger.GetIndex()));
         tab.SetMeta("sts2mobile_panel", panel.GetPath());
         return tab;
     }
 
-    private static Control CreateMobilePanel(Node settingsScreen)
+    private static Control CreatePanel(Node settingsScreen, string panelName, Action<VBoxContainer> buildRows)
     {
         var general = settingsScreen.GetNodeOrNull<Control>("%GeneralSettings");
         var parent = general?.GetParent();
         if (parent == null)
             return null;
-        if (parent.GetNodeOrNull<Control>(MobilePanelName) is { } existing)
+        if (parent.GetNodeOrNull<Control>(panelName) is { } existing)
             return existing;
 
         CaptureOfficialLineStyle(general);
         var panel = new VBoxContainer
         {
-            Name = MobilePanelName,
+            Name = panelName,
             UniqueNameInOwner = true,
             Visible = false,
             CustomMinimumSize = new Vector2(1012f, 0f),
@@ -207,9 +222,18 @@ public static class AndroidInGameSettingsPatches
         };
         panel.AddThemeConstantOverride("separation", 8);
         CopyPanelLayout(general, panel);
-        BuildRows(panel);
+        buildRows(panel);
         parent.AddChild(panel);
+        // Wrapped labels measure very tall before the panel has its width, and a Control never shrinks back
+        // on its own, so the scroll range kept that height. Follow the rows' height instead.
+        panel.Connect(Control.SignalName.MinimumSizeChanged, Callable.From(() => Callable.From(() => FitPanelHeight(panel)).CallDeferred()));
         return panel;
+    }
+
+    private static void FitPanelHeight(Control panel)
+    {
+        if (GodotObject.IsInstanceValid(panel))
+            panel.Size = new Vector2(panel.Size.X, panel.GetCombinedMinimumSize().Y);
     }
 
     private static void CopyPanelLayout(Control source, Control target)
@@ -226,6 +250,31 @@ public static class AndroidInGameSettingsPatches
         target.GrowHorizontal = source.GrowHorizontal;
         target.GrowVertical = source.GrowVertical;
         target.MouseFilter = Control.MouseFilterEnum.Pass;
+    }
+
+    private static void BuildPerformanceRows(VBoxContainer content)
+    {
+        AddHeader(content, T("无可见变化", "No visible change"));
+        foreach (var option in RenderPerformancePatches.Switches)
+        {
+            if (option.Default)
+                AddSwitchRow(content, option.Key, T(option.LabelZh, option.LabelEn), option.Default, option.Set);
+        }
+
+        AddHeader(content, T("会改变画面", "Changes how the game looks"));
+        foreach (var option in RenderPerformancePatches.Switches)
+        {
+            if (!option.Default)
+                AddSwitchRow(content, option.Key, T(option.LabelZh, option.LabelEn), option.Default, option.Set);
+        }
+        var portraitRates = new (string Value, string Label)[RenderPerformancePatches.PortraitRates.Length];
+        for (var i = 0; i < portraitRates.Length; i++)
+        {
+            var rate = RenderPerformancePatches.PortraitRates[i];
+            portraitRates[i] = (rate.Value, T(rate.LabelZh, rate.LabelEn));
+        }
+        AddStringPaginatorRow(content, RenderPerformancePatches.PortraitRateKey, T("角色选择立绘动画", "Character select portrait animation"),
+            portraitRates, "full", RenderPerformancePatches.SetPortraitRate);
     }
 
     private static void BuildRows(VBoxContainer content)
@@ -906,7 +955,7 @@ public static class AndroidInGameSettingsPatches
         row.AddChild(input);
     }
 
-    private static void ShowMobilePanel(NSettingsTabManager tabManager, NSettingsTab tab, Control panel)
+    private static void ShowCustomPanel(NSettingsTabManager tabManager, NSettingsTab tab, Control panel)
     {
         try
         {
@@ -918,7 +967,9 @@ public static class AndroidInGameSettingsPatches
             typeof(NSettingsTabManager).GetField("_currentTab", BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(tabManager, null);
             tab.Select();
             HideVanillaPanels(tabManager);
+            HideCustomPanels(tabManager, deselectTabs: false);
             panel.Visible = true;
+            FitPanelHeight(panel);
             var scrollContainer = tabManager.GetNodeOrNull<NScrollableContainer>("%ScrollContainer");
             if (scrollContainer != null)
             {
@@ -928,35 +979,38 @@ public static class AndroidInGameSettingsPatches
         }
         catch (Exception exception)
         {
-            PatchHelper.Log($"Show mobile settings panel failed: {exception.Message}");
+            PatchHelper.Log($"Show custom settings panel failed: {exception.Message}");
         }
     }
 
-    private static void HideMobilePanel(NSettingsTabManager tabManager, bool deselectTab)
+    private static void HideCustomPanels(NSettingsTabManager tabManager, bool deselectTabs)
     {
-        try
+        foreach (var (tabName, panelName) in CustomTabs)
         {
-            var panel = GetMobilePanel(tabManager);
-            if (panel != null)
-                panel.Visible = false;
-            if (deselectTab && tabManager.GetNodeOrNull<NSettingsTab>(MobileTabName) is { } tab)
-                tab.Deselect();
-        }
-        catch
-        {
+            try
+            {
+                var panel = GetCustomPanel(tabManager, tabName, panelName);
+                if (panel != null)
+                    panel.Visible = false;
+                if (deselectTabs && tabManager.GetNodeOrNull<NSettingsTab>(tabName) is { } tab)
+                    tab.Deselect();
+            }
+            catch
+            {
+            }
         }
     }
 
-    private static Control GetMobilePanel(NSettingsTabManager tabManager)
+    private static Control GetCustomPanel(NSettingsTabManager tabManager, string tabName, string panelName)
     {
-        var tab = tabManager.GetNodeOrNull<NSettingsTab>(MobileTabName);
+        var tab = tabManager.GetNodeOrNull<NSettingsTab>(tabName);
         if (tab != null && tab.HasMeta("sts2mobile_panel"))
         {
             var path = tab.GetMeta("sts2mobile_panel").AsNodePath();
             return tab.GetNodeOrNull<Control>(path);
         }
         var screen = tabManager.GetParent();
-        return screen?.GetNodeOrNull<Control>($"%{MobilePanelName}");
+        return screen?.GetNodeOrNull<Control>($"%{panelName}");
     }
 
     private static void HideVanillaPanels(NSettingsTabManager tabManager)

@@ -65,6 +65,20 @@ Current implementation (`STS2AndroidPortCompat`):
 - `MobileHandLayoutPatches` applies the companion `show_more_hand_card_text` /
   `show_more_hand_card_text_lift_height_percent` hand lift as a Harmony
   post-layout offset without rebuilding the game body.
+- `RenderPerformancePatches` applies the render savings in `Patches/Render/`. They
+  are `render_*` companion fields shown in their own "Performance" settings tab,
+  next to Mobile. On by default, with no visible
+  change: the room stops rendering behind the map and full-screen menus, the idle
+  transition rect and idle main-menu blur are hidden, card portraits without a
+  material skip their CanvasGroup offscreen buffer, and the game-over screen is
+  loaded in the background during a run. Off by default, because they change the
+  look: hiding combat-background particles, freezing or flattening combat
+  backgrounds into one texture, a plain submenu backdrop, and a slower
+  character-select portrait. The patches find game classes by name, so they
+  build for every target; a missing member only disables that feature. The
+  per-frame watchers start from an `NGame._Ready` postfix, not during early init.
+  The Mobile and Performance panels follow their rows' height, so they no longer
+  scroll into empty space.
 - `DevTools/` hosts the file-based Java bridge for the in-game overlay. It is
   started independently from optional version-specific feature patches, writes a
   `launcher/devtools/host.json` ready marker, and answers protocol-2 requests in

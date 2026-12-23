@@ -82,6 +82,16 @@ public static class AndroidSettingsMerge
         "android_floating_mouse_enabled",
         "android_dev_tools_enabled",
         "android_dev_inspector_writable",
+        "render_hide_room_behind_screens",
+        "render_hide_idle_transition_overlay",
+        "render_hide_idle_menu_blur",
+        "render_simplify_card_rendering",
+        "render_preload_game_over_screen",
+        "render_hide_background_particles",
+        "render_freeze_combat_backgrounds",
+        "render_flatten_combat_backgrounds",
+        "render_simple_menu_backdrop",
+        "render_portrait_animation_rate",
     };
 
     public static void MergeBackAndroidOnlyFields(string beforeJson)

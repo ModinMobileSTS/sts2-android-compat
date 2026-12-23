@@ -96,6 +96,7 @@ internal sealed class CombatJitPlan
 
     internal static bool Supported()
     {
+        if (!ManagedRuntime.IsMono) return false;
         try { return Prejit(IntPtr.Zero) == 0; }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
     }

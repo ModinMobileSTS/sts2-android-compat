@@ -6,6 +6,7 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/ManagedRuntime.cs" Link="ManagedRuntime.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/BaseLibCompatPatches.cs" Link="BaseLibCompatPatches.cs" />
     <Reference Include="sts2"><HintPath>$(CompatReferenceDir)/sts2.dll</HintPath></Reference>
     <Reference Include="0Harmony"><HintPath>$(HarmonyReferenceDir)/0Harmony.dll</HintPath></Reference>

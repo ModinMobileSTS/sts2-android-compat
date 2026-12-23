@@ -9,6 +9,7 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/FirstRunJitProfile.cs" Link="FirstRunJitProfile.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/JitCallEdges.cs" Link="JitCallEdges.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/ModelWarmupDependencies.cs" Link="ModelWarmupDependencies.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/ManagedRuntime.cs" Link="ManagedRuntime.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatJitPlan.cs" Link="CombatJitPlan.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/LearnedJitProfile.cs" Link="LearnedJitProfile.cs" />
   </ItemGroup>

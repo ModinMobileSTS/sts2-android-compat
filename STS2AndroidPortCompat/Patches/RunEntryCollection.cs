@@ -36,7 +36,7 @@ internal static class RunEntryCollection
     internal static void Install(Harmony harmony, Type preloadManager)
     {
         _gameThread = OS.GetThreadCallerId() == OS.GetMainThreadId();
-        _useConcurrent = OS.GetName() == "Android";
+        _useConcurrent = ManagedRuntime.IsMono && OS.GetName() == "Android";
         foreach (var (name, replacement) in new[]
         {
             ("LoadRunAssets", nameof(ReplaceRun)), ("LoadActAssets", nameof(ReplaceAct)), ("LoadRoomAssets", nameof(ReplaceRoom))

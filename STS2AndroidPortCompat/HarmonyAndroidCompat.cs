@@ -36,13 +36,7 @@ public static class HarmonyAndroidCompat
         PatchHelper.Log($"[HarmonyAndroid] Preparing launcher-style minimal Harmony bootstrap. Harmony={typeof(Harmony).Assembly.FullName} DynamicCodeSupported={RuntimeFeature.IsDynamicCodeSupported} DynamicCodeCompiled={RuntimeFeature.IsDynamicCodeCompiled} ProcessArchitecture={RuntimeInformation.ProcessArchitecture}");
         LogMonoModAssemblySnapshot();
 
-        // HarmonyOS can report enough POSIX/Linux details for MonoMod to miss the Android
-        // specialization.  A missed Android detection reaches PlatformTriple.CreateCurrentSystem()
-        // as OSKind.Posix and throws a bare NotImplementedException from UpdateWrapper().  Force
-        // the real MonoMod.Utils fields before DetourFactory/PlatformTriple is first touched.
-        TryForceMonoLikeRuntimeDetection();
-        TryForceAndroidPlatformDetection();
-        TryLogMonoModDetection("after_platform_override");
+        ConfigureAndroidPlatform();
         TryLogResolvedMonoModBackend();
         HarmonyMethodReferenceImporterShim.Initialize();
 
@@ -69,6 +63,17 @@ public static class HarmonyAndroidCompat
         }
 
         RunSelfTestIfRequested();
+    }
+
+    internal static void ConfigureAndroidPlatform()
+    {
+        // HarmonyOS can look like plain POSIX to MonoMod. Select Android before
+        // the first PlatformTriple, but leave CoreCLR version/JIT selection to
+        // MonoMod. The Mono override is only for the original Android VM.
+        if (ManagedRuntime.IsMono)
+            TryForceMonoLikeRuntimeDetection();
+        TryForceAndroidPlatformDetection();
+        TryLogMonoModDetection("after_platform_override");
     }
 
     private static bool IsAndroid()
@@ -364,7 +369,10 @@ public static class HarmonyAndroidCompat
             os.SetValue(null, Enum.Parse(osKind, "Android"));
             architecture.SetValue(null, Enum.Parse(architectureKind, architectureName));
             platformInitState.SetValue(null, 1);
-            ResetMonoModCaches();
+            // A live CoreCLR triple owns a native JIT hook. Never discard it
+            // and install a second hook on top of the first.
+            if (ManagedRuntime.IsMono)
+                ResetMonoModCaches();
             PatchHelper.Log($"[HarmonyAndroid] Forced MonoMod platform detection: state {oldState} -> 1, OS {oldOs} -> Android, Arch {oldArchitecture} -> {architectureName}");
         }
         catch (Exception exception)
@@ -555,6 +563,7 @@ public static class HarmonyAndroidCompat
 
     private static class StaticTestTarget
     {
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static int GetValue() => 1;
     }
 
@@ -570,6 +579,7 @@ public static class HarmonyAndroidCompat
 
     private class VirtualTestTarget
     {
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public virtual int GetValue() => 1;
     }
 

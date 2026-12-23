@@ -30,7 +30,11 @@ internal static class FrameTrace
     [DllImport(Library, EntryPoint = "sts2_trace_alloc_v1")]
     private static extern void SetAllocations(long threadBytes, long totalBytes, int gen0, int gen1);
 
+    [DllImport(Library, EntryPoint = "sts2_trace_coreclr_v1")]
+    private static extern void SetCoreClr(long jitNs, long methods, long pauseNs, int gen2);
+
     private static bool _allocationsUnavailable;
+    private static bool _coreClrUnavailable;
 
     // Called only inside the active render thread's pre-draw hook. On SGen the
     // approximate total is a cached GC snapshot; precise:true stops the world.
@@ -43,6 +47,14 @@ internal static class FrameTrace
                 GC.CollectionCount(0), GC.CollectionCount(1));
         }
         catch (Exception error) when (Missing(error)) { _allocationsUnavailable = true; }
+        if (ManagedRuntime.IsMono || _coreClrUnavailable) return;
+        try
+        {
+            SetCoreClr(System.Runtime.JitInfo.GetCompilationTime(true).Ticks * 100,
+                System.Runtime.JitInfo.GetCompiledMethodCount(true), GC.GetTotalPauseDuration().Ticks * 100,
+                GC.CollectionCount(2));
+        }
+        catch (Exception error) when (Missing(error)) { _coreClrUnavailable = true; }
     }
 
     // A newer pack on an older launcher can still record scopes and context.

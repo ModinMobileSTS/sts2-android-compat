@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net$(NETCoreAppMaximumVersion)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/ManagedRuntime.cs" Link="ManagedRuntime.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/HarmonyAndroidCompat.cs" Link="HarmonyAndroidCompat.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/HarmonyMethodReferenceImporterShim.cs" Link="HarmonyMethodReferenceImporterShim.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/PatchHelper.cs" Link="PatchHelper.cs" />
+    <Reference Include="$(HarmonyReferenceDir)/0Harmony.dll" />
+    <Reference Include="$(HarmonyReferenceDir)/MonoMod.*.dll" />
+    <Reference Include="$(HarmonyReferenceDir)/Mono.Cecil*.dll" />
+  </ItemGroup>
+</Project>

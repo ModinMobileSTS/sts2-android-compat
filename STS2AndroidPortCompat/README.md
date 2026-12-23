@@ -293,6 +293,9 @@ Synthetic fixtures cover real draw pixels for independent shaders, off-tree
 callback isolation, inherited material/sampler boundaries, shared process-material
 isolation, bounded batches, cancellation and retained resources, plus runtime
 resource failures, stale playback, effect retention and font restoration.
+Set `STS2_FRAME_TRANSITION_MATERIAL` to a local extracted character transition
+`.tres` to check the stock embedded shader's black and clear pixels and the room
+fade-in that resets its threshold without replacing the material.
 Build with `HarmonyReferenceDir`, then launch Godot with
 `--path tests/FramePreparation.Tests --rendering-method gl_compatibility --rendering-driver opengl3_es --audio-driver Dummy`.
 Do not use `--headless`: replica checks require a real renderer. On Linux without

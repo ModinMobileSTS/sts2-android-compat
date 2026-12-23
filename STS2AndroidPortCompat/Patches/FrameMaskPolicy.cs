@@ -18,6 +18,7 @@ internal static class FrameMaskPolicy
     internal const int Replica = 1024;
     internal const int Animation = 2048;
     internal const int WarmupBlack = 4096;
+    internal const int CharacterTransition = 8192;
 
     // Inputs: normalized shader threshold and effective backdrop alpha, -1 if unavailable.
     // Progress is the larger fade control, not a percentage of pixels or combined opacity.
@@ -35,7 +36,7 @@ internal static class FrameMaskPolicy
             return 1;
         }
 
-        if ((flags & (Fade | Fight)) == 0)
+        if ((flags & (Fade | Fight | CharacterTransition)) == 0)
             threshold = -1f;
         float level = Math.Max(threshold, simpleAlpha);
         if (level > 0f)

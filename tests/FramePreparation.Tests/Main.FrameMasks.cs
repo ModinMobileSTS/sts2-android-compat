@@ -47,6 +47,7 @@ public partial class Main
             gradient.Visible = true;
             Require(FrameMask.Read(fade, false, out _, out _) == 2, "An intersecting sweep is a transition.");
             gradient.Visible = false;
+            await CheckCharacterMask(viewport, fade, simple);
             fade.Material = null;
             Require(FrameMask.Read(fade, true, out _, out _) == 0, "Missing material must not imply visible gameplay.");
             var loading = new Control();
@@ -58,5 +59,44 @@ public partial class Main
             GD.Print("PASS: frame recorder masks, fade edges, startup and room overlays.");
         }
         finally { fade.Free(); }
+    }
+
+    private async Task CheckCharacterMask(SubViewport viewport, ColorRect fade, ColorRect simple)
+    {
+        const string path = "res://materials/transitions/fool_transition_mat.tres::Shader_spnx5";
+        using var other = new Shader { Code = "shader_type canvas_item; uniform float threshold; void fragment() { COLOR.a = 1.0 - threshold; }" };
+        other.TakeOverPath(path);
+        using var replacement = new ShaderMaterial { Shader = other };
+        replacement.SetShaderParameter("threshold", 0f);
+        fade.Material = replacement;
+        Require(FrameMask.Read(fade, false, out var progress, out _) == 0 && progress == -1,
+            "A matching subresource path and threshold alone cannot prove transparency.");
+
+        // Optional local reference: read just the inline shader, not game textures or scripts.
+        var file = System.Environment.GetEnvironmentVariable("STS2_FRAME_TRANSITION_MATERIAL");
+        if (string.IsNullOrEmpty(file)) return;
+        string code = System.IO.File.ReadAllText(file).Split("code = \"")[1].Split('"')[0];
+        using var shader = new Shader { Code = code };
+        shader.TakeOverPath(path);
+        using var material = new ShaderMaterial { Shader = shader };
+        fade.Material = material;
+        material.SetShaderParameter("threshold", 1f);
+        await RenderWarmupFrame();
+        using var black = viewport.GetTexture().GetImage();
+        Require(black.GetPixel(32, 32).IsEqualApprox(Colors.Black) &&
+            FrameMask.Read(fade, true, out progress, out var flags) == 3 && progress == 1000 &&
+            (flags & FrameMaskPolicy.CharacterTransition) != 0, "Character fade-out must cover the viewport.");
+        material.SetShaderParameter("threshold", 0.5f);
+        Require(FrameMask.Read(fade, true, out progress, out _) == 2 && progress == 500,
+            "A character wipe in progress cannot prove full coverage.");
+        material.SetShaderParameter("threshold", 0f);
+        simple.Modulate = Colors.Black;
+        Require(FrameMask.Read(fade, true, out _, out _) == 3, "Room backdrop still covers the reset shader.");
+        simple.Modulate = Colors.Transparent;
+        await RenderWarmupFrame();
+        using var clear = viewport.GetTexture().GetImage();
+        Require(clear.GetPixel(32, 32).A == 0f && FrameMask.Read(fade, false, out progress, out _) == 1 && progress == 0,
+            "RoomFadeIn must reveal gameplay without changing the character material.");
+        GD.Print("PASS: character transition retained through room fade-in.");
     }
 }

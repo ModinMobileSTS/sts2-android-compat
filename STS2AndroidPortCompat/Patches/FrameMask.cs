@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 using Godot;
 using static STS2Mobile.Patches.FrameMaskPolicy;
 
@@ -9,6 +11,10 @@ namespace STS2Mobile.Patches;
 // the transition can still be fading after InTransition has already been cleared.
 internal static class FrameMask
 {
+    // Character select leaves its embedded shader on NTransition. RoomFadeIn
+    // resets only threshold. The stock shader maps [0,1] to [-0.1,1.1] before
+    // stepping against the texture, so both endpoints are independent of UV.
+    private const string CharacterShaderHash = "C350D7592D84ABB0BB0E6F448096799F29C4DD654101C44A5360A72244B94CFE";
     private static readonly List<(Control Node, int Kind)> Covers = new();
     private static ulong _shaderId;
     private static int _shaderKind;
@@ -78,8 +84,7 @@ internal static class FrameMask
         if (!GodotObject.IsInstanceValid(shader))
             return -1f;
 
-        // TransitionMaterialPatches duplicates materials, not shaders. Resolve the path
-        // only on a shader change; don't pin either resource in the recorder.
+        // Resolve identity only on a shader change; don't pin either resource.
         ulong id = shader.GetInstanceId();
         if (_shaderId != id)
         {
@@ -87,7 +92,7 @@ internal static class FrameMask
             {
                 "res://shaders/fade_transition.gdshader" => Fade,
                 "res://shaders/texture_transition.gdshader" => Fight,
-                _ => 0
+                _ => IsCharacterShader(shader) ? CharacterTransition : 0
             };
             _shaderId = id;
         }
@@ -101,6 +106,13 @@ internal static class FrameMask
         flags |= _shaderKind;
         float value = Parameter(material, Names.Threshold);
         return float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : -1f;
+    }
+
+    private static bool IsCharacterShader(Shader shader)
+    {
+        // Subresource IDs vary between characters and copies may have no path.
+        string code = shader.Code.ReplaceLineEndings("\n");
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code))) == CharacterShaderHash;
     }
 
     private static float Parameter(ShaderMaterial material, StringName name)

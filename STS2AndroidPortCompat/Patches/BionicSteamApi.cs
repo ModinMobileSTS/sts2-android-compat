@@ -30,6 +30,13 @@ internal static class BionicSteamApi
     internal static extern int NetworkStatus();
     [DllImport(Library, EntryPoint = "sts2_steam_abandon_join")]
     internal static extern void AbandonJoin();
+    [DllImport(Library, EntryPoint = "sts2_steam_publish_presence")]
+    private static extern int PublishGamePresenceNative();
+    [DllImport(Library, EntryPoint = "sts2_steam_clear_presence")]
+    private static extern void ClearGamePresenceNative();
+
+    internal static bool PublishGamePresence() => PublishGamePresenceNative() != 0;
+    internal static void ClearGamePresence() => ClearGamePresenceNative();
 
     internal static void Bind()
     {

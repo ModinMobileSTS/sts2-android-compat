@@ -11,8 +11,9 @@ Current implementation (`STS2AndroidPortCompat`):
 - `PlatformPatches` disables desktop Steam/Sentry/platform paths.
 - `RunHistoryPatches` keeps persisted `PlatformType.Steam` run histories readable
   without loading desktop `steam_api64`: only history-screen identity lookups use
-  the Android/null-platform ID and cached-name fallback, while Steam transport,
-  lobby, and invite behavior remains untouched.
+  the Android/null-platform ID and cached-name fallback, while Steam transport
+  and lobby behavior still use the original game flow. Bionic Steam additionally
+  forwards lobby-invite callbacks to the original `SteamJoinCallbackHandler`.
 - `ReleaseInfoPatches` reads `release_info.json` from the imported private
   payload at `OS.GetDataDir()/game/release_info.json`.
 - `AndroidSettingsBridge` reads extra-settings JSON from

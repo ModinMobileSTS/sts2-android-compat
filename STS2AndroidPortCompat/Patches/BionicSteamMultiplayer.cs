@@ -26,11 +26,12 @@ internal static class BionicSteamMultiplayer
 {
     private static readonly CancellationTokenSource Stopped = new();
     private static SceneTree _tree;
-    private static bool _bound, _ready;
+    private static bool _bound, _ready, _commandLineJoinChecked;
     private static long _deadline, _joinDeadline;
     private static string _error;
     private static INetGameService _service;
     private static JoinFlow _join;
+    private static SteamJoinCallbackHandler _joinCallbackHandler;
     private static Task _joining;
 
     internal static bool HasSteamIdentity => _bound && !Stopped.IsCancellationRequested;
@@ -189,8 +190,11 @@ internal static class BionicSteamMultiplayer
             {
                 BionicSteamApi.Bind();
                 _bound = true;
+                _joinCallbackHandler = new SteamJoinCallbackHandler();
+                if (!BionicSteamApi.PublishGamePresence())
+                    PatchHelper.Log("Bionic Steam: game presence publish was rejected.");
                 _deadline = now + 45000;
-                PatchHelper.Log("Bionic Steam: game pipe bound; waiting for SNS authentication.");
+                PatchHelper.Log("Bionic Steam: game pipe bound; lobby invite callbacks and game presence enabled.");
             }
             if (_joining != null)
             {
@@ -216,6 +220,11 @@ internal static class BionicSteamMultiplayer
             if (network == 1 && !_ready)
             {
                 _ready = true;
+                if (!_commandLineJoinChecked)
+                {
+                    _commandLineJoinChecked = true;
+                    _joinCallbackHandler?.CheckForCommandLineJoin();
+                }
                 PatchHelper.Log("Bionic Steam: SNS authenticated; Steam friend lobbies available.");
             }
             else if (network == 0 && _ready)
@@ -256,6 +265,21 @@ internal static class BionicSteamMultiplayer
             _joining = null;
             _join = null;
             _service = null;
+            try
+            {
+                _joinCallbackHandler?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                PatchHelper.Log($"Bionic Steam invite callback disposal failed: {ex.Message}");
+            }
+            _joinCallbackHandler = null;
+            _commandLineJoinChecked = false;
+            if (_bound)
+            {
+                try { BionicSteamApi.ClearGamePresence(); }
+                catch (Exception ex) { PatchHelper.Log($"Bionic Steam presence clear failed: {ex.Message}"); }
+            }
             // A throwing disconnect handler must not keep the Steam account online.
             try { BionicSteamApi.StopClient(); }
             catch (DllNotFoundException) { /* No native session to stop. */ }

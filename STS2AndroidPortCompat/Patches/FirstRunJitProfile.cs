@@ -73,8 +73,7 @@ internal sealed class FirstRunJitProfile
         !type.Name.StartsWith('<') && IsGameplayType(type, module);
 
 
-    // Only the paired compile-only entry point may consume this list. A cold
-    // declaring type is valid; its initializer is never a warmup candidate.
+    // A cold declaring type is valid; its initializer is never a warmup candidate.
     internal static bool HasManagedBody(MethodBase method)
     {
         // Mono may return a wrapper instead of the requested IL body for

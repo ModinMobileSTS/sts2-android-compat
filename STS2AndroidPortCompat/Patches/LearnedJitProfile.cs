@@ -11,7 +11,10 @@ namespace STS2Mobile.Patches;
 // TypeDef of a closed CoreLib async helper. Never persist process handles.
 internal sealed class LearnedJitProfile(string path, string context, Guid gameId = default)
 {
-    private const int Limit = 2560;
+    // Keep at least two thirds of the CoreCLR startup budget available for
+    // stable first-turn roots, compatibility methods and their call edges.
+    private static readonly int Limit = ManagedRuntime.IsMono ? 2560 : 1024;
+    internal static string FileName => ManagedRuntime.IsMono ? "preload-jit.json" : "preload-jit-coreclr.json";
     private readonly Dictionary<int, int> _cost = new();
     private readonly long[] _samples = new long[4096];
     private sealed record Snapshot(int Schema, string Context, long[] Samples, Guid GameId);
@@ -22,6 +25,8 @@ internal sealed class LearnedJitProfile(string path, string context, Guid gameId
 
     internal void Begin(RuntimeMethodHandle anchor) => Profile(anchor.Value, null, 0);
     internal int Drain() => Profile(IntPtr.Zero, _samples, _samples.Length);
+    internal int Drain(CoreClrJitLearning learning) => learning.Drain(_samples);
+    internal int Capacity => _samples.Length;
     internal int Cost(int token) => _cost.GetValueOrDefault(token);
     internal IEnumerable<int> Tokens => _rankOnly ? Array.Empty<int>() : _cost.Keys;
 
@@ -32,7 +37,7 @@ internal sealed class LearnedJitProfile(string path, string context, Guid gameId
         if (!File.Exists(path)) return "missing";
         if (new FileInfo(path).Length > 128 * 1024) return "oversized";
         var data = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(path));
-        if (data is not { Schema: 1 or 2, Samples.Length: <= Limit }) return "invalid";
+        if (data is not { Schema: 1 or 2, Samples: not null } || data.Samples.Length > Limit) return "invalid";
         if (data.Schema == 2 && data.GameId != gameId) return "context_changed";
         if (data.Context != context)
         {

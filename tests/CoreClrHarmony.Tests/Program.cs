@@ -6,6 +6,7 @@ using HarmonyLib;
 using MonoMod.Core.Platforms;
 using MonoMod.Utils;
 using STS2Mobile;
+using STS2Mobile.Patches;
 
 internal static class Program
 {
@@ -57,6 +58,38 @@ internal static class Program
         if (!ok) throw new InvalidOperationException(message);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ColdCard(int x) => x + 1;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BackgroundCard(int x) => x - 1;
+
+    private static void LearnAndReload()
+    {
+        var directory = Directory.CreateTempSubdirectory("coreclr-jit-");
+        try
+        {
+            var module = typeof(Program).Module;
+            string path = Path.Combine(directory.FullName, LearnedJitProfile.FileName);
+            var profile = new LearnedJitProfile(path, "same", module.ModuleVersionId);
+            var cold = AccessTools.DeclaredMethod(typeof(Program), nameof(ColdCard));
+            var bg = AccessTools.DeclaredMethod(typeof(Program), nameof(BackgroundCard));
+            using (var events = new CoreClrJitLearning(HarmonyAndroidCompat.CurrentRuntime(), module, profile.Capacity))
+            {
+                var worker = new Thread(() => RuntimeHelpers.PrepareMethod(bg.MethodHandle));
+                worker.Start();
+                worker.Join();
+                RuntimeHelpers.PrepareMethod(cold.MethodHandle);
+                var count = profile.Drain(events);
+                Require(profile.Save(count), "No foreground JIT event captured");
+                Require(profile.Cost(bg.MetadataToken) == 0, "Background JIT learned as foreground work");
+            }
+            var next = new LearnedJitProfile(path, "same", module.ModuleVersionId);
+            Require(next.Load() == "loaded" && next.Cost(cold.MetadataToken) > 0 && next.Cost(bg.MetadataToken) == 0,
+                "CoreCLR method miss not preserved across launch");
+        }
+        finally { directory.Delete(true); }
+    }
+
     private static async Task Main(string[] args)
     {
         Console.WriteLine($"{RuntimeInformation.FrameworkDescription} {RuntimeInformation.ProcessArchitecture}; " +
@@ -91,6 +124,9 @@ internal static class Program
         mod.Patch(score, postfix: new HarmonyMethod(typeof(Program), nameof(Multiply)));
         mod.Patch(play, postfix: new HarmonyMethod(typeof(Program), nameof(Multiply)));
         mod.Patch(move, transpiler: new HarmonyMethod(typeof(Program), nameof(ModifyTurn)));
+        LearnAndReload();
+        RuntimeHelpers.PrepareMethod(score.MethodHandle);
+        RuntimeHelpers.PrepareMethod(move.MethodHandle);
         var lateCallback = EmitCaller(score);
         for (int round = 0; round < 4; round++)
         {

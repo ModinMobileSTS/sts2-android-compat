@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,11 +10,15 @@ using System.Threading.Tasks;
 namespace STS2Mobile.Patches;
 
 // Only Type snapshots cross the selection boundary. The workers use CLR
-// metadata and the paired compile-only entry point, never Godot or Harmony.
+// metadata and the VM's method preparation API, never Godot or Harmony.
 internal sealed class CombatJitPlan
 {
     internal const int DefaultStartupBudget = 5000;
     internal const int DefaultTotalBudget = 7000;
+    // Reserve headroom for cards, encounters and mods instead of eagerly
+    // preparing the entire catalogue on top of CoreCLR's own tiering workers.
+    internal const int CoreStartupBudget = 3072;
+    internal const int CoreTotalBudget = 5500;
     internal const int PoolBudget = 500;
     internal const int RoomBudget = 200;
     internal readonly record struct Work(int Token, RuntimeMethodHandle Handle);
@@ -96,12 +101,29 @@ internal sealed class CombatJitPlan
 
     internal static bool Supported()
     {
-        if (!ManagedRuntime.IsMono) return false;
+        if (!ManagedRuntime.IsMono) return RuntimeFeature.IsDynamicCodeCompiled;
         try { return Prejit(IntPtr.Zero) == 0; }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
     }
 
-    internal static bool Compile(RuntimeMethodHandle method) => Prejit(method.Value) != 0;
+    // Callers admit only closed, managed, unpatched methods and never .cctor.
+    // The handle already describes the closed instantiation, including its owner.
+    internal static bool Compile(RuntimeMethodHandle method)
+    {
+        if (ManagedRuntime.IsMono) return Prejit(method.Value) != 0;
+        try
+        {
+            RuntimeHelpers.PrepareMethod(method);
+            return true;
+        }
+        catch (Exception error) when (error is ArgumentException or TypeLoadException or MissingMemberException
+            or BadImageFormatException or InvalidProgramException or NotSupportedException or MemberAccessException
+            or System.IO.FileNotFoundException or System.IO.FileLoadException)
+        {
+            // A missing optional dependency must not terminate a compiler thread.
+            return false;
+        }
+    }
 
     private bool IsPatched(MethodBase method) => _patched.Contains((method.Module, method.MetadataToken));
     private bool PatchedEntry(FirstRunJitProfile.Candidate item) => IsPatched(item.Target) ||
@@ -144,7 +166,7 @@ internal sealed class CombatJitPlan
         }
         learned?.FinishRanking();
         // Do not let a large generic family consume all of startup. Only add
-        // missing handles; reference-type sharing itself is decided by Mono.
+        // missing handles; reference-type sharing itself is decided by the VM.
         int allowance = Math.Min(1152, StartupBudget / 4);
         foreach (var root in roots) ExpandRoot(root);
         if (_startupEdges < allowance)

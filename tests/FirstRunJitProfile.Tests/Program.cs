@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using STS2Mobile;
 using STS2Mobile.Patches;
 
 internal static partial class Program
@@ -304,7 +305,7 @@ internal static partial class Program
             var otherGame = new LearnedJitProfile(path, "before", Guid.Empty);
             otherGame.Load();
             if (otherGame.Count != 0) throw new InvalidOperationException("Ranked tokens from another DLL");
-            if (args.Length == 2) ExerciseMono(game, patched, path);
+            if (args.Length == 2 || !ManagedRuntime.IsMono) ExerciseCompiler(game, patched, path);
         }
         finally { Directory.Delete(directory, true); }
         return 0;
@@ -348,19 +349,20 @@ internal static partial class Program
     private static int ForegroundOnly() => _initializations;
     private static async Task AsyncProbe() => await Task.Yield();
 
-    private static void ExerciseMono(Assembly game, HashSet<(Module, int)> patched, string path)
+    private static void ExerciseCompiler(Assembly game, HashSet<(Module, int)> patched, string path)
     {
-        if (!CombatJitPlan.Supported()) throw new InvalidOperationException("Requires the source-built Mono runtime");
+        if (!CombatJitPlan.Supported()) throw new InvalidOperationException("Missing JIT backend");
         var method = typeof(Probe).GetMethod("Read").MethodHandle;
         var profile = new LearnedJitProfile(path, "sample");
-        profile.Begin(method);
+        if (ManagedRuntime.IsMono) profile.Begin(method);
         bool ok = false;
         var thread = new Thread(() =>
         {
             ok = CombatJitPlan.Compile(method) && CombatJitPlan.Compile(method) &&
                 CombatJitPlan.Compile(typeof(Probe).GetConstructors()[0].MethodHandle) &&
                 CombatJitPlan.Compile(typeof(FailedProbe).GetMethod("Read").MethodHandle) &&
-                !CombatJitPlan.Compile(typeof(Probe).TypeInitializer.MethodHandle);
+                !FirstRunJitProfile.HasManagedBody(typeof(Probe).TypeInitializer) &&
+                (!ManagedRuntime.IsMono || !CombatJitPlan.Compile(typeof(Probe).TypeInitializer.MethodHandle));
         });
         thread.Start();
         thread.Join();
@@ -369,6 +371,14 @@ internal static partial class Program
             throw new InvalidOperationException("Lazy initialization did not run once on first use");
         try { InvokeFailed(); throw new InvalidOperationException("Suppressed failing initializer"); }
         catch (TypeInitializationException e) when (e.InnerException is InvalidOperationException) { }
+        if (ManagedRuntime.IsMono) CheckMonoSamples(profile, path);
+        var plan = ManagedRuntime.IsMono ? new CombatJitPlan(game, patched)
+            : new CombatJitPlan(game, patched, null, CombatJitPlan.CoreStartupBudget, CombatJitPlan.CoreTotalBudget);
+        RunWorkers(game, plan, patched);
+    }
+
+    private static void CheckMonoSamples(LearnedJitProfile profile, string path)
+    {
         var foreground = typeof(Program).GetMethod(nameof(ForegroundOnly), Declared);
         _ = foreground.MethodHandle.GetFunctionPointer();
         var asyncState = typeof(Program).GetMethod(nameof(AsyncProbe), Declared)
@@ -388,7 +398,10 @@ internal static partial class Program
         var replay = new LearnedJitProfile(path, "sample");
         if (replay.Load() != "loaded" || replay.Cost(foreground.MetadataToken) != cold)
             throw new InvalidOperationException("Native miss failed to round trip");
-        var plan = new CombatJitPlan(game, patched);
+    }
+
+    private static void RunWorkers(Assembly game, CombatJitPlan plan, HashSet<(Module, int)> patched)
+    {
         plan.Discover();
         var workers = plan.StartBackground();
         int requested = 0;
@@ -431,6 +444,6 @@ internal static partial class Program
         if (cap.BackgroundAttempted != cap.TotalBudget || cap.BackgroundCompiled != cap.TotalBudget || cap.ScannedOwners != 0 ||
             cap.TryTake(out _) || cap.EnqueueOwners(pool, false).Length != 0 || cap.StartBackground().Length != 0)
             throw new InvalidOperationException("Concurrent ceiling leaked pending work or owner state");
-        Console.WriteLine($"Mono JIT ok: foreground={requested}, startup={startup}, room={targeted}, pool={broad}, cap={cap.BackgroundAttempted}/{cap.TotalBudget}, room_submit_ms={roomMs:F3}, pool_submit_ms={poolMs:F3}");
+        Console.WriteLine($"{(ManagedRuntime.IsMono ? "Mono" : "CoreCLR")} JIT ok: foreground={requested}, startup={startup}, room={targeted}, pool={broad}, cap={cap.BackgroundAttempted}/{cap.TotalBudget}, room_submit_ms={roomMs:F3}, pool_submit_ms={poolMs:F3}");
     }
 }

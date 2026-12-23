@@ -472,6 +472,13 @@ public static class HarmonyAndroidCompat
         return typeof(Harmony).Assembly.GetType(typeName, throwOnError: false);
     }
 
+    internal static object CurrentRuntime()
+    {
+        var triple = ResolveMonoModCoreAssembly()?.GetType("MonoMod.Core.Platforms.PlatformTriple");
+        var current = triple?.GetProperty("Current", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+        return current?.GetType().GetProperty("Runtime")?.GetValue(current);
+    }
+
     private static Assembly ResolveMonoModCoreAssembly()
     {
         return ResolveAssembly("MonoMod.Core") ?? typeof(Harmony).Assembly;

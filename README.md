@@ -245,8 +245,10 @@ Current implementation (`STS2AndroidPortCompat`):
   on independently of the saved legacy preload settings. The four options
   cover GLES program caching, common combat effects, combat code compilation
   and missed-resource learning. Only shared stock paths can be learned. After
-  model and menu initialization, the paired Mono VM can compile methods without
-  running static initializers. Stock learning stays separate from a bounded share
+  model and menu initialization, CoreCLR and the paired Mono VM can prepare code
+  without invoking game methods. Runtime-specific profiles rank game-thread misses
+  by native code size (CoreCLR) or compile time (Mono). Learning excludes worker
+  compilations. Stock learning stays separate from a bounded share
   of work for the selected MOD models. Neither startup pass walks MOD directories
   or assemblies. Patched entry points and state machines are excluded per module.
   The worker prioritizes the party's cards, their powers and current act enemies;

@@ -12,5 +12,6 @@
     <Compile Include="../../STS2AndroidPortCompat/ManagedRuntime.cs" Link="ManagedRuntime.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatJitPlan.cs" Link="CombatJitPlan.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/LearnedJitProfile.cs" Link="LearnedJitProfile.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/CoreClrJitLearning.cs" Link="CoreClrJitLearning.cs" />
   </ItemGroup>
 </Project>

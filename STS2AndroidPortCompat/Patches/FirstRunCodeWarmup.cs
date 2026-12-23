@@ -78,7 +78,7 @@ internal static class FirstRunCodeWarmup
         if (_activePlan != null) return;
         if (!CombatJitPlan.Supported())
         {
-            PatchHelper.Log("Combat JIT skipped: paired compile-only Mono VM unavailable.");
+            PatchHelper.Log("Combat JIT skipped: runtime does not support code preparation.");
             return;
         }
 
@@ -94,7 +94,7 @@ internal static class FirstRunCodeWarmup
             {
                 try
                 {
-                    _profile = new LearnedJitProfile(Path.Combine(AppPaths.DataDir, "launcher", "preload-jit.json"),
+                    _profile = new LearnedJitProfile(Path.Combine(AppPaths.DataDir, "launcher", LearnedJitProfile.FileName),
                         contentContext(), assembly.ManifestModule.ModuleVersionId);
                     string status = await Task.Run(_profile.Load);
                     PatchHelper.Log($"Combat JIT profile: {status} entries={_profile.Count}");
@@ -110,7 +110,8 @@ internal static class FirstRunCodeWarmup
             var profile = _profile;
             plan = await Task.Run(() =>
             {
-                var result = new CombatJitPlan(assembly, patched, mods);
+                var result = ManagedRuntime.IsMono ? new CombatJitPlan(assembly, patched, mods)
+                    : new CombatJitPlan(assembly, patched, mods, CombatJitPlan.CoreStartupBudget, CombatJitPlan.CoreTotalBudget);
                 result.Discover(profile);
                 return result;
             });
@@ -294,7 +295,9 @@ internal static class FirstRunCodeWarmup
     internal static void BeginLearning()
     {
         if (_activePlan == null || _profile == null) return;
-        _ = LearnAsync(_profile, _activePlan.GameAnchor);
+        var profile = _profile;
+        _profile = null;
+        _ = LearnAsync(profile, _activePlan.GameAnchor);
     }
 
     private static async Task LearnAsync(LearnedJitProfile profile, RuntimeMethodHandle anchor)
@@ -302,13 +305,17 @@ internal static class FirstRunCodeWarmup
         try
         {
             var tree = (SceneTree)Engine.GetMainLoop();
-            profile.Begin(anchor);
+            using var core = ManagedRuntime.IsMono ? null : new CoreClrJitLearning(
+                HarmonyAndroidCompat.CurrentRuntime() ?? throw new NotSupportedException("MonoMod runtime unavailable"),
+                typeof(AssetLoadingSession).Module, profile.Capacity);
+            if (ManagedRuntime.IsMono) profile.Begin(anchor);
+            PatchHelper.Log($"Combat JIT learning: {LearnedJitProfile.FileName} rank={(core == null ? "compile_time" : "native_bytes")}");
             bool logged = false;
             while (GodotObject.IsInstanceValid(tree))
             {
                 var timer = tree.CreateTimer(5, ignoreTimeScale: true);
                 await tree.ToSignal(timer, SceneTreeTimer.SignalName.Timeout);
-                int count = profile.Drain();
+                int count = core == null ? profile.Drain() : profile.Drain(core);
                 if (count == 0) continue;
                 bool saved = await Task.Run(() => profile.Save(count));
                 if (saved && !logged)
@@ -318,7 +325,8 @@ internal static class FirstRunCodeWarmup
                 }
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or EntryPointNotFoundException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or EntryPointNotFoundException
+            or NotSupportedException or InvalidOperationException or MissingMemberException or ArgumentException or TargetInvocationException)
         {
             PatchHelper.Log($"Combat JIT learning stopped: {error.Message}");
         }

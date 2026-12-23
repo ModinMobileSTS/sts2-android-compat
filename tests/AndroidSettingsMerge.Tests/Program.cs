@@ -17,7 +17,7 @@ internal static class Program
         {
             AndroidSettingsBridge.SettingsPath = Path.Combine(directory, "settings.save");
             File.WriteAllText(AndroidSettingsBridge.SettingsPath,
-                "{\"volume_master\":0.75,\"android_compat_pack_enabled\":false,\"android_builtin_full_keyboard\":false,\"android_floating_keyboard_enabled\":true,"
+                "{\"volume_master\":0.75,\"android_compat_pack_enabled\":false,\"android_builtin_full_keyboard\":false,\"android_floating_keyboard_enabled\":true,\"android_block_automatic_keyboard\":true,"
                 + "\"android_combat_render_scale_enabled\":true,\"android_combat_render_scale_percent\":75,\"fullscreen_render_size\":{\"X\":1920,\"Y\":1080},"
                 + "\"preload_enabled\":false,\"preload_render_warmup_enabled\":true,\"preload_runtime_enabled\":false,"
                 + "\"preload_vfx_tree_warmup_enabled\":false,\"preload_combat_animation_warmup_mode\":\"safe\"}");
@@ -25,8 +25,9 @@ internal static class Program
             if (saved["android_compat_pack_enabled"]?.GetValue<bool>() != false)
                 throw new InvalidOperationException("Saving in-game settings lost the launcher's disabled compatibility choice.");
             if (saved["android_floating_keyboard_enabled"]?.GetValue<bool>() != true
-                || saved["android_builtin_full_keyboard"]?.GetValue<bool>() != false)
-                throw new InvalidOperationException("Saving in-game settings lost independent floating/full keyboard preferences.");
+                || saved["android_builtin_full_keyboard"]?.GetValue<bool>() != false
+                || saved["android_block_automatic_keyboard"]?.GetValue<bool>() != true)
+                throw new InvalidOperationException("Saving in-game settings lost independent keyboard preferences.");
             if (saved["android_combat_render_scale_enabled"]?.GetValue<bool>() != true
                 || saved["android_combat_render_scale_percent"]?.GetValue<int>() != 75
                 || saved["fullscreen_render_size"]?["X"]?.GetValue<int>() != 1920

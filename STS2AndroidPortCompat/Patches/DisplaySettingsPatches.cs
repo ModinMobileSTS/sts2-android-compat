@@ -153,6 +153,7 @@ public static class DisplaySettingsPatches
                 ApplyFontSizeOverridesRecursive(window);
             ApplyDisplaySettingsPostfix();
             RequestDeferredContentScaleApply("node-ready");
+            GameFrameTracing.Resume();
         }
         catch (Exception exception)
         {

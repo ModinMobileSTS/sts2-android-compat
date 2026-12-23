@@ -31,7 +31,24 @@ internal static class GameFrameTracing
         Resume();
     }
 
-    private static void BeforeDraw() => _draw = FrameTrace.Measure("godot.draw");
+    private static void BeforeDraw()
+    {
+        if (!FrameTrace.Active) return;
+        if (!FrameTrace.DrawUnavailable)
+        {
+            // Sample what is about to be drawn, not the state when a loading
+            // Task completed. Keep the cost of the probes out of godot.draw.
+            using var snapshot = FrameTrace.Measure("trace.snapshot");
+            var transition = NGame.Instance?.Transition;
+            int mask = FrameMask.Read(transition, GodotObject.IsInstanceValid(transition) && transition.InTransition,
+                out int progress, out int maskFlags);
+            FrameLocation.Read(out string room, out string screen, out string action,
+                out int floor, out int round, out int gameFlags, out int act);
+            FrameTrace.Draw(Engine.GetProcessFrames(), mask, progress, maskFlags, floor, round, gameFlags, act,
+                room, screen, action);
+        }
+        _draw = FrameTrace.Measure("godot.draw");
+    }
     private static void AfterDraw()
     {
         _draw.Dispose();

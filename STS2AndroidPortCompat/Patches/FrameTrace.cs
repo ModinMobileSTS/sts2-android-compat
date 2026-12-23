@@ -23,6 +23,24 @@ internal static class FrameTrace
     [DllImport(Library, EntryPoint = "sts2_trace_context_v1", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern void SetContext(string phase, int length, string detail, int detailLength);
 
+    [DllImport(Library, EntryPoint = "sts2_trace_draw_v1", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern void SetDraw(ulong frame, int mask, int progress, int maskFlags, int floor, int round,
+        int gameFlags, int act, string room, int roomLength, string screen, int screenLength, string action, int actionLength);
+
+    // A newer pack on an older launcher can still record scopes and context.
+    internal static bool DrawUnavailable { get; private set; }
+
+    internal static void Draw(ulong frame, int mask, int progress, int maskFlags, int floor, int round,
+        int gameFlags, int act, string room, string screen, string action)
+    {
+        try
+        {
+            SetDraw(frame, mask, progress, maskFlags, floor, round, gameFlags, act, room, room?.Length ?? 0,
+                screen, screen?.Length ?? 0, action, action?.Length ?? 0);
+        }
+        catch (Exception error) when (Missing(error)) { DrawUnavailable = true; }
+    }
+
     private static bool Missing(Exception error) =>
         error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException;
 

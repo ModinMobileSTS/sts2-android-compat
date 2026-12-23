@@ -394,6 +394,7 @@ public static class CombatAnimationWarmupPatches
                 ZAsRelative = false,
             };
             room.AddChild(mask);
+            FrameMask.Track(mask, FrameMaskPolicy.Animation);
             room.MoveChild(mask, room.GetChildCount() - 1);
             return mask;
         }

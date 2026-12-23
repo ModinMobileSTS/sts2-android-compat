@@ -298,6 +298,7 @@ public static class LifecycleAndPerformancePatches
                 return null;
             var loadingScreen = new AndroidStartupLoadingScreen { Name = "AndroidDeferredPreloadScreen" };
             parent.AddChild(loadingScreen);
+            FrameMask.Track(loadingScreen, FrameMaskPolicy.Startup);
             loadingScreen.SetStatus(AndroidStartupLoadingScreen.Localize("正在优化启动...", "Optimizing startup..."),
                 AndroidStartupLoadingScreen.Localize("正在准备资源预热", "Preparing resource warmup"), 0f);
             await loadingScreen.PresentAsync();
@@ -1148,6 +1149,7 @@ public static class LifecycleAndPerformancePatches
 
         var startupLoadingScreen = new AndroidStartupLoadingScreen { Name = "AndroidStartupLoadingScreen" };
         game.AddChild(startupLoadingScreen);
+        FrameMask.Track(startupLoadingScreen, FrameMaskPolicy.Startup);
         await startupLoadingScreen.PresentAsync();
 
         if (ShouldRunStartupWarmupScreen())

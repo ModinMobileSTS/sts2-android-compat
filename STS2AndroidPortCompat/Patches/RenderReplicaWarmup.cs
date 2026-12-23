@@ -61,6 +61,7 @@ internal sealed class RenderReplicaWarmup : IDisposable
             };
             cover.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             _layer.AddChild(cover);
+            FrameMask.Track(cover, FrameMaskPolicy.Replica);
             if (!deadline.HasValue)
             {
                 var label = new Label

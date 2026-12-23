@@ -25,6 +25,7 @@ public partial class Main
         try
         {
             await RenderWarmupFrame();
+            await CheckFrameMasks(viewport);
             await CheckSteadyFrame(viewport);
             await CheckRenderWarmupOffTree(viewport);
             await CheckAnimatedReplica(viewport);
@@ -295,8 +296,11 @@ public partial class Main
                 using var image = viewport.GetTexture().GetImage();
                 Require(image.GetPixel(48, 56).IsEqualApprox(Colors.Black),
                     "Real room draws must remain behind an opaque black cover.");
+                Require(FrameMask.Read(null, false, out _, out var proof) == 3 && (proof & FrameMaskPolicy.Replica) != 0,
+                    "A visible replica cover must not be counted as gameplay.");
             }
             RequireRenderWarmupHostRestored(viewport, baseline);
+            Require(FrameMask.Read(null, false, out _, out _) == 0, "Exited replica left stale cover evidence.");
             Require(initializations > 0 && Engine.Singleton.GetMeta(initKey).AsInt32() == initializations,
                 "Even off-tree constructors are forbidden during a room pass.");
             Require(RenderReplicaWarmup.PinnedResourceCount == pins, "Room materials must not join the process-wide pin set.");

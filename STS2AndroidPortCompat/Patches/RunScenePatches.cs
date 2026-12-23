@@ -46,7 +46,6 @@ internal static class RunScenePatches
     private static void Install()
     {
         if (OS.GetName() != "Android") return;
-        GameFrameTracing.Resume();
         try
         {
             foreach (string name in new[] { "StartRun", "LoadRun" })

@@ -16,6 +16,7 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" Link="CombatVfxPoolPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CardInterop.cs" Link="CardInterop.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RuntimeAssetLoadingPatches.cs" Link="RuntimeAssetLoadingPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/ManagedRuntime.cs" Link="ManagedRuntime.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RunEntryCollection.cs" Link="RunEntryCollection.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FrameTrace.cs" Link="FrameTrace.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FrameMask.cs" Link="FrameMask.cs" />

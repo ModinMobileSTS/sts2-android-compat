@@ -34,6 +34,9 @@ public static class BaseLibCompatPatches
 
     public static void Apply(Harmony harmony)
     {
+        // On CoreCLR let BaseLib's state-machine transpilers and their user
+        // callbacks run normally; the double-unref workaround is Mono-only.
+        if (!ManagedRuntime.IsMono) return;
         _harmony = harmony;
         AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
         PatchHelper.Log("BaseLibCompatPatches: registered AssemblyLoad listener for BaseLib");

@@ -50,7 +50,7 @@ internal sealed class CombatJitPlan
     private HashSet<(Module, int)> _patched;
     private bool _selecting;
     private int _workers, _compiled, _attempted, _startupAttempts, _modAttempts;
-    private int _learned, _dispatchers, _startupEdges, _observers, _observerEdges;
+    private int _learned, _dispatchers, _startupEdges, _observers, _observerEdges, _firstPlay;
 
     internal CombatJitPlan(Assembly game, HashSet<(Module, int)> patched, JitModScope mods = null,
         int startupBudget = DefaultStartupBudget, int totalBudget = DefaultTotalBudget)
@@ -77,7 +77,7 @@ internal sealed class CombatJitPlan
     internal int BackgroundAttempted => Volatile.Read(ref _attempted);
     internal bool Exhausted => BackgroundAttempted >= TotalBudget;
     internal int ScannedOwners { get { lock (_gate) return _scanned.Count; } }
-    internal string Coverage => $"dispatchers={_dispatchers} learned={_learned} edges={_startupEdges} patched={Patched} observers={_observers} observer_edges={_observerEdges}";
+    internal string Coverage => $"dispatchers={_dispatchers} learned={_learned} edges={_startupEdges} patched={Patched} observers={_observers} observer_edges={_observerEdges} first_play={_firstPlay}";
     // Attempts include the last jobs *before* they publish code. Awaiting an
     // empty queue or Exhausted here would leak the slowest job into gameplay.
     internal bool Busy => Volatile.Read(ref _workers) != 0;
@@ -184,7 +184,7 @@ internal sealed class CombatJitPlan
         foreach (var root in roots) ExpandRoot(root);
         if (_startupEdges < allowance)
             foreach (var root in secondary) ExpandRoot(root);
-        if (_mods != null && observers?.Count > 0) AddObservers(observers, seen);
+        if (_mods != null && observers != null) AddObservers(observers, seen);
         if (overlay) AddReplay(learned, seen);
 
         void ExpandRoot(FirstRunJitProfile.Candidate root)
@@ -206,9 +206,22 @@ internal sealed class CombatJitPlan
     // installed callbacks and their continuations to their direct callees.
     private void AddObservers(HashSet<(Guid, int)> callbacks, HashSet<RuntimeMethodHandle> seen)
     {
-        int remaining = Math.Min(StartupBudget / 16, ModBudget / 4);
         var modules = _mods.ObserverModules();
         var roots = new List<FirstRunJitProfile.Candidate>();
+        // The first-play profile is CoreCLR-only. Charge the same two hard
+        // limits as callbacks, without recursively expanding any of its IL.
+        int remaining = ManagedRuntime.IsMono ? 0 : Math.Min(StartupBudget / 8, ModBudget / 2);
+        foreach (var module in modules.Values)
+        {
+            if (remaining == 0) break;
+            if (module == null) continue;
+            foreach (var method in FirstRunJitProfile.FirstPlayMethods(module))
+            {
+                Add(method, false, firstPlay: true);
+                if (remaining == 0) break;
+            }
+        }
+        remaining = Math.Min(StartupBudget / 16, ModBudget / 4);
         foreach (var (id, token) in callbacks)
         {
             if (remaining == 0) return;
@@ -233,7 +246,7 @@ internal sealed class CombatJitPlan
             catch (Exception error) when (FirstRunJitProfile.UnavailableObserver(error)) { }
         }
 
-        void Add(MethodInfo method, bool callback)
+        void Add(MethodInfo method, bool callback, bool firstPlay = false)
         {
             try
             {
@@ -242,7 +255,8 @@ internal sealed class CombatJitPlan
                     if (PatchedEntry(item)) { Patched++; continue; }
                     var target = item.Target;
                     if (!seen.Add(target.MethodHandle)) continue;
-                    if (callback) { roots.Add(item); _observers++; }
+                    if (firstPlay) _firstPlay++;
+                    else if (callback) { roots.Add(item); _observers++; }
                     else _observerEdges++;
                     _startup.Enqueue(new(target.MethodHandle, target.MetadataToken, Observer: true), (0, Count++));
                     if (--remaining == 0) return;

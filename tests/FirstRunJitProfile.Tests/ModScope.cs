@@ -94,6 +94,11 @@ internal static partial class Program
         FailIfInvoked(Hook("Unused").GetILGenerator());
         FailIfInvoked(Hook("Factory", typeof(MethodInfo)).GetILGenerator());
         hooks.CreateType();
+        var simulation = module.DefineType("RandomForeseer.InCombat.Simulation.CombatPredictionSimulator", TypeAttributes.Public);
+        FailIfInvoked(simulation.DefineTypeInitializer().GetILGenerator());
+        foreach (string action in new[] { "Predict", "Patched" })
+            FailIfInvoked(simulation.DefineMethod(action, MethodAttributes.Public, typeof(void), Type.EmptyTypes).GetILGenerator());
+        simulation.CreateType();
         using var bytes = new MemoryStream();
         builder.Save(bytes);
         bytes.Position = 0;
@@ -159,6 +164,21 @@ internal static partial class Program
             cap.QueueOwners(new() { owner }, room: false))
             throw new InvalidOperationException("Mod attempts exceeded quota or starved stock work");
         ExerciseObservers(game, scope, mod, foreign, mono);
+        var prediction = ModFixture(game, "RandomForeseer", AssemblyLoadContext.Default);
+        scope.Add(prediction);
+        var simulator = prediction.GetType("RandomForeseer.InCombat.Simulation.CombatPredictionSimulator", true);
+        var predicted = simulator.GetMethod("Predict", Declared);
+        patched.Add((prediction.ManifestModule, simulator.GetMethod("Patched", Declared).MetadataToken));
+        var first = new CombatJitPlan(game, patched, scope, startupBudget: 80, totalBudget: 128);
+        first.Discover(observers: new());
+        while (first.TryTake(out var work))
+        {
+            if (!work.Observer) continue;
+            if (work.Handle != predicted.MethodHandle || !CombatJitPlan.Compile(work.Handle))
+                throw new InvalidOperationException("First play compiled a patched method, initializer or same-named foreign type");
+        }
+        if (first.ModAttempts != (STS2Mobile.ManagedRuntime.IsMono ? 0 : 1) || first.BackgroundAttempted != first.StartupBudget)
+            throw new InvalidOperationException("First play escaped the CoreCLR-only quota or skipped a safe observer");
         if (!mono) return;
         var native = new CombatJitPlan(game, patched, scope);
         Join(native.EnqueueOwners(new() { owner }, room: false));

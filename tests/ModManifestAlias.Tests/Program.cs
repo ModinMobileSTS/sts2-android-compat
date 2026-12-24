@@ -200,8 +200,23 @@ internal static class Program
             Require(Directory.GetFiles(dir).Length == 4 && result.GetProperty("dll").GetProperty("file").GetString() == "MiXeD.Dll"
                 && result.GetProperty("pck").GetProperty("load").GetString() == "loaded" && result.GetProperty("extras")[1].GetProperty("file").GetString() == "EXTRA.pck"
                 && result.GetProperty("initializer").GetString() == "succeeded" && !result.GetProperty("degraded").GetBoolean(), "Resolved entries or initializer misreported");
+            List<string> Identity()
+            {
+                var stamps = new List<string>();
+                ModLoadEvidence.AppendFileIdentity(mod, stamps);
+                return stamps;
+            }
+            var before = Identity();
+            File.SetLastWriteTimeUtc(pack, File.GetLastWriteTimeUtc(pack).AddMinutes(-1));
+            var changed = Identity();
+            File.SetLastWriteTimeUtc(extra, File.GetLastWriteTimeUtc(extra).AddMinutes(-1));
+            Require(!before.SequenceEqual(changed) && !changed.SequenceEqual(Identity()),
+                "Changing a case-resolved or extra pack reused stale learning");
             manifest.extraPcks = manifest.extraDlls = Array.Empty<string>();
             result = Load(ModLoadState.None, true, false, true);
+            var withoutExtras = Identity();
+            File.SetLastWriteTimeUtc(extra, File.GetLastWriteTimeUtc(extra).AddMinutes(-1));
+            Require(withoutExtras.SequenceEqual(Identity()), "A previous load polluted the new MOD identity");
             Require(mod.state == ModLoadState.Loaded && result.GetProperty("registered").GetBoolean() && result.GetProperty("degraded").GetBoolean()
                 && result.GetProperty("initializerFailed").GetInt32() == 1 && result.GetProperty("initializerSucceeded").GetInt32() == 2,
                 "Registration concealed an initializer failure");

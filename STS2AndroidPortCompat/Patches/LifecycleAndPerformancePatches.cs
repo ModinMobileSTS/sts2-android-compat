@@ -1124,11 +1124,7 @@ public static class LifecycleAndPerformancePatches
             identity.Add(mod.manifest?.id);
             identity.Add(mod.manifest?.version);
             identity.Add(mod.path);
-            foreach (string extension in new[] { ".dll", ".pck", ".json" })
-            {
-                var file = new FileInfo(Path.Combine(mod.path, (mod.manifest?.id ?? "") + extension));
-                identity.Add(file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "missing");
-            }
+            ModLoadEvidence.AppendFileIdentity(mod, identity);
         }
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(identity))));
     }

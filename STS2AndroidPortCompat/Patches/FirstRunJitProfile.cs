@@ -400,11 +400,53 @@ internal sealed class FirstRunJitProfile
         if (method?.DeclaringType is not { } owner || _mods?.Contains(owner.Assembly) != true ||
             owner != method.ReflectedType || owner.IsGenericType || method.IsGenericMethod || IsState(owner) ||
             method.Name == nameof(IAsyncStateMachine.MoveNext) ||
-            (callback && (!method.IsStatic || typeof(MethodBase).IsAssignableFrom(method.ReturnType))) ||
+            (callback && !method.IsStatic) || typeof(MethodBase).IsAssignableFrom(method.ReturnType) ||
             !HasManagedBody(method)) yield break;
         yield return new(method, method);
         if (StateBody(method, ModState(method)) is { IsStatic: false, ContainsGenericParameters: false } body && HasManagedBody(body))
             yield return new(method, body);
+    }
+
+    // Event-driven first-use work is often not a Harmony callback. These are
+    // owners observed on the game thread at the first play, not tokens from a
+    // particular DLL. Resolve only these names in the loaded module.
+    internal static IEnumerable<MethodInfo> FirstPlayMethods(Module module)
+    {
+        string[] owners = module.Assembly.GetName().Name switch
+        {
+            "RandomForeseer" => [
+                "RandomForeseer.InCombat.Simulation.CombatPredictionSimulator",
+                "RandomForeseer.InCombat.Mirrors.HookMirrors",
+                "RandomForeseer.InCombat.Nodes.NCombatPredictionDamageIndicator",
+                "RandomForeseer.InCombat.Projection.CombatPredictionProjector",
+                "RandomForeseer.InCombat.Mirrors.Hooks.Damage.ModifyDamageMirrors",
+                "RandomForeseer.InCombat.Mirrors.Hooks.TurnEnd.AfterSideTurnEndMirrors",
+                "RandomForeseer.InCombat.Mirrors.Hooks.TurnEnd.BeforeSideTurnEndMirrors",
+                "RandomForeseer.InCombat.Mirrors.Hooks.Damage.AfterDamageReceivedMirrors",
+                "RandomForeseer.InCombat.Mirrors.Hooks.Damage.ModifyHpLostMirrors",
+                "RandomForeseer.InCombat.Simulation.CombatPredictionState",
+                "RandomForeseer.InCombat.UI.DamagePredictionHealthBarForecast",
+                "RandomForeseer.InCombat.UI.CombatPredictionDisplay",
+                "RandomForeseer.InCombat.UI.CombatPredictionOverlay"],
+            "KikiMAIster" => [
+                "KikiMAIster.Patches.BlockAlternatives", "KikiMAIster.Patches.BlockAlternatives+Arrows",
+                "KikiMAIster.Patches.BlockAndPowerPatches", "KikiMAIster.Patches.DamagePatches",
+                "KikiMAIster.Core.StatsEngine", "KikiMAIster.PlayLog"],
+            _ => Array.Empty<string>()
+        };
+        foreach (string name in owners)
+        {
+            MethodInfo[] methods;
+            try
+            {
+                var owner = module.GetType(name);
+                if (owner?.Module != module || owner.IsGenericType || IsState(owner)) continue;
+                methods = owner.GetMethods(Declared);
+            }
+            catch (Exception error) when (UnavailableObserver(error)) { continue; }
+            foreach (var method in methods)
+                if (!method.IsSpecialName) yield return method;
+        }
     }
 
     private bool IsModModel(Type owner)

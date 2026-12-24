@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text;
 using System.Text.Json;
@@ -21,6 +22,7 @@ namespace STS2Mobile.Patches;
 internal sealed class ModLoadEvidence : IDisposable
 {
     [ThreadStatic] private static ModLoadEvidence _current;
+    private static readonly ConditionalWeakTable<Mod, List<string>> AdditionalFiles = new();
     private readonly ModLoadEvidence _previous;
     private readonly Mod _mod;
     private readonly string _directory;
@@ -34,6 +36,7 @@ internal sealed class ModLoadEvidence : IDisposable
     internal ModLoadEvidence(Mod mod)
     {
         _mod = mod;
+        AdditionalFiles.Remove(mod);
         _directory = mod.path;
         _dll = new Entry(mod.manifest?.hasDll == true);
         _pck = new Entry(mod.manifest?.hasPck == true);
@@ -138,7 +141,31 @@ internal sealed class ModLoadEvidence : IDisposable
         file.Name = Path.GetFileName(path);
         // Preserve the game's IO decision and exception handling.
         file.Exists = io.FileExists(path);
+        if (file.Exists.Value && (extra || file.Resolution == "case_fallback"))
+            AdditionalFiles.GetOrCreateValue(scope._mod).Add(file.Name);
         return file.Exists.Value;
+    }
+
+    // Identity for asset, JIT and GLES learning. The nominal path can be
+    // missing even when the loader successfully opened a different spelling.
+    internal static void AppendFileIdentity(Mod mod, List<string> identity)
+    {
+        string id = mod.manifest?.id;
+        Stamp(id + ".dll");
+        Stamp(id + ".pck");
+        Stamp(id + ".json");
+        if (!AdditionalFiles.TryGetValue(mod, out var names)) return;
+        foreach (string name in names)
+        {
+            identity.Add(name);
+            Stamp(name);
+        }
+
+        void Stamp(string name)
+        {
+            var file = new FileInfo(Path.Combine(mod.path, name));
+            identity.Add(file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "missing");
+        }
     }
 
     private string Resolve(ref string path, string name, bool extra)

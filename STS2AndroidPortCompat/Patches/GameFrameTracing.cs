@@ -114,6 +114,17 @@ internal static class GameFrameTracing
         Observe(typeof(CombatRoom), "StartCombat", "combat.start");
         Observe(typeof(CombatManager), "SetUpCombat", "combat.setup");
         Observe(typeof(CombatManager), "SetupPlayerTurn", "combat.player_turn");
+        // Keep probes away from CanPlay, UpdateCard and UpdateVisuals: even a
+        // passive owner there can disable game or MOD optimizations.
+        if (PerformanceGameBuild.IsCompatible(game))
+        {
+            Observe(game.GetType("MegaCrit.Sts2.Core.Nodes.Combat.NPlayerHand"), "OnCombatStateChanged", "hand.refresh", nameof(BeginQuery));
+            Observe(game.GetType("MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState"), "HasEnoughResourcesFor", "combat.resources", nameof(BeginQuery));
+            var hook = game.GetType("MegaCrit.Sts2.Core.Hooks.Hook");
+            Observe(hook, "ShouldPlay", "combat.should_play", nameof(BeginQuery));
+            Observe(hook, "ModifyEnergyCostInCombat", "combat.energy", nameof(BeginQuery));
+            Observe(hook, "ModifyKeywordsInCombat", "combat.keywords", nameof(BeginQuery));
+        }
         Observe(typeof(CardModel), "OnPlayWrapper", "card.play", nameof(Card));
         Observe(game.GetType("MegaCrit.Sts2.Core.GameActions.ActionExecutor"), "ExecuteActions", "combat.actions");
         Observe(game.GetType("MegaCrit.Sts2.Core.Nodes.Orbs.NOrb"), "UpdateVisuals", "combat.orb");
@@ -156,13 +167,28 @@ internal static class GameFrameTracing
                     foreach (var id in patches.Owners) if (id != harmony.Id) return;
                 Phases[method] = phase;
                 harmony.Patch(method, prefix: new HarmonyMethod(typeof(GameFrameTracing), prefix),
-                    finalizer: new HarmonyMethod(typeof(GameFrameTracing), nameof(End)));
+                    finalizer: new HarmonyMethod(typeof(GameFrameTracing), prefix == nameof(BeginQuery) ? nameof(EndQuery) : nameof(End)));
             }
             catch (Exception error)
             {
                 PatchHelper.Log($"Frame trace probe unavailable ({phase}): {error.Message}");
             }
         }
+    }
+
+    private static void BeginQuery(MethodBase __originalMethod, out (FrameTrace.Scope Trace, long Start) __state)
+    {
+        __state = default;
+        if (FrameTrace.Active && Phases.TryGetValue(__originalMethod, out var phase))
+            __state = (FrameTrace.Measure(phase), FrameTrace.ThreadBytes());
+    }
+
+    private static void EndQuery((FrameTrace.Scope Trace, long Start) __state)
+    {
+        // Allocations include nested work, unlike exclusive_ns. Only format a
+        // detail for a large burst, not for each ordinary cost/keyword check.
+        long bytes = __state.Start == 0 ? 0 : FrameTrace.ThreadBytes() - __state.Start;
+        __state.Trace.Finish(bytes >= 65536 ? $"inclusive_bytes={bytes}" : null);
     }
 
     private static void Begin(MethodBase __originalMethod, out FrameTrace.Scope __state)

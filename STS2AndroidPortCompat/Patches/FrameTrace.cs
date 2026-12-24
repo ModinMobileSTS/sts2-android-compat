@@ -68,6 +68,13 @@ internal static class FrameTrace
         catch (Exception error) when (Missing(error)) { _coreClrUnavailable = true; }
     }
 
+    internal static long ThreadBytes()
+    {
+        if (_allocationsUnavailable) return 0;
+        try { return GC.GetAllocatedBytesForCurrentThread(); }
+        catch (Exception error) when (Missing(error)) { _allocationsUnavailable = true; return 0; }
+    }
+
     // A newer pack on an older launcher can still record scopes and context.
     internal static bool DrawUnavailable { get; private set; }
 
@@ -125,10 +132,12 @@ internal static class FrameTrace
             _detail = detail;
         }
 
-        public void Dispose()
+        public void Dispose() => Finish(_detail);
+
+        internal void Finish(string detail)
         {
             if (_token == 0 || _unavailable) return;
-            try { End(_token, _phase, _phase?.Length ?? 0, _detail, _detail?.Length ?? 0); }
+            try { End(_token, _phase, _phase?.Length ?? 0, detail, detail?.Length ?? 0); }
             catch (Exception error) when (Missing(error)) { _unavailable = true; }
         }
     }

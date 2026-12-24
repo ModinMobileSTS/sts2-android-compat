@@ -253,6 +253,9 @@ Current implementation (`STS2AndroidPortCompat`):
   picker can populate across frames and card rewards can warm blank displays.
   The game still owns selection, rerolls and upgrades. Unknown layouts and
   conflicting hooks retain the original behavior for the affected optimization.
+  On supported builds, combat and hand queries create fresh ordered results
+  with fewer intermediate allocations. Run and combat effects retain their
+  original checks, MOD subscribers and lazy ordering, including nested queries.
   Only shared stock paths can be learned. After
   model and menu initialization, CoreCLR and the paired Mono VM can prepare code
   without invoking game methods. Runtime-specific profiles rank game-thread misses

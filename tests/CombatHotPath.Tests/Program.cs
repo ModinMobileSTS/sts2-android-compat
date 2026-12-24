@@ -33,6 +33,8 @@ internal static class Program
         Console.WriteLine("PASS: modded and vanilla Spine visibility, per-owner conflicts and creature wake pairing.");
         if (args is ["--visibility-only"]) return 0;
 #endif
+        CombatQueriesTest.Run();
+        if (args is ["--queries-only"]) return 0;
         CheckGlesWarmupRecord();
         CheckShaderLearning();
         var harmony = new Harmony("sts2.pool-signal.strategy-test");
@@ -291,9 +293,9 @@ internal static class Program
         try
         {
             mod.Patch(move, postfix: observer);
-            Require(!CombatListenerSnapshots.TryInstall(harmony), "existing iterator owner must opt out");
+            Require(!CombatListenerSnapshots.TryInstall(harmony, true), "existing iterator owner must opt out");
             mod.UnpatchAll(mod.Id);
-            Require(CombatListenerSnapshots.TryInstall(harmony), "Iterator contract did not match");
+            Require(CombatListenerSnapshots.TryInstall(harmony, true), "Iterator contract did not match");
             Measure();
             long after = Measure();
             Require(after < before, "full enumerations still allocate the original snapshot and sizing lists");

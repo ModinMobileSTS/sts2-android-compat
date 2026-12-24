@@ -144,7 +144,7 @@ public static class LifecycleAndPerformancePatches
             }
             try
             {
-                if (CombatListenerSnapshots.TryInstall(harmony))
+                if (CombatListenerSnapshots.TryInstall(harmony, PreloadPolicy.Optimized && OS.GetName() == "Android"))
                     PatchHelper.Log("Combat listener snapshot reuse enabled.");
             }
             catch (Exception error)
@@ -180,6 +180,8 @@ public static class LifecycleAndPerformancePatches
             }
             if (PreloadPolicy.Optimized && OS.GetName() == "Android" && PerformanceGameBuild.IsCompatible(typeof(NGame).Assembly))
             {
+                Install(CombatListenerSnapshots.InstallRun);
+                Install(CombatQueryLists.Install);
                 Install(TextLayoutPatches.Install);
                 Install(BestiaryPatches.Install);
                 Install(LibraryGridPatches.Install);

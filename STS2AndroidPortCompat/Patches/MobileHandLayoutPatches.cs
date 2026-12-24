@@ -23,7 +23,13 @@ public static class MobileHandLayoutPatches
             if (Mathf.IsZeroApprox(yOffset))
                 return;
 
-            var activeHolders = __instance.GetType().GetProperty("ActiveHolders", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(__instance) as System.Collections.IEnumerable;
+            // The stock getters exist on every supported target. A MOD subclass
+            // can shadow either property, so retain runtime lookup for it.
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            var type = __instance.GetType();
+            var hand = type == typeof(NPlayerHand) ? (NPlayerHand)__instance : null;
+            var activeHolders = hand != null ? hand.ActiveHolders :
+                type.GetProperty("ActiveHolders", flags)?.GetValue(__instance) as System.Collections.IEnumerable;
             if (activeHolders == null)
                 return;
 
@@ -31,7 +37,10 @@ public static class MobileHandLayoutPatches
             {
                 if (item is not NHandCardHolder holder || !GodotObject.IsInstanceValid(holder) || !holder.Visible)
                     continue;
-                if (IsFocusedHolder(__instance, holder))
+                if (MobileTapPreviewPatches.IsPinned(holder))
+                    continue;
+                var focused = hand != null ? hand.FocusedHolder : type.GetProperty("FocusedHolder", flags)?.GetValue(__instance);
+                if (ReferenceEquals(focused, holder))
                     continue;
                 var target = holder.TargetPosition;
                 holder.SetTargetPosition(new Vector2(target.X, target.Y + yOffset));
@@ -41,14 +50,6 @@ public static class MobileHandLayoutPatches
         {
             PatchHelper.Log($"Mobile hand layout offset failed: {exception.Message}");
         }
-    }
-
-    private static bool IsFocusedHolder(object playerHand, NHandCardHolder holder)
-    {
-        if (MobileTapPreviewPatches.IsPinned(holder))
-            return true;
-        var focused = playerHand.GetType().GetProperty("FocusedHolder", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(playerHand);
-        return ReferenceEquals(focused, holder);
     }
 
     private static float GetAdditionalHandCardYOffset()

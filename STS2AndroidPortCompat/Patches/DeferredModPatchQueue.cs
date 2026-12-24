@@ -17,7 +17,8 @@ public static class DeferredModPatchQueue
 {
     private const string PatchLabel = "DeferredModPatchQueue";
     private static readonly object LockObject = new();
-    private static readonly List<DeferredPatch> Queue = new();
+    private static List<DeferredPatch> _queue = new();
+    private static Dictionary<Type, bool> _targetSafety = new();
 
     private static FieldInfo _processorHarmonyField;
     private static FieldInfo _processorOriginalField;
@@ -30,7 +31,6 @@ public static class DeferredModPatchQueue
 
     private static MethodInfo _patchClassProcessPatchJobMethod;
     private static FieldInfo _patchClassHarmonyField;
-    private static FieldInfo _patchClassContainerTypeField;
     private static FieldInfo _patchClassAuxiliaryMethodsField;
 
     private static bool _applied;
@@ -38,7 +38,6 @@ public static class DeferredModPatchQueue
     private static string _currentModId;
     private static bool _flushing;
     private static bool _flushCompleted;
-    private static int _nextOrder;
 
     public static void Apply(Harmony harmony)
     {
@@ -134,12 +133,9 @@ public static class DeferredModPatchQueue
                 Harmony = harmony,
                 HarmonyId = harmony.Id,
                 Original = factory,
-                PatchClassProcessor = __instance,
-                PatchClassName = factory.DeclaringType?.FullName,
-                ModId = CurrentModId(),
-                Reason = "target factory reads ModelDb content before essential initialization"
+                PatchClassProcessor = __instance
             };
-            Enqueue(ref patch);
+            if (!Enqueue(ref patch)) return true;
             __result = new List<MethodInfo>();
             PatchHelper.Log($"{PatchLabel}: deferred target factory #{patch.Order} {DescribeMethod(factory)} from {patch.HarmonyId} during {patch.ModId}.");
             return false;
@@ -211,10 +207,8 @@ public static class DeferredModPatchQueue
             if (!TryCreateDeferredPatch(__instance, out var deferredPatch))
                 return true;
 
-            Enqueue(ref deferredPatch);
+            if (!Enqueue(ref deferredPatch)) return true;
             __result = null;
-            PatchHelper.Log(
-                $"{PatchLabel}: deferred direct user-MOD patch #{deferredPatch.Order} for {DescribeMethod(deferredPatch.Original)} from {deferredPatch.HarmonyId} during {deferredPatch.ModId}; reason={deferredPatch.Reason}");
             return false;
         }
         catch (Exception exception)
@@ -241,10 +235,7 @@ public static class DeferredModPatchQueue
             if (!TryCreateDeferredPatchClassJob(__instance, __0, out var deferredPatch))
                 return true;
 
-            Enqueue(ref deferredPatch);
-            PatchHelper.Log(
-                $"{PatchLabel}: deferred PatchAll job #{deferredPatch.Order} for {DescribeMethod(deferredPatch.Original)} from {deferredPatch.HarmonyId} during {deferredPatch.ModId}; patch_class={deferredPatch.PatchClassName}; reason={deferredPatch.Reason}");
-            return false;
+            return !Enqueue(ref deferredPatch);
         }
         catch (Exception exception)
         {
@@ -253,12 +244,15 @@ public static class DeferredModPatchQueue
         }
     }
 
-    private static void Enqueue(ref DeferredPatch deferredPatch)
+    private static bool Enqueue(ref DeferredPatch deferredPatch)
     {
         lock (LockObject)
         {
-            deferredPatch.Order = _nextOrder++;
-            Queue.Add(deferredPatch);
+            if (_flushing || _flushCompleted || _modInitializationDepth == 0) return false;
+            deferredPatch.Order = _queue.Count;
+            deferredPatch.ModId = _currentModId;
+            _queue.Add(deferredPatch);
+            return true;
         }
     }
 
@@ -267,11 +261,14 @@ public static class DeferredModPatchQueue
         List<DeferredPatch> patches;
         lock (LockObject)
         {
-            if (_flushing)
+            if (_flushing || _flushCompleted)
                 return;
             _flushing = true;
-            patches = new List<DeferredPatch>(Queue);
-            Queue.Clear();
+            // Assignment of the order and append share one lock. Transfer the
+            // buffer to the single consumer; nothing else needs it after startup.
+            patches = _queue;
+            _queue = null;
+            _targetSafety = null;
         }
 
         try
@@ -279,29 +276,28 @@ public static class DeferredModPatchQueue
             if (patches.Count == 0)
             {
                 PatchHelper.Log($"{PatchLabel}: no deferred user-MOD patches to replay at {phase}.");
-                _flushCompleted = true;
                 return;
             }
 
             PatchHelper.Log($"{PatchLabel}: replaying {patches.Count} deferred user-MOD patch(es) at {phase}.");
-            patches.Sort((left, right) => left.Order.CompareTo(right.Order));
             var failedCount = 0;
-            foreach (var patch in patches)
+            for (int i = 0; i < patches.Count; ++i)
             {
-                if (!ReplayPatch(patch))
+                if (!ReplayPatch(patches[i]))
                     failedCount++;
+                patches[i] = default;
             }
 
             if (failedCount == 0)
                 PatchHelper.Log($"{PatchLabel}: replayed {patches.Count} deferred user-MOD patch(es) at {phase}.");
             else
                 PatchHelper.Log($"{PatchLabel}: replayed deferred user-MOD patches at {phase}; failed={failedCount}/{patches.Count}.");
-            _flushCompleted = true;
         }
         finally
         {
             lock (LockObject)
             {
+                _flushCompleted = true;
                 _flushing = false;
             }
         }
@@ -339,12 +335,12 @@ public static class DeferredModPatchQueue
         }
         catch (TargetInvocationException exception) when (exception.InnerException != null)
         {
-            PatchHelper.Log($"{PatchLabel}: failed to replay deferred patch #{patch.Order} for {DescribeMethod(patch.Original)} from {patch.HarmonyId}: {exception.InnerException}");
+            PatchHelper.Log($"{PatchLabel}: failed to replay deferred patch #{patch.Order} for {DescribeMethod(patch.Original)} from {patch.HarmonyId} during {patch.ModId}: {exception.InnerException}");
             return false;
         }
         catch (Exception exception)
         {
-            PatchHelper.Log($"{PatchLabel}: failed to replay deferred patch #{patch.Order} for {DescribeMethod(patch.Original)} from {patch.HarmonyId}: {exception}");
+            PatchHelper.Log($"{PatchLabel}: failed to replay deferred patch #{patch.Order} for {DescribeMethod(patch.Original)} from {patch.HarmonyId} during {patch.ModId}: {exception}");
             return false;
         }
     }
@@ -378,7 +374,7 @@ public static class DeferredModPatchQueue
             return false;
 
         var targetType = original.DeclaringType;
-        if (!ShouldDeferTarget(targetType, out var reason))
+        if (!ShouldDeferTarget(targetType))
             return false;
 
         var harmony = _processorHarmonyField.GetValue(processor) as Harmony;
@@ -408,9 +404,7 @@ public static class DeferredModPatchQueue
             Transpiler = transpiler,
             Finalizer = finalizer,
             InnerPrefix = innerPrefix,
-            InnerPostfix = innerPostfix,
-            ModId = CurrentModId(),
-            Reason = reason
+            InnerPostfix = innerPostfix
         };
         return true;
     }
@@ -430,14 +424,13 @@ public static class DeferredModPatchQueue
         if (original == null)
             return false;
 
-        if (!ShouldDeferTarget(original.DeclaringType, out var reason))
+        if (!ShouldDeferTarget(original.DeclaringType))
             return false;
 
         var harmony = _patchClassHarmonyField.GetValue(processor) as Harmony;
         if (harmony == null)
             return false;
 
-        var patchClass = _patchClassContainerTypeField?.GetValue(processor) as Type;
         deferredPatch = new DeferredPatch
         {
             Kind = DeferredPatchKind.PatchClassProcessorJob,
@@ -445,58 +438,39 @@ public static class DeferredModPatchQueue
             HarmonyId = harmony.Id ?? "<unknown>",
             Original = original,
             PatchClassProcessor = processor,
-            PatchClassJob = job,
-            PatchClassName = patchClass?.FullName ?? "<unknown>",
-            ModId = CurrentModId(),
-            Reason = reason
+            PatchClassJob = job
         };
         return true;
     }
 
-    private static bool ShouldDeferTarget(Type targetType, out string reason)
+    private static bool ShouldDeferTarget(Type targetType)
     {
-        reason = null;
-        if (targetType == null)
+        if (targetType == null || !IsSts2Assembly(targetType.Assembly)) return false;
+        // Only the declaring type's original metadata determines this decision.
+        // Never cache a job, target factory, owner list or factory output here.
+        lock (LockObject)
         {
-            reason = "target type is null";
-            return false;
+            if (_targetSafety == null) return false;
+            if (_targetSafety.TryGetValue(targetType, out bool known)) return known;
         }
-
-        if (!IsSts2Assembly(targetType.Assembly))
+        bool defer = RequiresModels(targetType);
+        lock (LockObject)
         {
-            reason = "target is not in sts2 assembly";
-            return false;
+            _targetSafety?.TryAdd(targetType, defer);
         }
+        return defer;
+    }
 
-        var rootType = GetRootDeclaringType(targetType);
-        if (!HasAnyTypeInitializer(targetType))
-        {
-            reason = $"target {targetType.FullName} has no static initializer";
-            return false;
-        }
-
-        if (typeof(AbstractModel).IsAssignableFrom(targetType))
-        {
-            reason = $"target {targetType.FullName} is a model with a static initializer before ModelDb.Init";
-            return true;
-        }
-
-        if (IsGodotUiOrNodeType(targetType) || IsGodotUiOrNodeType(rootType))
-        {
-            reason = $"target {targetType.FullName} is an STS2 Godot/UI type with a static initializer";
-            return true;
-        }
-
+    private static bool RequiresModels(Type targetType)
+    {
+        if (!HasAnyTypeInitializer(targetType)) return false;
+        if (typeof(AbstractModel).IsAssignableFrom(targetType) || IsGodotUiOrNodeType(targetType)
+            || IsGodotUiOrNodeType(GetRootDeclaringType(targetType))) return true;
         var visited = new HashSet<MethodBase>();
         for (var type = targetType; type != null; type = type.DeclaringType)
         {
-            if (!ReadsModelContent(type.TypeInitializer, targetType.Assembly, visited))
-                continue;
-            reason = $"target {targetType.FullName} has static initialization that reads ModelDb content or consumes a model pool";
-            return true;
+            if (ReadsModelContent(type.TypeInitializer, targetType.Assembly, visited)) return true;
         }
-
-        reason = $"target {targetType.FullName} has no early-unsafe model/UI/Godot or model-content initialization";
         return false;
     }
 
@@ -549,6 +523,7 @@ public static class DeferredModPatchQueue
 
     private static bool IsSts2Assembly(Assembly assembly)
     {
+        if (assembly == typeof(ModelDb).Assembly) return true;
         try
         {
             return string.Equals(assembly?.GetName().Name, "sts2", StringComparison.OrdinalIgnoreCase);
@@ -556,14 +531,6 @@ public static class DeferredModPatchQueue
         catch
         {
             return false;
-        }
-    }
-
-    private static string CurrentModId()
-    {
-        lock (LockObject)
-        {
-            return _currentModId ?? "<unknown>";
         }
     }
 
@@ -594,7 +561,6 @@ public static class DeferredModPatchQueue
             ?? throw new MissingMethodException(typeof(PatchClassProcessor).FullName, "ProcessPatchJob");
         _patchClassHarmonyField = typeof(PatchClassProcessor).GetField("instance", flags)
             ?? throw new MissingFieldException(typeof(PatchClassProcessor).FullName, "instance");
-        _patchClassContainerTypeField = typeof(PatchClassProcessor).GetField("containerType", flags);
         _patchClassAuxiliaryMethodsField = typeof(PatchClassProcessor).GetField("auxilaryMethods", flags)
             ?? throw new MissingFieldException(typeof(PatchClassProcessor).FullName, "auxilaryMethods");
     }
@@ -647,8 +613,6 @@ public static class DeferredModPatchQueue
         public HarmonyMethod InnerPostfix;
         public PatchClassProcessor PatchClassProcessor;
         public object PatchClassJob;
-        public string PatchClassName;
         public string ModId;
-        public string Reason;
     }
 }

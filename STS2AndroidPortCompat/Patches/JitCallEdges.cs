@@ -94,6 +94,28 @@ internal sealed class JitCallEdges(Assembly game)
             _body = source.GetMethodBody()?.GetILAsByteArray();
         }
 
+        // An observer often forwards to an event dispatcher or a local lambda.
+        // Only same-module MethodDefs: no MemberRef resolution into dependencies,
+        // generic specialization, or search of the rest of the MOD assembly.
+        internal bool NextObserver(out MethodInfo call)
+        {
+            ReadOnlySpan<byte> il = _body.AsSpan(_at);
+            while (JitMethodTokens.TryRead(ref il, out int token))
+            {
+                if (token >> 24 != 0x06) continue;
+                try
+                {
+                    if (_module.ResolveMethod(token) is not MethodInfo method || method.Module != _module) continue;
+                    _at = _body.Length - il.Length;
+                    call = method;
+                    return true;
+                }
+                catch (Exception error) when (Unsupported(error)) { }
+            }
+            call = null;
+            return false;
+        }
+
         internal bool Next(out MethodBase call)
         {
             ReadOnlySpan<byte> il = _body.AsSpan(_at);
@@ -123,6 +145,12 @@ internal sealed class JitCallEdges(Assembly game)
             call = null;
             return false;
         }
+    }
+
+    internal static IEnumerable<MethodInfo> ObserverCalls(Candidate root)
+    {
+        var calls = new Calls(root.Target);
+        while (calls.NextObserver(out var method)) yield return method;
     }
 
     private static bool StockSignature(Type type, Module stock)

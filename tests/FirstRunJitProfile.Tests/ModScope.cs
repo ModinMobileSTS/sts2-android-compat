@@ -70,6 +70,30 @@ internal static partial class Program
         StateMachine("Async", typeof(IAsyncStateMachine), typeof(AsyncStateMachineAttribute));
         StateMachine("Iterator", typeof(IEnumerator), typeof(IteratorStateMachineAttribute));
         owner.CreateType();
+
+        // Not a model: reachable only as an installed combat callback. A
+        // dispatcher, its sibling and its own callee have different scopes.
+        var hooks = module.DefineType("Example.Observers", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+        FailIfInvoked(hooks.DefineTypeInitializer().GetILGenerator());
+        MethodBuilder Hook(string method, Type result = null) => hooks.DefineMethod(method,
+            MethodAttributes.Static | MethodAttributes.Public, result ?? typeof(void), Type.EmptyTypes);
+        var second = Hook("SecondHop");
+        FailIfInvoked(second.GetILGenerator());
+        var direct = Hook("Dispatch");
+        direct.GetILGenerator().Emit(OpCodes.Call, second);
+        direct.GetILGenerator().Emit(OpCodes.Ret);
+        var patched = Hook("Patched");
+        FailIfInvoked(patched.GetILGenerator());
+        var callback = Hook("Postfix");
+        callback.SetCustomAttribute(ctor, new byte[] { 1, 0, 0, 0 });
+        var il = callback.GetILGenerator();
+        il.Emit(OpCodes.Call, direct);
+        il.Emit(OpCodes.Call, patched);
+        il.Emit(OpCodes.Call, typeof(GC).GetMethod(nameof(GC.Collect), Type.EmptyTypes));
+        il.Emit(OpCodes.Ret);
+        FailIfInvoked(Hook("Unused").GetILGenerator());
+        FailIfInvoked(Hook("Factory", typeof(MethodInfo)).GetILGenerator());
+        hooks.CreateType();
         using var bytes = new MemoryStream();
         builder.Save(bytes);
         bytes.Position = 0;
@@ -134,10 +158,63 @@ internal static partial class Program
             !taken.Contains(stock.GetMethod("OnPlay", Declared).MethodHandle) || cap.BackgroundAttempted > cap.TotalBudget ||
             cap.QueueOwners(new() { owner }, room: false))
             throw new InvalidOperationException("Mod attempts exceeded quota or starved stock work");
+        ExerciseObservers(game, scope, mod, foreign, mono);
         if (!mono) return;
         var native = new CombatJitPlan(game, patched, scope);
         Join(native.EnqueueOwners(new() { owner }, room: false));
         if (native.BackgroundCompiled != expected.Count || native.ModAttempts != expected.Count)
             throw new InvalidOperationException("Paired VM failed to compile approved mod methods");
+    }
+
+    private static void ExerciseObservers(Assembly game, JitModScope scope, Assembly mod, Assembly foreign, bool mono)
+    {
+        MethodInfo Hook(string name) => mod.GetType("Example.Observers", true).GetMethod(name, Declared);
+        var power = mod.GetType("Example.ModPower", true);
+        MethodInfo Method(string name) => power.GetMethod(name, Declared);
+        MethodInfo Body(string name) => power.GetNestedType(name + "State", BindingFlags.NonPublic).GetMethod("MoveNext", Declared);
+        var attack = game.GetType(Core + "Hooks.Hook", true).GetMethod("BeforeAttack", Declared);
+        var cold = game.GetType(Core + "Models.Cards.Bash", true).GetMethod("OnPlay", Declared);
+        if (!FirstRunJitProfile.CombatObserverTarget(attack, game.ManifestModule) ||
+            FirstRunJitProfile.CombatObserverTarget(cold, game.ManifestModule) ||
+            FirstRunJitProfile.CombatObserverTarget(attack, mod.ManifestModule))
+            throw new InvalidOperationException("Observer snapshot did not stay on the current game's shared combat targets");
+        var veto = new HashSet<(Module, int)> {
+            (attack.Module, attack.MetadataToken), (mod.ManifestModule, Hook("Patched").MetadataToken),
+            (mod.ManifestModule, Body("Iterator").MetadataToken), (foreign.ManifestModule, Hook("Dispatch").MetadataToken) };
+        var callbacks = new[] { Hook("Postfix"), Hook("Factory"), Method("Async"), Method("Iterator"),
+            Method("NativeEntry"), Method("Open"), Method("Imported"), Method("Locked"), Body("Iterator"),
+            foreign.GetType("Example.Observers", true).GetMethod("Postfix", Declared) }
+            .Select(m => (m.Module.ModuleVersionId, m.MetadataToken)).ToHashSet();
+        callbacks.Add((mod.ManifestModule.ModuleVersionId, 0x0600ffff));
+        callbacks.Add((mod.ManifestModule.ModuleVersionId, power.MetadataToken));
+        var plan = new CombatJitPlan(game, veto, scope, startupBudget: 128, totalBudget: 256);
+        plan.Discover(observers: callbacks);
+        var expected = new[] { Hook("Postfix"), Hook("Dispatch"), Method("Async"), Body("Async"), Method("Iterator") };
+        var prepared = new HashSet<RuntimeMethodHandle>();
+        var external = typeof(GC).GetMethod(nameof(GC.Collect), Type.EmptyTypes).MethodHandle;
+        while (plan.TryTake(out var work))
+        {
+            if (work.Handle == attack.MethodHandle || work.Handle == external)
+                throw new InvalidOperationException("Prepared a patched game hook or followed an external callback dependency");
+            if (!work.Observer) continue;
+            if (!prepared.Add(work.Handle) || (!STS2Mobile.ManagedRuntime.IsMono || mono) && !CombatJitPlan.Compile(work.Handle))
+                throw new InvalidOperationException("Duplicate observer or failed observer preparation");
+        }
+        if (!prepared.SetEquals(expected.Select(m => m.MethodHandle)) || plan.ModAttempts != expected.Length ||
+            plan.StartupAttempts != plan.StartupBudget || plan.BackgroundAttempted != plan.StartupBudget)
+            throw new InvalidOperationException("Missing callback, dispatcher or continuation; unsafe observer expansion or incorrect charging");
+
+        veto.Add((mod.ManifestModule, Hook("Postfix").MetadataToken));
+        veto.Add((mod.ManifestModule, Method("Async").MetadataToken));
+        var guarded = new CombatJitPlan(game, veto, scope, startupBudget: 128, totalBudget: 256);
+        guarded.Discover(observers: callbacks);
+        while (guarded.TryTake(out var work))
+            if (work.Observer && work.Handle != Method("Iterator").MethodHandle)
+                throw new InvalidOperationException("A patched observer leaked its continuation or dispatch helper");
+        var limited = new CombatJitPlan(game, new(), scope, startupBudget: 32, totalBudget: 64);
+        limited.Discover(observers: callbacks);
+        while (limited.TryTake(out _)) { }
+        if (limited.ModAttempts != 2 || limited.StartupAttempts != limited.StartupBudget)
+            throw new InvalidOperationException("Observers displaced the stock startup quota");
     }
 }

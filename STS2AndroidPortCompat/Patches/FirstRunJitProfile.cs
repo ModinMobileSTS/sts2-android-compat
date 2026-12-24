@@ -23,6 +23,19 @@ internal sealed class JitModScope
     }
 
     internal bool Contains(Assembly assembly) => _assemblies.Contains(assembly);
+
+    internal Dictionary<Guid, Module> ObserverModules()
+    {
+        var modules = new Dictionary<Guid, Module>(_assemblies.Count);
+        foreach (var assembly in _assemblies)
+        {
+            var module = assembly.ManifestModule;
+            var id = module.ModuleVersionId;
+            // Harmony's serialized key does not identify a load context.
+            if (!modules.TryAdd(id, module)) modules[id] = null;
+        }
+        return modules;
+    }
 }
 
 internal sealed class FirstRunJitProfile
@@ -188,6 +201,8 @@ internal sealed class FirstRunJitProfile
         return path.StartsWith("Nodes.Screens.GameOverScreen", StringComparison.Ordinal) || type.Name is
             "NHitSparkVfx" or "NDamageNumVfx" or "NBigSlashVfx" or "NFireBurstVfx" or "NShivThrowVfx" or
             "NPlayerTurnBanner" or "NCombatStartBanner" or "NEnemyTurnBanner" or "NBlockVfx" or
+            "NCardHolderHitbox" or "NCardHighlight" or "NSpriteAnimator" or "NBlockSparkVfx" or
+            "NCardFlyVfx" or "NCardTrail" or "NEndTurnButton" or "NCardPlayQueue" or "NHealthBar" or
             "NGame" or "NRun" or "NGlobalUi" or "NTopBar" or "NActBanner" or "NMainMenu" or
             "NSingleplayerSubmenu" or "NCharacterSelectScreen" or "NCombatUi" or "NCard" or "NCardGrid" or
             "NCardHolder" or "NHandCardHolder" or "NGridCardHolder" or "NCardPlay" or "NMouseCardPlay" or "NControllerCardPlay" or
@@ -206,11 +221,42 @@ internal sealed class FirstRunJitProfile
 
     // These owners participate in the first hand, attack or turn regardless of
     // character. Expand their actual call sites, not every method of every card.
-    internal static bool FirstTurn(MethodBase entry) => entry.DeclaringType.Name is
+    internal static bool FirstTurn(MethodBase entry) => FirstTurnOwner(entry.DeclaringType);
+
+    private static bool FirstTurnOwner(Type owner) => owner.Name is
         "ActionExecutor" or "PlayCardAction" or "CardModel" or "CardPileCmd" or "CardCmd" or
         "AttackCommand" or "DamageCmd" or "CreatureCmd" or "Creature" or "CombatManager" or
         "CombatState" or "NPlayerHand" or "NCardPlay" or "NMouseCardPlay" or "NCard" or
-        "NHandCardHolder" or "NCreature" or "NHitSparkVfx" or "NDamageNumVfx" or "Hook";
+        "NHandCardHolder" or "NCreature" or "NHitSparkVfx" or "NDamageNumVfx" or "Hook" or
+        // First draw, block, discard and enemy turn run these through Godot,
+        // not necessarily through an IL call on a stock first-turn owner.
+        "NCardHolderHitbox" or "NCardHighlight" or "NSpriteAnimator" or "NBlockSparkVfx" or
+        "NCardFlyVfx" or "NCardTrail" or "NEnemyTurnBanner" or "NEndTurnButton" or "NCardPlayQueue";
+
+    internal static bool CombatObserverTarget(MethodBase method, Module game)
+    {
+        Type owner = method.DeclaringType;
+        if (!IsGameplayType(owner, game) || method.IsSpecialName) return false;
+        ReadOnlySpan<char> name = method.Name;
+        if (name is nameof(IAsyncStateMachine.MoveNext) && IsState(owner))
+        {
+            // A patch can observe the generated body rather than its factory.
+            // A name is only a selection hint; never use it to resolve a token.
+            name = owner.Name;
+            int end = name.IndexOf('>');
+            if (end <= 1 || name[0] != '<') return false;
+            name = name[1..end];
+            owner = owner.DeclaringType;
+        }
+        if (owner == null || owner.IsNested) return false;
+        if (owner.FullName == Core + "Hooks.Hook")
+            return name is "BeforeCombatStart" or "AfterCreatureAddedToCombat" or "BeforeHandDraw" or
+                "AfterCardDrawn" or "AfterCardChangedPiles" or "AfterCardDiscarded" or "BeforeCardPlayed" or
+                "AfterCardPlayed" or "BeforeAttack" or "AfterAttack" or "AfterDamageGiven" or "AfterDamageReceived" or
+                "BeforeBlockGained" or "AfterBlockGained" or "AfterBlockCleared" or "AfterCurrentHpChanged" or
+                "AfterSideTurnStart" or "AfterSideTurnEnd" or "AfterEnergyReset" or "AfterEnergySpent";
+        return FirstTurnOwner(owner) || owner.Name is "NCombatUi" or "NCombatRoom" or "NHealthBar" or "NCardHolder";
+    }
 
     // Only stock selectors and the few asynchronous producers that actually
     // push them. In particular, never invoke reward generation to prepare UI.
@@ -318,7 +364,8 @@ internal sealed class FirstRunJitProfile
             if (method.ContainsGenericParameters || method.Name == nameof(IAsyncStateMachine.MoveNext)) continue;
             if (startup)
             {
-                if (IsDispatcher(method) && method.Name is not ("InvokeGodotClassMethod" or "GetGodotClassPropertyValue" or "SetGodotClassPropertyValue")) continue;
+                if (IsDispatcher(method) && method.Name is not ("InvokeGodotClassMethod" or "GetGodotClassPropertyValue" or "SetGodotClassPropertyValue") &&
+                    !(FirstTurnOwner(owner) && method.Name is "HasGodotClassMethod" or "RaiseGodotClassSignalCallbacks")) continue;
                 if (owner.Name == "MegaCritSerializerContext" && !method.Name.Contains("RunHistory", StringComparison.Ordinal) &&
                     !method.Name.Contains("SerializableRun", StringComparison.Ordinal) && method.Name != "GetTypeInfo") continue;
             }
@@ -340,6 +387,24 @@ internal sealed class FirstRunJitProfile
             foreach (var argument in type.GetGenericArguments())
                 if (!StableType(argument)) return false;
         return true;
+    }
+
+    internal static bool UnavailableObserver(Exception error) => error is ArgumentException or InvalidOperationException or
+        BadImageFormatException or TypeLoadException or MissingMemberException or NotSupportedException or
+        CustomAttributeFormatException or AmbiguousMatchException or System.IO.FileNotFoundException or System.IO.FileLoadException;
+
+    // A Harmony factory can be registered instead of the real callback. Never
+    // follow it, a runtime-generated wrapper, an open generic or an orphan state.
+    internal IEnumerable<Candidate> ObserverMethods(MethodInfo method, bool callback)
+    {
+        if (method?.DeclaringType is not { } owner || _mods?.Contains(owner.Assembly) != true ||
+            owner != method.ReflectedType || owner.IsGenericType || method.IsGenericMethod || IsState(owner) ||
+            method.Name == nameof(IAsyncStateMachine.MoveNext) ||
+            (callback && (!method.IsStatic || typeof(MethodBase).IsAssignableFrom(method.ReturnType))) ||
+            !HasManagedBody(method)) yield break;
+        yield return new(method, method);
+        if (StateBody(method, ModState(method)) is { IsStatic: false, ContainsGenericParameters: false } body && HasManagedBody(body))
+            yield return new(method, body);
     }
 
     private bool IsModModel(Type owner)

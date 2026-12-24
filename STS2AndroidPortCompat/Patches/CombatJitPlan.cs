@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace STS2Mobile.Patches;
 
-// Only Type snapshots cross the selection boundary. The workers use CLR
+// Only metadata snapshots cross the selection boundary. The workers use CLR
 // metadata and the VM's method preparation API, never Godot or Harmony.
 internal sealed class CombatJitPlan
 {
@@ -23,7 +23,7 @@ internal sealed class CombatJitPlan
     private const int AsyncReplayBudget = 384;
     internal const int PoolBudget = 500;
     internal const int RoomBudget = 200;
-    internal readonly record struct Work(int Token, RuntimeMethodHandle Handle);
+    internal readonly record struct Work(RuntimeMethodHandle Handle, int Token, bool Observer = false);
 
     // Fill from both ends so even a large stock pool cannot hide the selected
     // mod character. Mods go first but can use at most half of this batch.
@@ -50,7 +50,7 @@ internal sealed class CombatJitPlan
     private HashSet<(Module, int)> _patched;
     private bool _selecting;
     private int _workers, _compiled, _attempted, _startupAttempts, _modAttempts;
-    private int _learned, _dispatchers, _startupEdges;
+    private int _learned, _dispatchers, _startupEdges, _observers, _observerEdges;
 
     internal CombatJitPlan(Assembly game, HashSet<(Module, int)> patched, JitModScope mods = null,
         int startupBudget = DefaultStartupBudget, int totalBudget = DefaultTotalBudget)
@@ -77,7 +77,7 @@ internal sealed class CombatJitPlan
     internal int BackgroundAttempted => Volatile.Read(ref _attempted);
     internal bool Exhausted => BackgroundAttempted >= TotalBudget;
     internal int ScannedOwners { get { lock (_gate) return _scanned.Count; } }
-    internal string Coverage => $"dispatchers={_dispatchers} learned={_learned} edges={_startupEdges} patched={Patched}";
+    internal string Coverage => $"dispatchers={_dispatchers} learned={_learned} edges={_startupEdges} patched={Patched} observers={_observers} observer_edges={_observerEdges}";
     // Attempts include the last jobs *before* they publish code. Awaiting an
     // empty queue or Exhausted here would leak the slowest job into gameplay.
     internal bool Busy => Volatile.Read(ref _workers) != 0;
@@ -133,7 +133,7 @@ internal sealed class CombatJitPlan
 
     // Startup discovery finishes before publication. A MethodDef token never
     // identifies a closed generic method or the type argument of a node pool.
-    internal void Discover(LearnedJitProfile learned = null)
+    internal void Discover(LearnedJitProfile learned = null, HashSet<(Guid, int)> observers = null)
     {
         var seen = new HashSet<RuntimeMethodHandle>();
         var roots = new List<FirstRunJitProfile.Candidate>();
@@ -169,7 +169,7 @@ internal sealed class CombatJitPlan
                 else secondary.Add(item);
             }
             if (FirstRunJitProfile.IsDispatcher(target)) _dispatchers++;
-            _startup.Enqueue(new(target.MetadataToken, target.MethodHandle),
+            _startup.Enqueue(new(target.MethodHandle, target.MetadataToken),
                 (cost > 0 ? -cost : replay || opensSelection ? 1 : FirstRunJitProfile.Priority(item.Entry), Count++));
         }
         learned?.FinishRanking();
@@ -184,6 +184,7 @@ internal sealed class CombatJitPlan
         foreach (var root in roots) ExpandRoot(root);
         if (_startupEdges < allowance)
             foreach (var root in secondary) ExpandRoot(root);
+        if (_mods != null && observers?.Count > 0) AddObservers(observers, seen);
         if (overlay) AddReplay(learned, seen);
 
         void ExpandRoot(FirstRunJitProfile.Candidate root)
@@ -195,9 +196,59 @@ internal sealed class CombatJitPlan
                 if (target.Module == _game.ManifestModule && target.DeclaringType.Namespace?.StartsWith(
                     "MegaCrit.Sts2.Core.Models.", StringComparison.Ordinal) == true) continue;
                 if (PatchedEntry(edge) || !seen.Add(target.MethodHandle)) continue;
-                _startup.Enqueue(new(target.MetadataToken, target.MethodHandle), (1, Count++));
+                _startup.Enqueue(new(target.MethodHandle, target.MetadataToken), (1, Count++));
                 if (++_startupEdges == limit) break;
             }
+        }
+    }
+
+    // Use a bounded share of existing startup and MOD quotas. Prefer actual
+    // installed callbacks and their continuations to their direct callees.
+    private void AddObservers(HashSet<(Guid, int)> callbacks, HashSet<RuntimeMethodHandle> seen)
+    {
+        int remaining = Math.Min(StartupBudget / 16, ModBudget / 4);
+        var modules = _mods.ObserverModules();
+        var roots = new List<FirstRunJitProfile.Candidate>();
+        foreach (var (id, token) in callbacks)
+        {
+            if (remaining == 0) return;
+            if (token >> 24 != 0x06 || !modules.TryGetValue(id, out var module) || module == null) continue;
+            try
+            {
+                if (module.ResolveMethod(token) is MethodInfo callback && callback.Module == module) Add(callback, true);
+            }
+            catch (Exception error) when (FirstRunJitProfile.UnavailableObserver(error)) { }
+        }
+        foreach (var root in roots)
+        {
+            if (remaining == 0) return;
+            try
+            {
+                foreach (var method in JitCallEdges.ObserverCalls(root))
+                {
+                    Add(method, false);
+                    if (remaining == 0) return;
+                }
+            }
+            catch (Exception error) when (FirstRunJitProfile.UnavailableObserver(error)) { }
+        }
+
+        void Add(MethodInfo method, bool callback)
+        {
+            try
+            {
+                foreach (var item in _profile.ObserverMethods(method, callback))
+                {
+                    if (PatchedEntry(item)) { Patched++; continue; }
+                    var target = item.Target;
+                    if (!seen.Add(target.MethodHandle)) continue;
+                    if (callback) { roots.Add(item); _observers++; }
+                    else _observerEdges++;
+                    _startup.Enqueue(new(target.MethodHandle, target.MetadataToken, Observer: true), (0, Count++));
+                    if (--remaining == 0) return;
+                }
+            }
+            catch (Exception error) when (FirstRunJitProfile.UnavailableObserver(error)) { }
         }
     }
 
@@ -232,7 +283,7 @@ internal sealed class CombatJitPlan
             if (!promoted.Add(handle)) return false;
             // An existing job may be outside the cutoff. Its later, lower-ranked
             // queue entry is free: ClaimLocked charges only the first handle.
-            _startup.Enqueue(new(method.MetadataToken, handle), (-rank, promoted.Count));
+            _startup.Enqueue(new(handle, method.MetadataToken), (-rank, promoted.Count));
             if (catalogue.Add(handle)) Count++;
             return true;
         }
@@ -241,7 +292,7 @@ internal sealed class CombatJitPlan
     internal bool EnqueueCompat(MethodInfo method)
     {
         if (IsPatched(method) || method.ContainsGenericParameters || !FirstRunJitProfile.HasManagedBody(method)) return false;
-        _startup.Enqueue(new(method.MetadataToken, method.MethodHandle), (0, Count++));
+        _startup.Enqueue(new(method.MethodHandle, method.MetadataToken), (0, Count++));
         return true;
     }
 
@@ -260,13 +311,13 @@ internal sealed class CombatJitPlan
             // _selecting gives this worker exclusive access to the claimed set
             // while expanding. Cached edges must not eat a truncated tail.
             if (!_claimed.Contains(target.MethodHandle) && seen.Add(target.MethodHandle))
-                (action ? jobs : other).Enqueue(new(target.MetadataToken, target.MethodHandle));
+                (action ? jobs : other).Enqueue(new(target.MethodHandle, target.MetadataToken));
             if (action && owner.Assembly == _game)
             {
                 foreach (var edge in _edges.From(item))
                 {
                     if (PatchedEntry(edge) || _claimed.Contains(edge.Target.MethodHandle) || !seen.Add(edge.Target.MethodHandle)) continue;
-                    jobs.Enqueue(new(edge.Target.MetadataToken, edge.Target.MethodHandle));
+                    jobs.Enqueue(new(edge.Target.MethodHandle, edge.Target.MetadataToken));
                     if (jobs.Count >= limit) break;
                 }
             }
@@ -318,7 +369,8 @@ internal sealed class CombatJitPlan
                     (priority.Rank <= 0 || _pools.Count == 0))
                 {
                     job = _startup.Dequeue();
-                    if (!ClaimLocked(job)) continue;
+                    if (job.Observer && _modAttempts == ModBudget || !ClaimLocked(job)) continue;
+                    if (job.Observer) _modAttempts++;
                     if (++_startupAttempts == StartupBudget || _startup.Count == 0)
                     {
                         _startup.Clear();

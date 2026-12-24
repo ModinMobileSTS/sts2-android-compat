@@ -59,18 +59,39 @@ internal static class FirstRunCodeWarmup
         return mods;
     }
 
-    private static HashSet<(Module, int)> PatchedTokens(Assembly game, JitModScope mods)
+    private static HashSet<(Module, int)> PatchedTokens(Assembly game, JitModScope mods, HashSet<(Guid, int)> observers)
     {
         var patched = new HashSet<(Module, int)>();
+        // PatchMethod on deserialized Harmony patches may search every loaded
+        // assembly in parallel. Read the stored identity instead and resolve it
+        // only against the loaded MOD whitelist. Unknown layouts opt out.
+        var guid = typeof(HarmonyLib.Patch).GetField("moduleGUID", InstanceField);
+        var token = typeof(HarmonyLib.Patch).GetField("methodToken", InstanceField);
+        bool supported = guid?.FieldType == typeof(string) && token?.FieldType == typeof(int);
         foreach (var method in Harmony.GetAllPatchedMethods())
         {
             var module = method.Module;
             if (module.Assembly != game && module.Assembly != typeof(object).Assembly && module.Assembly != typeof(FirstRunCodeWarmup).Assembly &&
                 !mods.Contains(module.Assembly)) continue;
-            if (method.DeclaringType != null && Harmony.GetPatchInfo(method)?.Owners.Count > 0)
-                patched.Add((module, method.MetadataToken));
+            if (method.DeclaringType == null || Harmony.GetPatchInfo(method) is not { Owners.Count: > 0 } patches) continue;
+            patched.Add((module, method.MetadataToken));
+            if (!supported || !FirstRunJitProfile.CombatObserverTarget(method, game.ManifestModule)) continue;
+            // Only installed runtime callbacks. Never ask Harmony to invoke a
+            // patch factory or enumerate the declaring type of a patch.
+            Snapshot(patches.Prefixes);
+            Snapshot(patches.Postfixes);
         }
         return patched;
+
+        void Snapshot(IReadOnlyList<HarmonyLib.Patch> callbacks)
+        {
+            for (int i = 0; i < callbacks.Count; i++)
+            {
+                var patch = callbacks[i];
+                if (Guid.TryParse(guid.GetValue(patch) as string, out var id) && id != Guid.Empty)
+                    observers.Add((id, (int)token.GetValue(patch)));
+            }
+        }
     }
 
     internal static async Task StartAsync(AndroidStartupLoadingScreen screen, Func<string> contentContext)
@@ -89,7 +110,8 @@ internal static class FirstRunCodeWarmup
         {
             // Harmony ownership and all game/scene access stay on this thread.
             var mods = LoadedMods();
-            var patched = PatchedTokens(assembly, mods);
+            var observers = new HashSet<(Guid, int)>();
+            var patched = PatchedTokens(assembly, mods, observers);
             if (PreloadPolicy.LearningEnabled)
             {
                 try
@@ -112,7 +134,7 @@ internal static class FirstRunCodeWarmup
             {
                 var result = ManagedRuntime.IsMono ? new CombatJitPlan(assembly, patched, mods)
                     : new CombatJitPlan(assembly, patched, mods, CombatJitPlan.CoreStartupBudget, CombatJitPlan.CoreTotalBudget);
-                result.Discover(profile);
+                result.Discover(profile, observers);
                 return result;
             });
             if (plan.Count == 0) return;

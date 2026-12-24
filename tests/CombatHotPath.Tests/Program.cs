@@ -27,6 +27,13 @@ internal static class Program
         Assembly sts2 = typeof(NodePool).Assembly;
         if (!PerformanceGameBuild.IsCompatible(sts2))
             throw new InvalidOperationException($"Unknown sts2 MVID: {sts2.ManifestModule.ModuleVersionId}.");
+        if (args is ["--gles-only"])
+        {
+            CheckGlesWarmupRecord();
+            CheckShaderLearning();
+            Console.WriteLine("PASS: GLES pack isolation, shader learning and cache receipt validation.");
+            return 0;
+        }
         if (args is ["--ritsu", var runtime, var references])
         {
             RitsuHookFilterTest.Run(runtime, references);
@@ -135,19 +142,25 @@ internal static class Program
             string particle = $"P:{key}:0:sts2-ppm:2097152";
             string canvas = $"C:{key}:17:res://shaders/common.gdshader";
             var profile = new GlesShaderProfile(file, "driver-A");
-            Require(!profile.Record([$"C:{key}:0:sts2-ppm:7", $"P:{key}:0:sts2-ppm:-1", $"P:{key}:0:res://shaders/vfx/particles_floor_collision.gdshader",
+            bool Record(string[] batch) => profile.RecordAsync(batch, default).GetAwaiter().GetResult();
+            Require(!Record([$"C:{key}:0:sts2-ppm:7", $"P:{key}:0:sts2-ppm:-1", $"P:{key}:0:res://shaders/vfx/particles_floor_collision.gdshader",
                 $"C:{key}:0:res://shaders/../mods/test.gdshader", $"C:{key}:0:res://shaders/debug/test.gdshader", $"C:{key}:0:res://mods/test.gdshader",
                 $"P:{key}:0:res://shaders/foo.tscn", $"P:{key}:-2:sts2-ppm:42", "bad"]), "Unsafe shader replay input accepted");
-            Require(profile.Record([particle, canvas, particle]) && !profile.Record([canvas]), "Shader misses must be deduplicated");
-            var saved = new GlesShaderProfile(file, "driver-A").Entries().ToArray();
+            Require(Record([particle, canvas, particle]) && !Record([canvas]), "Shader misses must be deduplicated");
+            var saved = new GlesShaderProfile(file, "driver-A").Entries(default).ToArray();
             Require(saved.Length == 2 && saved.Any(m => m.ParticleKey == 2097152 && m.Program == "P:" + key) &&
                 saved.Any(m => m.Mask == 17 && m.Path == "res://shaders/common.gdshader"), "Lost particle recipe or canvas specialization");
-            Require(!new GlesShaderProfile(file, "driver-B").Entries().Any(), "Stale driver/context replayed");
-            profile.Record(Enumerable.Range(1, 34).Select(i => $"P:{key}:0:sts2-ppm:{i}").ToArray());
-            var retained = new GlesShaderProfile(file, "driver-A").Entries().Select(m => m.ParticleKey).ToHashSet();
+            Require(!new GlesShaderProfile(file, "driver-B").Entries(default).Any(), "Stale driver/context replayed");
+            var mounted = new GlesWarmupScope(path => path.StartsWith("res://shaders/", StringComparison.Ordinal) ? 2 :
+                throw new InvalidOperationException("A procedural key is not a resource path"));
+            Require(profile.Entries(mounted).Single().ParticleKey == 2097152, "Replayed a shadowed shader or suppressed a particle recipe");
+            Require(!profile.RecordAsync([$"C:{key}:0:res://shaders/new.gdshader"], mounted).GetAwaiter().GetResult(),
+                "Mounted shader consumed a slot in the stock learning profile");
+            Record(Enumerable.Range(1, 34).Select(i => $"P:{key}:0:sts2-ppm:{i}").ToArray());
+            var retained = new GlesShaderProfile(file, "driver-A").Entries(default).Select(m => m.ParticleKey).ToHashSet();
             Require(retained.Count == 32 && retained.Contains(34) && !retained.Contains(1), "Unbounded shader learning or dropped newest miss");
             File.WriteAllText(file, "{\"schema\":[]}");
-            Require(!new GlesShaderProfile(file, "driver-A").Entries().Any(), "Malformed snapshot broke startup");
+            Require(!new GlesShaderProfile(file, "driver-A").Entries(default).Any(), "Malformed snapshot broke startup");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -196,6 +209,20 @@ internal static class Program
                 "Noncanonical shader paths must not enter a warmup record.");
             Require(Publish() && Matches(), "Complete GLSC coverage should survive publication.");
             Require(!GlesWarmupRecord.Matches(root, "driver-B"), "A changed fingerprint must invalidate coverage.");
+            const string scene = "res://scenes/room.tscn", added = "res://materials/transitions/new.tres",
+                shadowed = "res://shaders/ui.gdshader", unknown = "res://materials/unresolved.tres";
+            SortedSet<string> Inputs() => new([scene, added, shadowed, unknown], StringComparer.Ordinal);
+            var mounted = new GlesWarmupScope(path => path switch { added or shadowed => 2, scene => 1, _ => 0 });
+            var inputs = Inputs();
+            string scope = mounted.Select(inputs);
+            Require(inputs.SetEquals([scene, unknown]), "Only proven non-main inputs can be deferred to live rendering");
+            var legacy = Inputs();
+            Require(GlesWarmupRecord.Publish(root, scope, files) && GlesWarmupRecord.Matches(root, mounted.Select(Inputs()))
+                && !GlesWarmupRecord.Matches(root, default(GlesWarmupScope).Select(legacy)) && legacy.SetEquals(Inputs()),
+                "Legacy engines and isolated startup plans shared coverage");
+            var restored = new GlesWarmupScope(path => path == added ? 2 : 1);
+            Require(!GlesWarmupRecord.Matches(root, restored.Select(Inputs())), "Restored stock input skipped by a partial receipt");
+            Require(Publish(), "Could not restore the driver receipt");
             File.WriteAllBytes(Path.Combine(root, canvas.Replace('b', 'c')), [0]);
             WriteCache(particles, [(1UL << 32, 2), (7, 6), (0, 1)], [(0, 3)]);
             Require(Matches(), "Unregistered files and added or reordered specializations must not force a new warmup.");

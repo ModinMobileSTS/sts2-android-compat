@@ -21,9 +21,11 @@ namespace STS2Mobile.Patches;
 public static class ModLoaderPatches
 {
     private static readonly PropertyInfo StateProperty = typeof(ModManager).GetProperty("State", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+    private static Harmony _loaderHarmony;
 
     public static void Apply(Harmony harmony)
     {
+        _loaderHarmony = harmony;
         PatchInitialize(harmony);
         PatchReadSteamMods(harmony);
         PatchHelper.Log("Mod loader compatibility patches enabled: Android local-mod scan + no Steam Workshop scan.");
@@ -189,10 +191,18 @@ public static class ModLoaderPatches
 
         InvokeStaticIfExists("RemoveDisabledMods");
         InvokeStatic("SortModList", settings?.ModList ?? new List<SettingsSaveMod>());
+        // Keep the no-MOD path free of loader IL work. Only the game's file
+        // probes, after its enablement/dependency checks, can resolve entries.
+        if (_loaderHarmony != null && ModManager.PlayerAgreedToModLoading && !TestMode.IsOn)
+        {
+            ModLoadEvidence.Install(_loaderHarmony);
+            _loaderHarmony = null;
+        }
         foreach (var mod in GetMods().ToArray())
         {
             using (ModelDbInitPatch.BeginModInitializationContainsShield())
             using (DeferredModPatchQueue.BeginModInitialization(GetModId(mod)))
+            using (new ModLoadEvidence(mod))
             {
                 InvokeStatic("TryLoadMod", mod);
             }
@@ -361,13 +371,18 @@ public static class ModLoaderPatches
         }
     }
 
-    private static bool IsSafeModBaseName(string name)
+    // Existing entries use the game's ModIdValidator rules, not the stricter
+    // portable names required when creating a new manifest alias.
+    private static bool IsSafeModBaseName(string name) => !string.IsNullOrWhiteSpace(name)
+        && IsValidEntryName(name) && name.AsSpan().IndexOfAny("*?\"<>|") < 0;
+
+    internal static bool IsValidEntryName(string name)
     {
-        if (string.IsNullOrWhiteSpace(name) || name == "." || name == "..")
+        if (string.IsNullOrEmpty(name) || name == "." || name == "..")
             return false;
         foreach (var c in name)
         {
-            if (c < 32 || "/\\:*?\"<>|".IndexOf(c) >= 0)
+            if (char.IsControl(c) || c is '/' or '\\' or ':')
                 return false;
         }
         return true;

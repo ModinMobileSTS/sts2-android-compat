@@ -20,6 +20,8 @@ internal sealed class GlesProgramWarmup
     private const int NativeParticle = 16;
     private static GodotObject _engine;
     private static StringName _inputs;
+    private static StringName _owner;
+    private static GlesWarmupScope _scope;
     private static StringName _prepare;
     private static StringName _stats;
     private static StringName _drain;
@@ -78,13 +80,15 @@ internal sealed class GlesProgramWarmup
                 if (Time.GetTicksUsec() >= limit) break;
                 if (IsInput(path)) inputs.Add(path);
             }
-            // MOD common inputs are never part of the startup disk scan.
+            // Include mounted common inputs even inside stock roots. This
+            // live pass only borrows resources the game actually loaded.
             if (enteringRun)
                 foreach (string path in AssetSets.CommonAssets)
                 {
                     if (Time.GetTicksUsec() >= limit) break;
                     if (IsInput(path) && (!WarmAssetPolicy.StockRoot(path) ||
-                        path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal))) inputs.Add(path);
+                        path.StartsWith("res://scenes/vfx/", StringComparison.Ordinal) ||
+                        IsStartupInput(path) && _scope.External(path))) inputs.Add(path);
                 }
             if (inputs.Count != 0 && Time.GetTicksUsec() < limit)
                 await new GlesProgramWarmup().RunAsync(phase, inputs, null, false, limit, Active);
@@ -117,11 +121,22 @@ internal sealed class GlesProgramWarmup
             if (!_scoped) _prepare = "_sts2_gles_prepare_2d";
             if (!engine.HasMethod(_inputs) || !engine.HasMethod(_prepare)) return;
             _engine = engine;
+            _owner = "_sts2_gles_input_owner";
+            _scope = engine.HasMethod(_owner) ? new GlesWarmupScope(InputOwner) : default;
             _stats = "_sts2_gles_stats";
             _maleoon = RenderingServer.GetVideoAdapterName().Contains("Maleoon", StringComparison.OrdinalIgnoreCase);
             ulong start = Time.GetTicksMsec();
             string root = Path.Combine(AppPaths.DataDir, "shader_cache");
-            string fingerprint = Fingerprint(gpu, contentContext);
+            var paths = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (string path in AssetSets.CommonAssets)
+                if (IsStartupInput(path)) paths.Add(path);
+            RenderWarmupPatches.CollectResources("res://scenes", paths, scenesOnly: false);
+            RenderWarmupPatches.CollectResources("res://materials", paths, scenesOnly: false);
+            RenderWarmupPatches.CollectResources("res://shaders", paths, scenesOnly: false);
+            int total = paths.Count;
+            string scope = _scope.Select(paths);
+            PatchHelper.Log($"GLES startup scope: required={paths.Count} external={total - paths.Count} elapsed_ms={Time.GetTicksMsec() - start}");
+            string fingerprint = Fingerprint(gpu, contentContext, scope);
             if (_scoped && PreloadPolicy.LearningEnabled && fingerprint != null)
             {
                 _drain = "_sts2_gles_drain_misses";
@@ -136,12 +151,6 @@ internal sealed class GlesProgramWarmup
             }
             screen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在准备着色器...", "Preparing shaders..."),
                 AndroidStartupLoadingScreen.Localize("正在扫描场景、材质和着色器", "Scanning scenes, materials and shaders"), 0f);
-            var paths = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (string path in AssetSets.CommonAssets)
-                if (IsStartupInput(path)) paths.Add(path);
-            RenderWarmupPatches.CollectResources("res://scenes", paths, scenesOnly: false);
-            RenderWarmupPatches.CollectResources("res://materials", paths, scenesOnly: false);
-            RenderWarmupPatches.CollectResources("res://shaders", paths, scenesOnly: false);
             var pass = new GlesProgramWarmup();
             await pass.RunAsync("startup", paths, screen, true);
             bool recorded = pass._failed == 0 && fingerprint != null &&
@@ -166,7 +175,7 @@ internal sealed class GlesProgramWarmup
         int attempted = 0, prepared = 0;
         var tree = (SceneTree)Engine.GetMainLoop();
         ulong deadline = Time.GetTicksUsec() + 5_000;
-        foreach (var miss in profile.Entries())
+        foreach (var miss in profile.Entries(_scope))
         {
             attempted++;
             using (FrameTrace.Measure("gles.learned", miss.Path))
@@ -177,7 +186,8 @@ internal sealed class GlesProgramWarmup
                 }
                 else
                 {
-                    using var value = _engine.Call(_inputs, miss.Path, true, default(Variant));
+                    using Variant path = miss.Path;
+                    using var value = _engine.Call(_inputs, path, true, default(Variant));
                     if (value.VariantType == Variant.Type.Array)
                     {
                         using var pair = value.AsGodotArray();
@@ -200,7 +210,9 @@ internal sealed class GlesProgramWarmup
 
         static bool Replay(Variant input, Kind kind, GlesMiss miss)
         {
-            using var result = _engine.Call(_prepare, input, (int)kind, 0, miss.Path, true, miss.Program, miss.Mask);
+            using Variant path = miss.Path;
+            using Variant program = miss.Program;
+            using var result = _engine.Call(_prepare, input, (int)kind, 0, path, true, program, miss.Mask);
             return !string.IsNullOrEmpty(result.AsString());
         }
     }
@@ -225,7 +237,7 @@ internal sealed class GlesProgramWarmup
             if (batch.Length == 0) continue;
             try
             {
-                if (await Task.Run(() => profile.Record(batch)))
+                if (await profile.RecordAsync(batch, _scope))
                     PatchHelper.Log($"GLES learned programs saved: batch={batch.Length}");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -235,7 +247,14 @@ internal sealed class GlesProgramWarmup
         }
     }
 
-    private static string Fingerprint(string gpu, Func<string> contentContext)
+    private static int InputOwner(string path)
+    {
+        using Variant name = path;
+        using var result = _engine.Call(_owner, name);
+        return result.AsInt32();
+    }
+
+    private static string Fingerprint(string gpu, Func<string> contentContext, string scope)
     {
         try
         {
@@ -245,7 +264,7 @@ internal sealed class GlesProgramWarmup
             string dll = game.GetProperty("sts2_dll_sha256").GetString();
             string pck = game.GetProperty("pck_sha256_after_patch").GetString();
             if (string.IsNullOrWhiteSpace(version) || dll?.Length != 64 || pck?.Length != 64) return null;
-            return $"{gpu}:{version}:{dll}:{pck}:{contentContext()}:{AndroidSettingsBridge.GetBool("shader_compatibility_mode", false)}";
+            return $"{gpu}:{version}:{dll}:{pck}:{contentContext()}:{AndroidSettingsBridge.GetBool("shader_compatibility_mode", false)}:{scope}";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
@@ -363,7 +382,8 @@ internal sealed class GlesProgramWarmup
         Variant Inputs(string path)
         {
             using var trace = FrameTrace.Measure("gles.inputs", path);
-            return _engine.Call(_inputs, path, startup, seen);
+            using Variant name = path;
+            return _engine.Call(_inputs, name, startup, seen);
         }
 
         async Task Yield()
@@ -434,8 +454,10 @@ internal sealed class GlesProgramWarmup
     private void Prepare(Variant input, Kind kind, string path, int uses = 0)
     {
         using var trace = FrameTrace.Measure("gles.prepare", path);
+        using Variant name = _scoped ? path : default(Variant);
+        using Variant expected = _scoped ? "" : default(Variant);
         using var result = _scoped
-            ? _engine.Call(_prepare, input, (int)kind, uses, path, _startup, "", 0)
+            ? _engine.Call(_prepare, input, (int)kind, uses, name, _startup, expected, 0)
             : _engine.Call(_prepare, input, (int)kind, uses);
         string file = result.AsString();
         if (string.IsNullOrEmpty(file)) Miss(path);

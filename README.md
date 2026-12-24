@@ -85,6 +85,12 @@ Current implementation (`STS2AndroidPortCompat`):
   Steam mod enumeration. It honors the game's startup skip gates and, in
   v0.115.0, preserves its startup log path and once-only initialization guard.
   Runtime manifest aliases accept only file basenames and never follow symlinks.
+  Declared DLL/PCK probes prefer an exact match and otherwise accept one
+  unambiguous case-insensitive sibling without renaming it. `[ModLoad]` in
+  the log distinguishes registration, actual file loading and initializer
+  results. A MOD may still disable a feature internally. Pass a matching
+  `-p:CompatReferenceDir=...` to `ModManifestAlias.Tests` to exercise the
+  original loader contracts instead of the synthetic regressions.
   On ARM64 CoreCLR 11, path loads of unsigned x64 IL-only DLLs in this MOD
   directory use private copies. `Assembly.Location` still points at the MOD's
   own resources. Native and signed images are not converted. Run
@@ -162,6 +168,10 @@ Current implementation (`STS2AndroidPortCompat`):
   For the recovery and patch-conflict regression, run `tests/CombatHotPath.Tests`
   in a fresh process with `--ritsu <variant/STS2-RitsuLib.Runtime.dll> <game-reference-dir>`
   using a trusted extracted release with its `shared/` directory intact.
+- With the matching Android runtime, GLES startup scans exclude inputs
+  identified as external packs. Required game input failures still prevent
+  a cache hit. First-turn preparation can include installed combat observers
+  within the existing MOD budget; it never runs callbacks to warm them up.
 - Swipe vertically on overflowing main-menu buttons to scroll without selecting
   an entry. No MOD is required. A custom scrolling list such as RitsuLib's
   retains its own layout, limits and animation. Regression: `tests/FramePreparation.Tests`.

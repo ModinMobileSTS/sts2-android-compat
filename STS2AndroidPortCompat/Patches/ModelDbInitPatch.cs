@@ -46,8 +46,8 @@ public static class ModelDbInitPatch
     private static bool _suppressContains;
     private static bool _modelDbInitPatched;
     private static readonly object _phaseLock = new();
-    private static readonly Dictionary<Type, object> _preRegisteredTypeObjects = new();
-    private static readonly List<Type> _preRegisteredTypeOrder = new();
+    private static readonly HashSet<Type> _registeredTypes = new();
+    private static readonly List<object> _orderedModels = new();
     private static bool _phase2Completed;
     private static FieldInfo _modelIdBackingField;
     private static bool _loggedModelIdSeedFailure;
@@ -342,6 +342,7 @@ public static class ModelDbInitPatch
                 published++;
             }
             _shadowPlaceholderObjectsById.Clear();
+            _shadowPlaceholderObjectsById.TrimExcess();
             _shadowLookupsActive = false;
             PatchHelper.Log($"ModelDbInitPatch: published {published} early shadow placeholder(s) at ModelDb phase 1; canonical content was untouched during MOD initialization.");
         }
@@ -704,7 +705,7 @@ public static class ModelDbInitPatch
         var allProperty = subtypesType?.GetProperty("All", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
         if (allProperty?.GetValue(null) is not IEnumerable<Type> types)
             throw new InvalidOperationException("ModelDbInitPatch failed to locate AbstractModelSubtypes.All.");
-        return types.ToArray();
+        return types as Type[] ?? types.ToArray();
     }
 
     private static Type[] GetAllModelTypes()
@@ -717,31 +718,30 @@ public static class ModelDbInitPatch
 
     private static void PreRegisterModelPlaceholders(Type[] rawTypes, string phaseLabel, bool shadow = false)
     {
-        var types = (rawTypes ?? Array.Empty<Type>())
-            .Where(type => type != null && !type.IsAbstract && typeof(AbstractModel).IsAssignableFrom(type))
-            .ToArray();
-        if (types.Length == 0)
+        if (rawTypes == null || rawTypes.Length == 0)
             return;
 
         var modelDbType = typeof(ModelDb);
         var getIdMethod = modelDbType.GetMethod("GetId", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(Type) }, null);
         var contentByIdField = modelDbType.GetField("_contentById", BindingFlags.NonPublic | BindingFlags.Static);
         var contentById = contentByIdField?.GetValue(null);
-        var setItemMethod = contentById?.GetType().GetMethod("set_Item");
-        var dictionary = contentById as IDictionary;
-
-        if (getIdMethod == null || contentById == null || setItemMethod == null || dictionary == null)
+        if (getIdMethod == null || contentById is not IDictionary dictionary)
         {
             PatchHelper.Log($"ModelDbInitPatch {phaseLabel} failed: could not locate ModelDb reflection members.");
             return;
         }
 
         var preRegistered = 0;
+        var idArgs = new object[1];
         lock (_phaseLock)
         {
-            foreach (var type in types)
+            if (_phase2Completed) return;
+            _registeredTypes.EnsureCapacity(rawTypes.Length);
+            _orderedModels.EnsureCapacity(rawTypes.Length);
+            if (shadow) _shadowPlaceholderObjectsById.EnsureCapacity(rawTypes.Length);
+            foreach (var type in rawTypes)
             {
-                if (_preRegisteredTypeObjects.ContainsKey(type))
+                if (type == null || _registeredTypes.Contains(type) || type.IsAbstract || !typeof(AbstractModel).IsAssignableFrom(type))
                     continue;
 
                 try
@@ -750,7 +750,8 @@ public static class ModelDbInitPatch
                     // vanilla types this is a no-op (no prefix); for the phase 1
                     // (post mod-load) call the prefix patches are already applied,
                     // producing the final (prefixed) id, exactly like PC.
-                    var id = getIdMethod.Invoke(null, new object[] { type });
+                    idArgs[0] = type;
+                    var id = getIdMethod.Invoke(null, idArgs);
                     if (dictionary.Contains(id))
                         continue;
                     if (shadow && _shadowPlaceholderObjectsById.ContainsKey((ModelId)id))
@@ -764,10 +765,10 @@ public static class ModelDbInitPatch
                         _shadowLookupsActive = true;
                     }
                     else
-                        setItemMethod.Invoke(contentById, new[] { id, model });
-                    _preRegisteredTypeObjects[type] = model;
-                    _preRegisteredTypeOrder.Add(type);
-                    if (id is ModelId modelId)
+                        dictionary[id] = model;
+                    _registeredTypes.Add(type);
+                    _orderedModels.Add(model);
+                    if (shadow && id is ModelId modelId)
                         _preRegisteredPlaceholderOwnersById[modelId] = type;
                     preRegistered++;
                 }
@@ -779,7 +780,7 @@ public static class ModelDbInitPatch
             }
         }
 
-        PatchHelper.Log($"ModelDbInitPatch {phaseLabel}: pre-registered {preRegistered} model placeholder(s); total tracked={_preRegisteredTypeObjects.Count}.");
+        PatchHelper.Log($"ModelDbInitPatch {phaseLabel}: pre-registered {preRegistered} model placeholder(s); total tracked={_orderedModels.Count}.");
     }
 
     private static void TrySeedModelId(object model, object id)
@@ -801,33 +802,28 @@ public static class ModelDbInitPatch
 
     private static void RunPreRegisteredModelConstructors()
     {
-        List<Type> types;
+        object[] models;
         lock (_phaseLock)
         {
-            types = new List<Type>(_preRegisteredTypeOrder);
+            models = _orderedModels.ToArray();
         }
 
         // Placeholder enumeration before construction can prime ModelDb-level and
         // per-model derived caches with incomplete data; clear them around the
         // constructor phase.
-        ClearPreRegisteredModelInstanceCaches("before constructor phase");
+        var fields = new Dictionary<Type, FieldInfo[]>(models.Length);
+        ClearPreRegisteredModelInstanceCaches(models, fields, "before constructor phase");
         ClearModelDbDerivedCaches("before constructor phase");
 
         try
         {
-            PatchHelper.Log($"ModelDbInitPatch phase 2: running static and instance constructors for {types.Count} pre-registered model types.");
+            PatchHelper.Log($"ModelDbInitPatch phase 2: running static and instance constructors for {models.Length} pre-registered model types.");
             _suppressContains = true;
             var successCount = 0;
-            var failed = new List<Type>();
 
-            foreach (var type in types)
+            foreach (var model in models)
             {
-                object model;
-                lock (_phaseLock)
-                {
-                    if (!_preRegisteredTypeObjects.TryGetValue(type, out model))
-                        continue;
-                }
+                var type = model.GetType();
 
                 try
                 {
@@ -839,14 +835,13 @@ public static class ModelDbInitPatch
                 catch (Exception exception)
                 {
                     var root = GetRootException(exception);
-                    failed.Add(type);
                     PatchHelper.Log($"ModelDbInitPatch phase 2 failed for {type.FullName}: {root.GetType().Name}: {root.Message}");
                 }
             }
 
-            if (failed.Count > 0)
+            if (successCount != models.Length)
             {
-                PatchHelper.Log($"ModelDbInitPatch warning: {failed.Count}/{types.Count} model constructors failed.");
+                PatchHelper.Log($"ModelDbInitPatch warning: {models.Length - successCount}/{models.Length} model constructors failed.");
             }
             else
             {
@@ -856,44 +851,53 @@ public static class ModelDbInitPatch
         finally
         {
             _suppressContains = false;
-            ClearPreRegisteredModelInstanceCaches("after constructor phase");
+            ClearPreRegisteredModelInstanceCaches(models, fields, "after constructor phase");
             ClearModelDbDerivedCaches("after constructor phase");
             lock (_phaseLock)
             {
                 _phase2Completed = true;
+                // The canonical ModelDb now owns the instances. Do not pin a second
+                // copy of the registry (or replaced placeholders) for the whole run.
+                _orderedModels.Clear();
+                _orderedModels.TrimExcess();
+                _registeredTypes.Clear();
+                _registeredTypes.TrimExcess();
+                _preRegisteredPlaceholderOwnersById.Clear();
+                _preRegisteredPlaceholderOwnersById.TrimExcess();
             }
         }
     }
 
-    private static void ClearPreRegisteredModelInstanceCaches(string reason)
+    // Inspect each declaration once, including private fields on base classes.
+    // Share inherited results, not field values: constructors can refill caches.
+    private static FieldInfo[] CacheFields(Type type, Dictionary<Type, FieldInfo[]> fields)
+    {
+        if (type == typeof(object) || type == null) return Array.Empty<FieldInfo>();
+        if (fields.TryGetValue(type, out var known)) return known;
+        var inherited = CacheFields(type.BaseType, fields);
+        List<FieldInfo> local = null;
+        foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+        {
+            if (field.Name.StartsWith("_all", StringComparison.Ordinal) && !field.FieldType.IsValueType)
+                (local ??= new()).Add(field);
+        }
+        if (local == null) return fields[type] = inherited;
+        local.AddRange(inherited);
+        return fields[type] = local.ToArray();
+    }
+
+    private static void ClearPreRegisteredModelInstanceCaches(object[] models, Dictionary<Type, FieldInfo[]> fields, string reason)
     {
         try
         {
-            List<object> models;
-            lock (_phaseLock)
-            {
-                models = _preRegisteredTypeObjects.Values.ToList();
-            }
-
             var cleared = 0;
             foreach (var model in models)
             {
-                if (model == null)
-                    continue;
-
-                for (var type = model.GetType(); type != null && type != typeof(object); type = type.BaseType)
+                foreach (var field in CacheFields(model.GetType(), fields))
                 {
-                    foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
-                    {
-                        if (!field.Name.StartsWith("_all", StringComparison.Ordinal))
-                            continue;
-                        if (field.FieldType.IsValueType)
-                            continue;
-                        if (field.GetValue(model) == null)
-                            continue;
-                        field.SetValue(model, null);
-                        cleared++;
-                    }
+                    if (field.GetValue(model) == null) continue;
+                    field.SetValue(model, null);
+                    cleared++;
                 }
             }
 

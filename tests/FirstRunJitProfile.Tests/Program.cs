@@ -219,6 +219,9 @@ internal static partial class Program
             if (!startup.Add(job.Handle)) throw new InvalidOperationException("Startup duplicate");
             if (plan.StartupAttempts == CombatJitPlan.CoreStartupBudget)
             {
+                foreach (string name in new[] { "NCardHighlight", "NCardHolderHitbox", "NSpriteAnimator", "NCardFlyVfx", "NCardTrail", "NEnemyTurnBanner" })
+                    Hot(entries.Single(m => m.DeclaringType.Name == name && m.Name == "InvokeGodotClassMethod"));
+                Hot(Method("Nodes.Cards.NCard", "HasGodotClassMethod"));
                 Hot(Method("Models.CardModel", "get_HoverTips"));
                 Hot(Method("HoverTips.IHoverTip", "RemoveDupes"));
                 Hot(Method("Nodes.HoverTips.NHoverTipSet", "SetAlignmentForCardHolder"));

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 namespace STS2Mobile.Patches;
 
@@ -54,24 +55,28 @@ internal sealed class GlesShaderProfile
         }
     }
 
-    internal IEnumerable<GlesMiss> Entries()
+    internal IEnumerable<GlesMiss> Entries(GlesWarmupScope scope)
     {
         foreach (string record in _records)
-            if (GlesMiss.TryParse(record, out var miss)) yield return miss;
+            if (Admit(record, scope, out var miss)) yield return miss;
     }
 
-    // A single background consumer owns this list after the startup replay.
-    internal bool Record(string[] batch)
+    private static bool Admit(string record, GlesWarmupScope scope, out GlesMiss miss) =>
+        GlesMiss.TryParse(record, out miss) && (miss.ParticleKey != 0 || !scope.External(miss.Path));
+
+    // Resolve pack ownership on the game thread. The sole consumer waits
+    // for the write before draining the next batch; only strings cross over.
+    internal async Task<bool> RecordAsync(string[] batch, GlesWarmupScope scope)
     {
         bool changed = false;
         foreach (string record in batch)
         {
-            if (!GlesMiss.TryParse(record, out _) || _records.Contains(record)) continue;
+            if (!Admit(record, scope, out _) || _records.Contains(record)) continue;
             if (_records.Count == Limit) _records.RemoveAt(0);
             _records.Add(record);
             changed = true;
         }
-        if (changed) LearnedWarmAssetStore.Write(_file, _context, _records.ToArray());
+        if (changed) await Task.Run(() => LearnedWarmAssetStore.Write(_file, _context, _records.ToArray()));
         return changed;
     }
 }

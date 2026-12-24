@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using HarmonyLib;
 namespace STS2Mobile;
@@ -17,6 +18,12 @@ public static class HarmonyMethodReferenceImporterShim
     private static bool _importerInstalled;
     private static bool _emitterInstalled;
     private static int _repairLogCount;
+    private static readonly ConditionalWeakTable<Assembly, string> AssemblyNames = new();
+    private static readonly ConditionalWeakTable<MethodBase, ModifierCheck> ModifierChecks = new();
+    private sealed class ModifierCheck
+    {
+        internal static readonly ModifierCheck Required = new(), Plain = new();
+    }
 
     public static void Initialize()
     {
@@ -102,30 +109,22 @@ public static class HarmonyMethodReferenceImporterShim
 
     private static void ImportReferencePostfix(object __instance, MethodBase __0, object __1, object __result)
     {
-        TryRepairMethodReference(
-            __0,
-            __result,
-            type => CallImporter(
-                __instance,
-                "ImportReference",
-                new[] { typeof(Type), ResolveType("Mono.Cecil", "Mono.Cecil.IGenericParameterProvider") },
-                type,
-                __result));
+        TryRepairMethodReference(__0, __result, __instance);
     }
 
     private static void CecilMethodImportPostfix(MethodBase __0, object __result)
     {
-        TryRepairMethodReference(__0, __result, type => ImportTypeFromMethodModule(__result, type));
+        TryRepairMethodReference(__0, __result, null);
     }
 
-    private static void TryRepairMethodReference(MethodBase method, object methodReference, Func<Type, object> importType)
+    private static void TryRepairMethodReference(MethodBase method, object methodReference, object importer)
     {
         try
         {
             if (methodReference == null || !ShouldImportWithModifiers(method))
                 return;
 
-            if (!ApplyMethodReferenceModifiers(methodReference, method, importType))
+            if (!ApplyMethodReferenceModifiers(methodReference, method, CreateTypeImporter(methodReference, importer)))
                 return;
 
             var repairNumber = Interlocked.Increment(ref _repairLogCount);
@@ -149,11 +148,24 @@ public static class HarmonyMethodReferenceImporterShim
         if (method == null || !IsSupportedMethod(method))
             return false;
 
-        if (method is MethodInfo methodInfo && HasCustomModifiers(methodInfo.ReturnParameter))
-            return true;
+        // The same target is imported by both emitters and when a later owner
+        // rebuilds the wrapper. Only the reflection signature is invariant;
+        // every Cecil destination still needs its own modifier repair.
+        return (method.Module.Assembly.IsDynamic ? Inspect(method) : ModifierChecks.GetValue(method, Inspect)) == ModifierCheck.Required;
 
-        return method.GetParameters().Any(HasCustomModifiers);
+        static ModifierCheck Inspect(MethodBase target)
+        {
+            if (target is MethodInfo info && HasCustomModifiers(info.ReturnParameter)) return ModifierCheck.Required;
+            foreach (var parameter in target.GetParameters())
+                if (HasCustomModifiers(parameter)) return ModifierCheck.Required;
+            return ModifierCheck.Plain;
+        }
     }
+
+    private static Func<Type, object> CreateTypeImporter(object methodReference, object importer) =>
+        importer == null ? type => ImportTypeFromMethodModule(methodReference, type)
+            : type => CallImporter(importer, "ImportReference",
+                new[] { typeof(Type), ResolveType("Mono.Cecil", "Mono.Cecil.IGenericParameterProvider") }, type, methodReference);
 
     private static bool ApplyMethodReferenceModifiers(object methodReference, MethodBase method, Func<Type, object> importType)
     {
@@ -468,10 +480,13 @@ public static class HarmonyMethodReferenceImporterShim
             });
     }
 
+    private static string SimpleName(Assembly assembly) =>
+        AssemblyNames.GetValue(assembly, static value => value.GetName().Name ?? string.Empty);
+
     private static Type ResolveType(string assemblyName, string fullName)
     {
         var loaded = AppDomain.CurrentDomain.GetAssemblies()
-            .FirstOrDefault(assembly => string.Equals(assembly.GetName().Name, assemblyName, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(assembly => string.Equals(SimpleName(assembly), assemblyName, StringComparison.OrdinalIgnoreCase));
         var type = loaded?.GetType(fullName, throwOnError: false);
         if (type != null)
             return type;
@@ -495,7 +510,7 @@ public static class HarmonyMethodReferenceImporterShim
     {
         try
         {
-            var assemblyName = method.Module.Assembly.GetName().Name;
+            var assemblyName = SimpleName(method.Module.Assembly);
             return string.Equals(assemblyName, "sts2", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(assemblyName, JsonAssemblyName, StringComparison.OrdinalIgnoreCase);
         }
@@ -509,7 +524,7 @@ public static class HarmonyMethodReferenceImporterShim
     {
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
-            if (!string.Equals(assembly.GetName().Name, "sts2", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(SimpleName(assembly), "sts2", StringComparison.OrdinalIgnoreCase))
                 continue;
             var type = assembly.GetType(fullName, throwOnError: false);
             if (type != null)

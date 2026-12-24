@@ -1,10 +1,34 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace STS2Mobile.Patches;
+
+// The merged res:// directory has no ownership boundary. Only a positive
+// non-main pack answer can exclude a path; unknowns remain mandatory.
+internal readonly struct GlesWarmupScope(Func<string, int> owner)
+{
+    internal bool External(string path) => owner?.Invoke(path) == 2;
+
+    // Bind both the receipt and learning to the actual required paths in
+    // addition to the driver, payload and ordered MOD context. A temporarily
+    // shadowed stock input must be covered again once its override disappears.
+    internal string Select(SortedSet<string> paths)
+    {
+        if (owner == null) return "merged";
+        paths.RemoveWhere(External);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (string path in paths)
+        {
+            hash.AppendData(MemoryMarshal.AsBytes(path.AsSpan()));
+            hash.AppendData("\0\0"u8); // SafePath disallows embedded NULs.
+        }
+        return "main-pack-v1:" + Convert.ToHexString(hash.GetHashAndReset());
+    }
+}
 
 // A receipt for the binaries actually warmed, not a claim that the driver has linked them in this process.
 internal static class GlesWarmupRecord

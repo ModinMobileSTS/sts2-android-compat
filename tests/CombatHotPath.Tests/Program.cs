@@ -27,6 +27,11 @@ internal static class Program
         Assembly sts2 = typeof(NodePool).Assembly;
         if (!PerformanceGameBuild.IsCompatible(sts2))
             throw new InvalidOperationException($"Unknown sts2 MVID: {sts2.ManifestModule.ModuleVersionId}.");
+        if (args is ["--ritsu", var runtime, var references])
+        {
+            RitsuHookFilterTest.Run(runtime, references);
+            return 0;
+        }
 
 #if STS2_TARGET_1110 || STS2_TARGET_1130
         CheckSpineVisibility();

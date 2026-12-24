@@ -19,6 +19,7 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" Link="ReplayBufferPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatListenerSnapshots.cs" Link="CombatListenerSnapshots.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatQueryLists.cs" Link="CombatQueryLists.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/RitsuHookFilter.cs" Link="RitsuHookFilter.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatSpineVisibility.cs" Link="CombatSpineVisibility.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/HandAnimationSteps.cs" Link="HandAnimationSteps.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/EpochFilterPatches.cs" Link="EpochFilterPatches.cs" />

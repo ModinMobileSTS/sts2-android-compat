@@ -182,6 +182,7 @@ public static class LifecycleAndPerformancePatches
             {
                 Install(CombatListenerSnapshots.InstallRun);
                 Install(CombatQueryLists.Install);
+                Install(RitsuHookFilter.Install);
                 Install(TextLayoutPatches.Install);
                 Install(BestiaryPatches.Install);
                 Install(LibraryGridPatches.Install);

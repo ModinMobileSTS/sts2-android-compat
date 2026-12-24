@@ -156,6 +156,12 @@ Current implementation (`STS2AndroidPortCompat`):
   serializes settings, including an explicit `false`. A later launch must not
   silently re-enable compatibility because the PC serializer omitted this key.
   Consumer round-trip: `tests/AndroidSettingsMerge.Tests`.
+- With low-level optimizations on, supported RitsuLib builds avoid scanning dynamic
+  assemblies when an incomplete static assembly already requires the full combat
+  listener list. Playability, costs and MOD callbacks are still evaluated live.
+  For the recovery and patch-conflict regression, run `tests/CombatHotPath.Tests`
+  in a fresh process with `--ritsu <variant/STS2-RitsuLib.Runtime.dll> <game-reference-dir>`
+  using a trusted extracted release with its `shared/` directory intact.
 - Swipe vertically on overflowing main-menu buttons to scroll without selecting
   an entry. No MOD is required. A custom scrolling list such as RitsuLib's
   retains its own layout, limits and animation. Regression: `tests/FramePreparation.Tests`.

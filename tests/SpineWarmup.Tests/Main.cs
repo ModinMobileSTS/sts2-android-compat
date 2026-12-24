@@ -37,6 +37,7 @@ public partial class Main : Node2D
             Require(Engine.Singleton.GetMeta("spine_test_child_entries").AsInt32() == 1
                 && Engine.Singleton.GetMeta("spine_test_sprite_entries").AsInt32() == 1, "Fixture scripts must actually execute once.");
             CheckUnavailableSources();
+            await CheckSlotRendering();
             await CheckIndependentRenderedPreview();
             await CheckRepeatedCreateDestroyAndLateGc();
             await CheckExternalLifetime();

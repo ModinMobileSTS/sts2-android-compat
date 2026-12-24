@@ -10,7 +10,7 @@ namespace STS2Mobile.Patches;
 internal static class PowerSavingBackgrounds
 {
     private const string Backgrounds = "res://scenes/backgrounds/";
-    private const string LightScript = Backgrounds + "little_light_script.gd";
+    internal const string LightScript = Backgrounds + "little_light_script.gd";
     private const string Specks = "res://scenes/vfx/common/vfx_common_specks.tscn";
 
     private static class Names
@@ -40,6 +40,7 @@ internal static class PowerSavingBackgrounds
         Hook("Nodes.Vfx.NFireBurstVfx", "_Ready", nameof(ReduceSpecks), true);
         Hook("Nodes.Vfx.NHeavyBluntVfx", "_Ready", nameof(ReduceSpecks), true);
         Hook("Nodes.Vfx.NGrandFinaleImpactVfx", "_Ready", nameof(ReduceSpecks), true);
+        ShaderCompatibilityPatches.PrepareSpineEffects(harmony);
     }
 
     private static void EnableTextures()
@@ -103,7 +104,7 @@ internal static class PowerSavingBackgrounds
         layers.Visit(root, root);
     }
 
-    private static bool Standard(GpuParticles2D emitter)
+    internal static bool Standard(GpuParticles2D emitter)
     {
         if (emitter.TrailEnabled || emitter.InterpToEnd != 0 || emitter.ProcessMaterial is not ParticleProcessMaterial material ||
             material.SubEmitterMode != ParticleProcessMaterial.SubEmitterModeEnum.Disabled ||

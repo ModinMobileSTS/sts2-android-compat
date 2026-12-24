@@ -141,8 +141,10 @@ Current implementation (`STS2AndroidPortCompat`):
 - The separate experimental power saving switch is off by default and read at
   game launch. It reduces background particles, fog, lights, selected impact
   sparks and screen distortion without changing the frame cap or viewport.
-  The matching Android engine also interpolates CPU particle positions and
-  can downsample large stock scenery and effect textures before upload.
+  It also simplifies selected decorative effects on Spine characters, including
+  mods. The matching Android engine can downsample large scenery, effect and
+  Spine textures before upload. OpenGL ES can combine adjacent compatible
+  attachments without skipping poses, changing slot order or retiming events.
 - The same shader-compatibility switch enables a narrow Android/Maleoon workaround
   only with the actual `gl_compatibility` renderer. At `NEnergyCounter.Create()`
   return, before tree entry, the known built-in Ironclad front energy-ember emitter

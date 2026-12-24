@@ -1,0 +1,20 @@
+{
+  "skeleton": { "hash": "original-slots", "spine": "4.2.0", "x": -32, "y": -12, "width": 64, "height": 24 },
+  "bones": [ { "name": "root" }, { "name": "moving", "parent": "root" } ],
+  "slots": [
+    { "name": "back", "bone": "moving", "attachment": "tile" },
+    { "name": "front", "bone": "moving", "attachment": "tile" },
+    { "name": "flash", "bone": "moving", "attachment": "tile", "color": "ffffff00" }
+  ],
+  "skins": [ { "name": "default", "attachments": {
+    "back":  { "tile": { "path": "tile", "width": 24, "height": 24, "x": -8, "color": "ff0000ff" } },
+    "front": { "tile": { "path": "tile", "width": 24, "height": 24, "x": 8, "color": "00ff00ff" } },
+    "flash": { "tile": { "path": "tile", "width": 16, "height": 16, "x": 32, "color": "0000ffff" } }
+  } } ],
+  "events": { "strike": {} },
+  "animations": { "attack": {
+    "bones": { "moving": { "translate": [ { "x": 0 }, { "time": 0.5, "x": 30 } ] } },
+    "slots": { "flash": { "rgba": [ { "color": "ffffff00", "curve": "stepped" }, { "time": 0.25, "color": "ffffffff" } ] } },
+    "events": [ { "time": 0.25, "name": "strike" } ]
+  } }
+}

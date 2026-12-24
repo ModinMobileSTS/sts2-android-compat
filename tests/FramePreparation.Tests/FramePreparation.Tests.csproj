@@ -14,6 +14,7 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" Link="ShaderCompatibilityPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" Link="PowerSavingEffects.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingBackgrounds.cs" Link="PowerSavingBackgrounds.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingSpine.cs" Link="PowerSavingSpine.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FloorParticlePatches.cs" Link="FloorParticlePatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" Link="RenderReplicaWarmup.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" Link="CombatVfxPoolPatches.cs" />
@@ -39,6 +40,12 @@
     <Compile Include="../ExtendedMultiplayerRoom.Tests/Runner/Program.cs" Link="TreasureRoomScenarios.cs" />
     <EmbeddedResource Include="../../overlay/shaders/mobile_compat/scry_reveal_compat.gdshader" LogicalName="CrystalSphereRevealShader" />
     <EmbeddedResource Include="../../overlay/shaders/mobile_compat/radial_blur_compat.gdshader" LogicalName="RadialBlurShader" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/stepped_fire_flat_compat.gdshader" LogicalName="stepped_fire_flat_compat" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/stepped_fire_dark_compat.gdshader" LogicalName="stepped_fire_dark_compat" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/stepped_fire_add_compat.gdshader" LogicalName="stepped_fire_add_compat" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/fire_shader_1_compat.gdshader" LogicalName="fire_shader_1_compat" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/spine_flame_compat.gdshader" LogicalName="spine_flame_compat" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/spine_eye_fire_compat.gdshader" LogicalName="spine_eye_fire_compat" />
     <Reference Include="0Harmony"><HintPath>$(HarmonyReferenceDir)/0Harmony.dll</HintPath></Reference>
     <Reference Include="MonoMod.Core"><HintPath>$(HarmonyReferenceDir)/MonoMod.Core.dll</HintPath></Reference>
     <Reference Include="MonoMod.Utils"><HintPath>$(HarmonyReferenceDir)/MonoMod.Utils.dll</HintPath></Reference>

@@ -12,6 +12,8 @@
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" Link="PerformanceGameBuild.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" Link="ShaderCompatibilityPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" Link="PowerSavingEffects.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingBackgrounds.cs" Link="PowerSavingBackgrounds.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FloorParticlePatches.cs" Link="FloorParticlePatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" Link="RenderReplicaWarmup.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" Link="CombatVfxPoolPatches.cs" />
@@ -36,6 +38,7 @@
     <Compile Include="../ExtendedMultiplayerRoom.Tests/Runner/Stubs.cs" Link="TreasureRoomFixtures.cs" />
     <Compile Include="../ExtendedMultiplayerRoom.Tests/Runner/Program.cs" Link="TreasureRoomScenarios.cs" />
     <EmbeddedResource Include="../../overlay/shaders/mobile_compat/scry_reveal_compat.gdshader" LogicalName="CrystalSphereRevealShader" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/radial_blur_compat.gdshader" LogicalName="RadialBlurShader" />
     <Reference Include="0Harmony"><HintPath>$(HarmonyReferenceDir)/0Harmony.dll</HintPath></Reference>
     <Reference Include="MonoMod.Core"><HintPath>$(HarmonyReferenceDir)/MonoMod.Core.dll</HintPath></Reference>
     <Reference Include="MonoMod.Utils"><HintPath>$(HarmonyReferenceDir)/MonoMod.Utils.dll</HintPath></Reference>

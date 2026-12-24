@@ -22,8 +22,9 @@ namespace STS2Mobile.Patches;
 /// audited generated-code SHA-256 plus a built-in scene prefix.  User MOD
 /// resources under res://mods are never eligible for an inline replacement.
 /// </summary>
-public static class ShaderCompatibilityPatches
+public static partial class ShaderCompatibilityPatches
 {
+    internal static bool PowerSavingEnabled { get; } = AndroidSettingsBridge.GetBool("android_power_saving_mode", false);
     private const string OverlayPackFileName = "port_compat.pck";
     private const string IroncladEnergyCounterScene = "res://scenes/combat/energy_counters/ironclad_energy_counter.tscn";
     private const string IroncladEnergyFrontScene = "res://scenes/vfx/energy/ironclad/ironclad_energy_vfx_front.tscn";
@@ -46,22 +47,22 @@ public static class ShaderCompatibilityPatches
         // Existing screen effects: keep the original parameter protocol and
         // restore scene content instead of the old white/black placeholders.
         { "res://shaders/dark_blur.gdshader", "res://shaders/mobile_compat/dark_blur_compat.gdshader" },
-        { "res://shaders/radial_blur.gdshader", "res://shaders/mobile_compat/radial_blur_compat.gdshader" },
+        { RadialShader, "res://shaders/mobile_compat/radial_blur_compat.gdshader" },
         { "res://shaders/doom_overlay.gdshader", "res://shaders/mobile_compat/doom_overlay_compat.gdshader" },
-        { "res://shaders/vfx/distortion/vfx_screen_distortion_outward_shader.gdshader", "res://shaders/mobile_compat/screen_distortion_compat.gdshader" },
-        { "res://shaders/vfx/scream/vfx_scream_distortion_polar_shader.gdshader", "res://shaders/mobile_compat/scream_distortion_compat.gdshader" },
-        { "res://shaders/vfx/vfx_water_reflection_post.gdshader", "res://shaders/mobile_compat/water_reflection_post_compat.gdshader" },
-        { "res://shaders/vfx/the_insatiable_sand_fall_2.gdshader", "res://shaders/mobile_compat/sand_fall_post_compat.gdshader" },
+        { DistortionShader, "res://shaders/mobile_compat/screen_distortion_compat.gdshader" },
+        { ScreamShader, "res://shaders/mobile_compat/scream_distortion_compat.gdshader" },
+        { WaterPostShader, "res://shaders/mobile_compat/water_reflection_post_compat.gdshader" },
+        { SandPostShader, "res://shaders/mobile_compat/sand_fall_post_compat.gdshader" },
         { "res://shaders/overlay_blend.gdshader", "res://shaders/mobile_compat/overlay_blend_compat.gdshader" },
 
         // Public high-coverage variants.
 #if !STS2_TARGET_1130
         { "res://shaders/blur/Blur.gdshader", "res://shaders/mobile_compat/card_portrait_blur_compat.gdshader" },
 #endif
-        { "res://shaders/vfx/vfx_water_reflection.gdshader", "res://shaders/mobile_compat/water_reflection_compat.gdshader" },
+        { WaterShader, "res://shaders/mobile_compat/water_reflection_compat.gdshader" },
         { "res://shaders/vfx/common/vfx_flipbook_shader.gdshader", "res://shaders/mobile_compat/flipbook_compat.gdshader" },
         { "res://shaders/vfx/common/vfx_row_flipbook_shader.gdshader", "res://shaders/mobile_compat/row_flipbook_compat.gdshader" },
-        { "res://shaders/vfx/common/vfx_screen_chromatic_aberration_shader.gdshader", "res://shaders/mobile_compat/screen_chromatic_aberration_compat.gdshader" },
+        { ChromaticShader, "res://shaders/mobile_compat/screen_chromatic_aberration_compat.gdshader" },
         { "res://shaders/hsv.gdshader", "res://shaders/mobile_compat/hsv_compat.gdshader" },
         { "res://shaders/scry_reveal.gdshader", "res://shaders/mobile_compat/scry_reveal_compat.gdshader" },
         { "res://scenes/rest_site/rest_site_light_shader.gdshader", "res://shaders/mobile_compat/rest_site_light_compat.gdshader" },
@@ -115,11 +116,14 @@ public static class ShaderCompatibilityPatches
 #if !STS2_TARGET_1130
         PatchHelper.Patch(harmony, typeof(NEpochSlot), "_Ready", postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(EpochSlotReadyPostfix)));
 #endif
-        PatchHelper.Patch(harmony, typeof(NRadialBlurVfx), "_Ready", postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(RadialBlurReadyPostfix)));
+        PatchHelper.Patch(harmony, typeof(NRadialBlurVfx), "_Ready",
+            prefix: PowerSavingEnabled ? PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(PrepareRadialBlur)) : null,
+            postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(RadialBlurReadyPostfix)));
 #if !STS2_TARGET_1130
         PatchHelper.Patch(harmony, typeof(NCard), "Reload", postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(CardReloadPostfix)));
 #endif
         PatchHelper.Patch(harmony, typeof(NEnergyCounter), "Create", postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(EnergyCounterCreatePostfix)));
+        if (PowerSavingEnabled) InstallPowerEffects(harmony);
     }
 
     public static void GameReadyPostfix(NGame __instance)
@@ -230,7 +234,7 @@ public static class ShaderCompatibilityPatches
 
     public static void RadialBlurReadyPostfix(NRadialBlurVfx __instance)
     {
-        if (!IsEnabled())
+        if (!IsEnabled() || PowerSavingEnabled && __instance.GetNodeOrNull<ColorRect>(Names.Rect) is { } rect && Culled(rect))
             return;
         EnsureOverlayPackLoadedForDiagnostics();
         ReplaceCachedField(__instance, "_blurShader", Names.Rect);
@@ -442,7 +446,7 @@ public static class ShaderCompatibilityPatches
         }
         if (canvasItem.Material is not ShaderMaterial shaderMaterial)
             return;
-        if (!TryResolveReplacement(shaderMaterial, out var replacementPath))
+        if (!TryResolveReplacement(shaderMaterial, out var replacementPath) || PowerSavingEnabled && Culled(canvasItem))
             return;
         if (TryCreateReplacement(shaderMaterial, replacementPath, out var replacementMaterial))
             canvasItem.Material = replacementMaterial;

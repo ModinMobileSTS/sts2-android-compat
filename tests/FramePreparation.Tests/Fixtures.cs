@@ -47,9 +47,11 @@ namespace MegaCrit.Sts2.Core.Nodes.Screens.Timeline
 }
 namespace MegaCrit.Sts2.Core.Nodes.Vfx
 {
-    public partial class NRadialBlurVfx : Node
+    public partial class NRadialBlurVfx : BackBufferCopy
     {
-        public override void _Ready() { }
+        private ShaderMaterial _blurShader;
+        public ShaderMaterial TweenTarget => _blurShader;
+        public override void _Ready() => _blurShader = (ShaderMaterial)GetNode<ColorRect>("Rect").Material;
     }
 }
 namespace MegaCrit.Sts2.Core.Nodes.Rooms
@@ -57,6 +59,13 @@ namespace MegaCrit.Sts2.Core.Nodes.Rooms
     public partial class NCombatRoom : Node
     {
         public static NCombatRoom Instance;
+        public Control CombatVfxContainer { get; private set; }
+        public Control BackCombatVfxContainer { get; private set; }
+        public override void _Ready()
+        {
+            CombatVfxContainer = GetNodeOrNull<Control>("CombatVfxContainer");
+            BackCombatVfxContainer = GetNodeOrNull<Control>("BackCombatVfxContainer");
+        }
     }
 }
 namespace MegaCrit.Sts2.Core.Helpers
@@ -74,7 +83,13 @@ namespace STS2Mobile.Android
     public static class AndroidSettingsBridge
     {
         public static bool Enabled = true;
-        public static bool GetBool(string key, bool fallback) => key == "shader_compatibility_mode" ? Enabled : fallback;
+        public static bool? PowerSaving = System.Environment.GetEnvironmentVariable("STS2_FRAME_POWER_SAVING") == "1" ? true : null;
+        public static bool GetBool(string key, bool fallback) => key switch
+        {
+            "shader_compatibility_mode" => Enabled,
+            "android_power_saving_mode" => PowerSaving ?? fallback,
+            _ => fallback,
+        };
     }
 }
 namespace STS2Mobile

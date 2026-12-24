@@ -19,6 +19,7 @@ internal static class Program
             File.WriteAllText(AndroidSettingsBridge.SettingsPath,
                 "{\"volume_master\":0.75,\"android_compat_pack_enabled\":false,\"android_builtin_full_keyboard\":false,\"android_floating_keyboard_enabled\":true,\"android_block_automatic_keyboard\":true,"
                 + "\"android_input_mode\":\"peripheral\",\"touch_lift_preview\":true,\"mobile_tooltip_mode\":\"hidden\","
+                + "\"fps_limit\":120,\"android_display_refresh_rate_mode\":\"high\",\"android_power_saving_mode\":true,\"shader_compatibility_mode\":false,"
                 + "\"android_combat_render_scale_enabled\":true,\"android_combat_render_scale_percent\":75,\"fullscreen_render_size\":{\"X\":1920,\"Y\":1080},"
                 + "\"preload_enabled\":false,\"preload_render_warmup_enabled\":true,\"preload_runtime_enabled\":false,"
                 + "\"preload_vfx_tree_warmup_enabled\":false,\"preload_combat_animation_warmup_mode\":\"safe\"}");
@@ -32,6 +33,10 @@ internal static class Program
                 || saved["android_builtin_full_keyboard"]?.GetValue<bool>() != false
                 || saved["android_block_automatic_keyboard"]?.GetValue<bool>() != true)
                 throw new InvalidOperationException("Saving in-game settings lost independent keyboard preferences.");
+            if (saved["android_power_saving_mode"]?.GetValue<bool>() != true
+                || saved["shader_compatibility_mode"]?.GetValue<bool>() != false
+                || saved["android_display_refresh_rate_mode"]?.GetValue<string>() != "high")
+                throw new InvalidOperationException("Saving in-game settings changed power saving, shader compatibility or refresh rate.");
             if (saved["android_combat_render_scale_enabled"]?.GetValue<bool>() != true
                 || saved["android_combat_render_scale_percent"]?.GetValue<int>() != 75
                 || saved["fullscreen_render_size"]?["X"]?.GetValue<int>() != 1920
@@ -44,8 +49,8 @@ internal static class Program
                 || saved["preload_vfx_tree_warmup_enabled"]?.GetValue<bool>() != false
                 || saved["preload_combat_animation_warmup_mode"]?.GetValue<string>() != "safe")
                 throw new InvalidOperationException("Saving render-replica warmup preferences changed independent master, runtime, or legacy warmup choices.");
-            if (saved["volume_master"]?.GetValue<double>() != 0.25)
-                throw new InvalidOperationException("Merging Android preferences rolled back the game's new volume setting.");
+            if (saved["volume_master"]?.GetValue<double>() != 0.25 || saved["fps_limit"]?.GetValue<int>() != 60)
+                throw new InvalidOperationException("Merging Android preferences rolled back the game's new volume or FPS cap.");
             CheckPolicy(saved, args.Length == 1 ? args[0] : "upgrade");
             CheckOptimizationRoundTrips();
             CheckPreloadLocalization();
@@ -63,6 +68,7 @@ internal static class Program
         // A typed game settings save discards fields it does not own.
         GameSettings gameSettings = JsonSerializer.Deserialize<GameSettings>(beforeSave)!;
         gameSettings.VolumeMaster = 0.25;
+        gameSettings.FpsLimit = 60;
         File.WriteAllText(AndroidSettingsBridge.SettingsPath, JsonSerializer.Serialize(gameSettings));
         AndroidSettingsMerge.MergeBackAndroidOnlyFields(beforeSave);
         return JsonNode.Parse(File.ReadAllText(AndroidSettingsBridge.SettingsPath))!.AsObject();
@@ -178,6 +184,8 @@ internal static class Program
         {
             var preferences = new JsonObject
             {
+                ["android_power_saving_mode"] = false,
+                ["shader_compatibility_mode"] = true,
                 ["preload_enabled"] = false,
                 ["preload_combat_hit_effect_warmup_enabled"] = true,
             };
@@ -207,6 +215,9 @@ internal static class Program
     {
         [JsonPropertyName("volume_master")]
         public double VolumeMaster { get; set; }
+
+        [JsonPropertyName("fps_limit")]
+        public int FpsLimit { get; set; }
     }
 }
 

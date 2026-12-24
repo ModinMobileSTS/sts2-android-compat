@@ -138,6 +138,11 @@ Current implementation (`STS2AndroidPortCompat`):
   deferred replacement. Cell-fade parameters and time continue to reach the same
   copy, including when compatibility is enabled after cells were already revealed.
   Native pixel regression coverage is in `tests/FramePreparation.Tests`.
+- The separate experimental power saving switch is off by default and read at
+  game launch. It reduces background particles, fog, lights, selected impact
+  sparks and screen distortion without changing the frame cap or viewport.
+  The matching Android engine also interpolates CPU particle positions and
+  can downsample large stock scenery and effect textures before upload.
 - The same shader-compatibility switch enables a narrow Android/Maleoon workaround
   only with the actual `gl_compatibility` renderer. At `NEnergyCounter.Create()`
   return, before tree entry, the known built-in Ironclad front energy-ember emitter

@@ -25,6 +25,8 @@ public partial class Main : Node
             AddChild(game);
             await Frame();
             await CheckShaderLifecycle(game);
+            CheckPowerSavingBackgrounds();
+            await CheckPowerSavingEffects(game);
             await CheckCrystalSphereReveal(game);
             await CheckEnergyParticles(harmony, game);
             await CheckRenderWarmup();

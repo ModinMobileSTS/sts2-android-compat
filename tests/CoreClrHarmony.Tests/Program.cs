@@ -13,6 +13,28 @@ internal static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Score(int value) => value + 4;
 
+    private static int InlineCandidate(int value) => value + 2;
+
+    private static T Legacy<T>(string name) where T : Delegate =>
+        typeof(PlatformTriple).GetMethod(name, [typeof(MethodBase)])
+            .CreateDelegate<T>(PlatformTriple.Current);
+
+    private static void CheckLegacyApi(Harmony mod)
+    {
+        var target = AccessTools.DeclaredMethod(typeof(Program), nameof(InlineCandidate));
+        var disable = Legacy<Func<MethodBase, bool>>("TryDisableInlining");
+        Require(disable(target), "Legacy inlining guard unavailable");
+        var caller = EmitCaller(target);
+        Require(caller(3) == 5, "Unexpected unmodified callback");
+        var body = Legacy<Func<MethodBase, IntPtr>>("GetNativeMethodBody")(target);
+        Require(body != IntPtr.Zero && body == PlatformTriple.Current.GetNativeMethodBody(target, default),
+            "Legacy entry point did not resolve the default variant");
+        mod.Patch(target, postfix: new HarmonyMethod(typeof(Program), nameof(Multiply)));
+        Require(caller(3) == 15, "A caller compiled before the patch bypassed the detour");
+        mod.Unpatch(target, HarmonyPatchType.All, mod.Id);
+        Require(caller(3) == 5, "Late detour survived unpatch");
+    }
+
     private class Card
     {
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -78,7 +100,7 @@ internal static class Program
                 var worker = new Thread(() => RuntimeHelpers.PrepareMethod(bg.MethodHandle));
                 worker.Start();
                 worker.Join();
-                RuntimeHelpers.PrepareMethod(cold.MethodHandle);
+                Legacy<Action<MethodBase>>("Compile")(cold);
                 var count = profile.Drain(events);
                 Require(profile.Save(count), "No foreground JIT event captured");
                 Require(profile.Cost(bg.MetadataToken) == 0, "Background JIT learned as foreground work");
@@ -113,6 +135,8 @@ internal static class Program
         HarmonyMethodReferenceImporterShim.Initialize();
         var game = new Harmony("synthetic.compat");
         var mod = new Harmony("synthetic.mod");
+        CheckLegacyApi(mod);
+        if (Environment.Version.Major >= 11) ModImageTests.Run(mod);
         var score = AccessTools.DeclaredMethod(typeof(Program), nameof(Score));
         var play = AccessTools.DeclaredMethod(typeof(Card), nameof(Card.Play));
         var move = AccessTools.AsyncMoveNext(AccessTools.DeclaredMethod(typeof(Program), nameof(ResolveTurn)));

@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/ManagedRuntime.cs" Link="ManagedRuntime.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CoreClrJitLearning.cs" Link="CoreClrJitLearning.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/CoreClrModImages.cs" Link="CoreClrModImages.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/LearnedJitProfile.cs" Link="LearnedJitProfile.cs" />
     <Compile Include="../../STS2AndroidPortCompat/HarmonyAndroidCompat.cs" Link="HarmonyAndroidCompat.cs" />
     <Compile Include="../../STS2AndroidPortCompat/HarmonyMethodReferenceImporterShim.cs" Link="HarmonyMethodReferenceImporterShim.cs" />

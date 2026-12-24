@@ -85,6 +85,11 @@ Current implementation (`STS2AndroidPortCompat`):
   Steam mod enumeration. It honors the game's startup skip gates and, in
   v0.115.0, preserves its startup log path and once-only initialization guard.
   Runtime manifest aliases accept only file basenames and never follow symlinks.
+  On ARM64 CoreCLR 11, path loads of unsigned x64 IL-only DLLs in this MOD
+  directory use private copies. `Assembly.Location` still points at the MOD's
+  own resources. Native and signed images are not converted. Run
+  `DOTNET_BIN=/path/to/dotnet11 tools/test-coreclr-harmony.sh` with the paired
+  launcher BCL for the loader and legacy `PlatformTriple` regressions.
   Run `dotnet run --project tests/ModManifestAlias.Tests/ModManifestAlias.Tests.csproj`
   for isolated path and startup regressions (no game assemblies required).
 - `ModelDbInitPatch` keeps early vanilla models in a shadow registry until

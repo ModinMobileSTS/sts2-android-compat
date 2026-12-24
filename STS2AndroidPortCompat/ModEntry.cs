@@ -156,6 +156,12 @@ public static class ModEntry
         ApplyPatchGroup("Android card pool connections", () => PoolSignalPatches.Apply(_harmony));
         ApplyPatchGroup("Android replay buffer", () => ReplayBufferPatches.Apply(_harmony));
 
+        if (!ManagedRuntime.IsMono && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+        {
+            ApplyPatchGroup("CoreCLR MOD images", () => CoreClrModImages.Install(_harmony, Android.AppPaths.ModsDir,
+                Path.Combine(Path.GetDirectoryName(Android.AppPaths.DataDir), "cache", "coreclr-mods")));
+        }
+
         ApplyPatchGroup("LAN/mod-loader diagnostic patches", () =>
         {
             LanMultiplayerBootstrapPatches.Apply(_harmony);

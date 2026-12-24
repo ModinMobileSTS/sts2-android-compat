@@ -302,7 +302,6 @@ internal sealed class GlesProgramWarmup
         if (startup)
         {
             Prepare(default, Kind.ParticleCopy, "particle copy");
-            Prepare(default, Kind.DefaultCanvas, "default canvas");
             Prepare(default, Kind.CanvasGroup, "canvas group");
             Prepare(default, Kind.ClipChildren, "child clipping");
         }
@@ -376,6 +375,9 @@ internal sealed class GlesProgramWarmup
             }
             _canvas.Clear();
         }
+        // A deferred material can share the default shader's disk key but own
+        // a different set of live programs. Write the complete command set last.
+        if (startup) Prepare(default, Kind.DefaultCanvas, "default canvas");
         if (deferred != null && !Expired()) Scanned.UnionWith(deferred);
         PatchHelper.Log($"GLES prepare end: phase={phase} inputs={done} files={_files.Count} failed_targets={_failed} elapsed_ms={Time.GetTicksMsec() - started} {Stats()}");
 

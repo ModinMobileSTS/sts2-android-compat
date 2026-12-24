@@ -138,8 +138,8 @@ Current implementation (`STS2AndroidPortCompat`):
   deferred replacement. Cell-fade parameters and time continue to reach the same
   copy, including when compatibility is enabled after cells were already revealed.
   Native pixel regression coverage is in `tests/FramePreparation.Tests`.
-- The separate experimental power saving switch is off by default and read at
-  game launch. It reduces background particles, fog, lights, selected impact
+- The separate experimental power saving switch defaults to on when absent.
+  The launch snapshot respects a saved opt-out. It reduces background particles, fog, lights, selected impact
   sparks and screen distortion without changing the frame cap or viewport.
   It also simplifies selected decorative effects on Spine characters, including
   mods. The matching Android engine can downsample large scenery, effect and

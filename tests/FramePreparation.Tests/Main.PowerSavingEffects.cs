@@ -24,11 +24,11 @@ public partial class Main
     private const string PowerRoom = "res://scenes/rooms/combat_room.tscn";
     private const string PowerVfx = "res://scenes/vfx/";
 
-    // Run once without the setting and once with STS2_FRAME_POWER_SAVING=1.
+    private static readonly bool ExpectPowerSaving = System.Environment.GetEnvironmentVariable("STS2_FRAME_POWER_SAVING") != "0";
     // The actual process snapshot must survive changes to both settings.
     private async Task CheckPowerSavingEffects(NGame game)
     {
-        bool saving = System.Environment.GetEnvironmentVariable("STS2_FRAME_POWER_SAVING") == "1";
+        bool saving = ExpectPowerSaving;
         var viewport = new SubViewport
         {
             // Godot GLES only allocates a screen back buffer if both dimensions exceed 40.

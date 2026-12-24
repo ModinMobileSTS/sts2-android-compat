@@ -24,7 +24,7 @@ namespace STS2Mobile.Patches;
 /// </summary>
 public static partial class ShaderCompatibilityPatches
 {
-    internal static bool PowerSavingEnabled { get; } = AndroidSettingsBridge.GetBool("android_power_saving_mode", false);
+    internal static bool PowerSavingEnabled { get; } = AndroidSettingsBridge.GetBool("android_power_saving_mode", true);
     private const string OverlayPackFileName = "port_compat.pck";
     private const string IroncladEnergyCounterScene = "res://scenes/combat/energy_counters/ironclad_energy_counter.tscn";
     private const string IroncladEnergyFrontScene = "res://scenes/vfx/energy/ironclad/ironclad_energy_vfx_front.tscn";

@@ -46,7 +46,7 @@ public partial class Main
 
     private async Task CheckPowerSavingSpine(NGame game)
     {
-        bool saving = System.Environment.GetEnvironmentVariable("STS2_FRAME_POWER_SAVING") == "1";
+        bool saving = ExpectPowerSaving;
         bool compatibility = AndroidSettingsBridge.Enabled;
         int fps = Engine.MaxFps;
         var viewport = new SubViewport { Size = new Vector2I(96, 64), World2D = new World2D(), Disable3D = true,
@@ -194,7 +194,7 @@ public partial class Main
     private static void CheckOriginalSpineShader(NGame game)
     {
         if (string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("STS2_FRAME_FLOOR_PCK"))) return;
-        bool saving = System.Environment.GetEnvironmentVariable("STS2_FRAME_POWER_SAVING") == "1";
+        bool saving = ExpectPowerSaving;
         const string scene = "res://scenes/creature_visuals/ironclad.tscn";
         var original = ResourceLoader.Load<Shader>("res://shaders/vfx/vfx_stepped_shader_fire_flat.tres");
         Require(original != null, "Could not read the original stepped flame shader.");

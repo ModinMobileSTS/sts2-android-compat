@@ -83,7 +83,12 @@ namespace STS2Mobile.Android
     public static class AndroidSettingsBridge
     {
         public static bool Enabled = true;
-        public static bool? PowerSaving = System.Environment.GetEnvironmentVariable("STS2_FRAME_POWER_SAVING") == "1" ? true : null;
+        public static bool? PowerSaving = System.Environment.GetEnvironmentVariable("STS2_FRAME_POWER_SAVING") switch
+        {
+            "0" => false,
+            "1" => true,
+            _ => null,
+        };
         public static bool GetBool(string key, bool fallback) => key switch
         {
             "shader_compatibility_mode" => Enabled,

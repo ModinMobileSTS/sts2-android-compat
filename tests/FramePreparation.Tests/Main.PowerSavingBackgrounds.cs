@@ -5,7 +5,7 @@ public partial class Main
 {
     private void CheckPowerSavingBackgrounds()
     {
-        bool saving = System.Environment.GetEnvironmentVariable("STS2_FRAME_POWER_SAVING") == "1";
+        bool saving = ExpectPowerSaving;
         int fps = Engine.MaxFps;
         Vector2I screen = GetWindow().Size;
         const string rootPath = "res://scenes/backgrounds/underdocks/underdocks_background.tscn";

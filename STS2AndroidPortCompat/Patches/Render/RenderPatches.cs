@@ -21,19 +21,22 @@ public static class RenderPatches
         Run("combat backgrounds", () => CombatBackgroundRendering.Apply(harmony));
         Run("room behind screens", () => HideRoomBehindScreens.Apply(harmony));
         Run("card portraits", () => CardPortraitPassthrough.Apply(harmony));
+        Run("self-test", () => RenderSelfTest.Apply(harmony));
         Run("timeline slots", () => TimelineSlotViewports.Apply(harmony));
         Run("visual effects", () => EffectPatches.Apply(harmony));
         Run("per-frame watchers", () => Patch(harmony, Game, "_Ready", typeof(RenderPatches), postfix: nameof(GameReadyPostfix)));
         PatchHelper.Log("Render patches installed");
     }
 
-    private static void GameReadyPostfix()
+    // Also called by the PC smoke-test mod, which loads after NGame._Ready has already started
+    internal static void GameReadyPostfix()
     {
         if (_hooksStarted) return;
         _hooksStarted = true;
         Run("room behind screens", HideRoomBehindScreens.Hook);
         Run("idle transition overlay", IdleTransitionHider.Hook);
         Run("shop behind items", ShopBehindItems.Hook);
+        Run("self-test", RenderSelfTest.Hook);
         Run("timeline slots", TimelineSlotViewports.Hook);
         Run("main menu blur", MenuBlurOptimizer.Hook);
         Run("game-over preload", GameOverPreloader.Hook);

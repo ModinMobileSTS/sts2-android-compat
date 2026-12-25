@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    PC smoke tests: the render options and RenderSelfTest built as a mod for the Steam PC game (same game
+    version as the Android target). run-pc-smoke.ps1 builds it, installs it into <game>/mods/STS2PcSmoke,
+    starts the game and prints the report. See README.md.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>STS2PcSmoke</AssemblyName>
+    <RootNamespace>STS2Mobile</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DefineConstants>$(DefineConstants);STS2_TARGET_1110;PC_SMOKE</DefineConstants>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2</GameDir>
+    <GameData>$(GameDir)\data_sts2_windows_x86_64</GameData>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/Patches/Render/*.cs" LinkBase="Render" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/RenderPerformancePatches.cs" Link="RenderPerformancePatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Android/AndroidSettingsBridge.cs" Link="AndroidSettingsBridge.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/PatchHelper.cs" Link="PatchHelper.cs" />
+    <Compile Include="*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="sts2"><HintPath>$(GameData)\sts2.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GodotSharp"><HintPath>$(GameData)\GodotSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(GameData)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

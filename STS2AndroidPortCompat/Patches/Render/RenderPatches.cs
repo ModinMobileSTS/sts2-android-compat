@@ -21,6 +21,7 @@ public static class RenderPatches
         Run("combat backgrounds", () => CombatBackgroundRendering.Apply(harmony));
         Run("room behind screens", () => HideRoomBehindScreens.Apply(harmony));
         Run("card portraits", () => CardPortraitPassthrough.Apply(harmony));
+        Run("visual effects", () => EffectPatches.Apply(harmony));
         Run("per-frame watchers", () => Patch(harmony, Game, "_Ready", typeof(RenderPatches), postfix: nameof(GameReadyPostfix)));
         PatchHelper.Log("Render patches installed");
     }
@@ -31,6 +32,7 @@ public static class RenderPatches
         _hooksStarted = true;
         Run("room behind screens", HideRoomBehindScreens.Hook);
         Run("idle transition overlay", IdleTransitionHider.Hook);
+        Run("shop behind items", ShopBehindItems.Hook);
         Run("main menu blur", MenuBlurOptimizer.Hook);
         Run("game-over preload", GameOverPreloader.Hook);
     }
@@ -85,6 +87,7 @@ internal static class GameTypes
     public static readonly Type? Card = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Cards.NCard");
     public static readonly Type? MainMenu = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu");
     public static readonly Type? Transition = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.NTransition");
+    public static readonly Type? CombatRoom = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom");
 
     public static T? Get<T>(MemberInfo? member, object instance) where T : class => member switch
     {

@@ -11,6 +11,7 @@ public static class SpineThrottle
 {
     private const string SpineSpriteClass = "SpineSprite";
     private const int UpdateModeManual = 2;
+    private const string OriginalModeMeta = "sts2mobile_spine_mode";
 
     private static readonly List<Entry> Entries = [];
     private static bool _hooked;
@@ -39,6 +40,7 @@ public static class SpineThrottle
         var count = 0;
         foreach (var sprite in FindSpineSprites(root))
         {
+            if (!sprite.HasMeta(OriginalModeMeta)) sprite.SetMeta(OriginalModeMeta, sprite.Get("update_mode"));
             sprite.Set("update_mode", UpdateModeManual);
             if (divisor > 1) Entries.Add(new Entry(sprite, divisor));
             count++;
@@ -48,6 +50,18 @@ public static class SpineThrottle
         if (_hooked || Entries.Count == 0) return;
         RenderPatches.OnEveryFrame(OnProcessFrame);
         _hooked = true;
+    }
+
+    // Gives the sprites under root their own update mode back
+    public static void Restore(Node root)
+    {
+        foreach (var sprite in FindSpineSprites(root))
+        {
+            if (!sprite.HasMeta(OriginalModeMeta)) continue;
+            sprite.Set("update_mode", sprite.GetMeta(OriginalModeMeta));
+            sprite.RemoveMeta(OriginalModeMeta);
+            Entries.RemoveAll(entry => entry.Sprite == sprite);
+        }
     }
 
     private static IEnumerable<GodotObject> FindSpineSprites(Node root)

@@ -1,4 +1,6 @@
 #nullable enable
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Godot;
@@ -97,6 +99,67 @@ internal static class IdleTransitionHider
         if (material.GetShaderParameter(Threshold).AsSingle() >= 1e-6f) return;
         transition.Visible = false;
         _hiddenByUs = true;
+    }
+}
+
+// The shop keeps drawing the merchant and the room behind its item list, which only darkens them to 80%.
+// While the list is fully open, stop drawing what it covers and make its backstop opaque. Visible: the shop no
+// longer shows through the backstop.
+internal static class ShopBehindItems
+{
+    private static readonly Type? MerchantRoom = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Rooms.NMerchantRoom");
+    private static readonly PropertyInfo? Instance = MerchantRoom == null ? null : AccessTools.Property(MerchantRoom, "Instance");
+    private static readonly PropertyInfo? Inventory = MerchantRoom == null ? null : AccessTools.Property(MerchantRoom, "Inventory");
+    private static readonly List<CanvasItem> Hidden = new();
+    private static CanvasItem? _backstop;
+
+    public static void Hook() => RenderPatches.OnEveryFrame(OnProcessFrame);
+
+    private static void OnProcessFrame()
+    {
+        var room = Instance?.GetValue(null) as Node;
+        var inventory = room == null || !GodotObject.IsInstanceValid(room) ? null : Inventory?.GetValue(room) as Control;
+        var backstop = inventory?.GetNodeOrNull<CanvasItem>("Backstop");
+        // Fully faded in: the opening tween ends at 0.8
+        var open = RenderOptions.HideShopBehindItems && backstop != null && inventory!.IsVisibleInTree()
+                   && Traverse.Create(inventory).Property("IsOpen").GetValue() is true && backstop.Modulate.A >= 0.79f;
+
+        if (open && Hidden.Count == 0)
+            Cover(room!, inventory!, backstop!);
+        else if (!open && Hidden.Count > 0)
+            Uncover();
+    }
+
+    // Hides everything drawn below the item list, from the list up to the shop room
+    private static void Cover(Node room, Node inventory, CanvasItem backstop)
+    {
+        for (Node node = inventory; node != room && node.GetParent() is { } parent; node = parent)
+        {
+            foreach (var sibling in parent.GetChildren())
+            {
+                if (sibling == node) break;
+                if (sibling is CanvasItem { Visible: true } item)
+                {
+                    item.Visible = false;
+                    Hidden.Add(item);
+                }
+            }
+        }
+        backstop.Modulate = backstop.Modulate with { A = 1f };
+        _backstop = backstop;
+    }
+
+    private static void Uncover()
+    {
+        foreach (var item in Hidden)
+        {
+            if (GodotObject.IsInstanceValid(item)) item.Visible = true;
+        }
+        Hidden.Clear();
+        // Back to the darkness the shop uses, unless the closing tween already took over
+        if (_backstop != null && GodotObject.IsInstanceValid(_backstop) && _backstop.Modulate.A > 0.99f)
+            _backstop.Modulate = _backstop.Modulate with { A = 0.8f };
+        _backstop = null;
     }
 }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using Godot;
 using HarmonyLib;
@@ -11,6 +12,7 @@ using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
 using MegaCrit.Sts2.Core.Saves;
 using STS2Mobile.Android;
+using STS2Mobile.Patches.Render;
 
 namespace STS2Mobile.Patches;
 
@@ -145,9 +147,9 @@ public static class AndroidInGameSettingsPatches
             var tabManager = __instance.GetNodeOrNull<NSettingsTabManager>("%SettingsTabManager");
             if (tabManager == null || tabManager.GetNodeOrNull(MobileTabName) != null)
                 return;
-            if (AddCustomTab(__instance, tabManager, MobileTabName, MobilePanelName, T("移动端", "Mobile"), BuildRows))
+            if (AddCustomTab(__instance, tabManager, MobileTabName, MobilePanelName, RenderText.Get("tab.mobile"), BuildRows))
                 PatchHelper.Log("Added Android/mobile settings tab to in-game settings screen.");
-            if (AddCustomTab(__instance, tabManager, PerformanceTabName, PerformancePanelName, T("性能", "Performance"), BuildPerformanceRows))
+            if (AddCustomTab(__instance, tabManager, PerformanceTabName, PerformancePanelName, RenderText.Get("tab.performance"), BuildPerformanceRows))
                 PatchHelper.Log("Added performance settings tab to in-game settings screen.");
         }
         catch (Exception exception)
@@ -193,13 +195,46 @@ public static class AndroidInGameSettingsPatches
         tab.FocusMode = Control.FocusModeEnum.All;
         if (tab.GetNodeOrNull<Label>("Label") is { } label)
             label.Text = labelText;
+        // Long translations (Производительность) need a smaller font than the vanilla tab names ever do
+        if (tab.GetNodeOrNull<MegaCrit.Sts2.addons.mega_text.MegaLabel>("Label") is { } megaLabel)
+            megaLabel.MinFontSize = Math.Min(megaLabel.MinFontSize, 14);
         var rightTrigger = tabManager.GetNodeOrNull<TextureRect>("RightTriggerIcon");
         tabManager.AddChild(tab);
         tab.SetLabel(labelText);
+        // Fit at the tab's real width, also after the tab bar lays it out again
+        tab.Connect(Control.SignalName.Resized, Callable.From(() => FitTabLabel(tab, labelText)));
+        Callable.From(() => FitTabLabel(tab, labelText)).CallDeferred();
         if (rightTrigger != null)
             tabManager.MoveChild(tab, Math.Max(0, rightTrigger.GetIndex()));
         tab.SetMeta("sts2mobile_panel", panel.GetPath());
         return tab;
+    }
+
+    // The label grows with its text instead of shrinking it, so measure the text against the button and cap the
+    // label's own auto-size at the largest size that fits (it re-sizes itself on every resize, overriding a plain font size)
+    private static int? _tabFontSize;
+
+    private static void FitTabLabel(NSettingsTab tab, string text)
+    {
+        if (!GodotObject.IsInstanceValid(tab) || tab.GetNodeOrNull<MegaCrit.Sts2.addons.mega_text.MegaLabel>("Label") is not { } label)
+            return;
+        var font = label.GetThemeFont("font");
+        // The vanilla size, before any cap of ours
+        var size = _tabFontSize ??= label.MaxFontSize;
+        // Room for the button's frame, which grows a little on the selected tab
+        var maxWidth = tab.Size.X - 48f;
+        if (font == null || size <= 0 || maxWidth <= 0)
+            return;
+        while (size > 12 && font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X > maxWidth)
+            size--;
+        if (label.MaxFontSize == size && label.GetThemeFontSize("font_size") == size)
+            return;
+        label.MinFontSize = Math.Min(label.MinFontSize, size);
+        label.MaxFontSize = size;
+        tab.SetLabel(text);
+        // The label's own sizing does not shrink it here, so set the size directly
+        label.AutoSizeEnabled = false;
+        label.AddThemeFontSizeOverride("font_size", size);
     }
 
     private static Control CreatePanel(Node settingsScreen, string panelName, Action<VBoxContainer> buildRows)
@@ -252,29 +287,107 @@ public static class AndroidInGameSettingsPatches
         target.MouseFilter = Control.MouseFilterEnum.Pass;
     }
 
+    private static readonly (RenderPerformancePatches.Group Group, string TextId)[] PerformanceGroups =
+    {
+        (RenderPerformancePatches.Group.Backgrounds, "group.backgrounds"),
+        (RenderPerformancePatches.Group.CombatEffects, "group.combat"),
+        (RenderPerformancePatches.Group.Menus, "group.menus"),
+    };
+
+    private static VBoxContainer _performanceRows;
+    private static RenderPerformancePatches.GraphicsPreset _shownPreset;
+
+    // Setting name with its explanation and its impact in smaller grey text underneath
+    private static string PerformanceLabel(string label, string description, string impact = null)
+    {
+        var details = string.Join("\n", new[] { description, impact }.Where(text => !string.IsNullOrEmpty(text)));
+        return details.Length == 0 ? label : $"{label}\n[font_size=21][color=#b3aa98]{details}[/color][/font_size]";
+    }
+
+    private static string ImpactLine(RenderPerformancePatches.Option option) =>
+        string.Format(RenderText.Get("impact.format"),
+            RenderText.Get("impact." + option.Gpu.ToString().ToLowerInvariant()),
+            RenderText.Get("impact." + option.Cpu.ToString().ToLowerInvariant()));
+
     private static void BuildPerformanceRows(VBoxContainer content)
     {
-        AddHeader(content, T("无可见变化", "No visible change"));
-        foreach (var option in RenderPerformancePatches.Switches)
-        {
-            if (option.Default)
-                AddSwitchRow(content, option.Key, T(option.LabelZh, option.LabelEn), option.Default, option.Set);
-        }
+        _performanceRows = content;
+        AddPresetRow(content);
 
-        AddHeader(content, T("会改变画面", "Changes how the game looks"));
-        foreach (var option in RenderPerformancePatches.Switches)
+        foreach (var group in PerformanceGroups)
         {
-            if (!option.Default)
-                AddSwitchRow(content, option.Key, T(option.LabelZh, option.LabelEn), option.Default, option.Set);
+            AddHeader(content, RenderText.Get(group.TextId));
+            foreach (var option in RenderPerformancePatches.Options)
+            {
+                if (option.Group != group.Group)
+                    continue;
+                var label = PerformanceLabel(option.Label, option.Description, ImpactLine(option));
+                if (option.IsSwitch)
+                {
+                    AddSwitchRow(content, option.Key, label, option.Fallback == "true", value =>
+                    {
+                        option.Set(value ? "true" : "false");
+                        OnPerformanceOptionChanged();
+                    });
+                }
+                else
+                {
+                    var values = new (string Value, string Label)[option.Values.Length];
+                    for (var i = 0; i < values.Length; i++)
+                        values[i] = (option.Values[i], RenderText.Get("value." + option.Values[i]));
+                    AddStringPaginatorRow(content, option.Key, label, values, option.Fallback, value =>
+                    {
+                        option.Set(value);
+                        OnPerformanceOptionChanged();
+                    });
+                }
+            }
         }
-        var portraitRates = new (string Value, string Label)[RenderPerformancePatches.PortraitRates.Length];
-        for (var i = 0; i < portraitRates.Length; i++)
+    }
+
+    // The arrows only step through the presets; Custom is shown while the options match none of them
+    private static void AddPresetRow(VBoxContainer content)
+    {
+        var current = RenderPerformancePatches.CurrentPreset();
+        _shownPreset = current;
+        var presets = RenderPerformancePatches.Presets;
+        var labels = presets.Select(entry => RenderText.Get("preset." + entry.Value)).ToArray();
+        var index = Array.FindIndex(presets, entry => entry.Preset == current);
+        var row = AddBaseRow(content, PerformanceLabel(RenderText.Get(RenderPerformancePatches.PresetKey),
+            RenderText.Description(RenderPerformancePatches.PresetKey)));
+        var paginator = CreateOfficialPaginator(labels, index < 0 ? Array.FindIndex(presets, entry => entry.Preset == RenderPerformancePatches.GraphicsPreset.Balanced) : index, i =>
         {
-            var rate = RenderPerformancePatches.PortraitRates[i];
-            portraitRates[i] = (rate.Value, T(rate.LabelZh, rate.LabelEn));
-        }
-        AddStringPaginatorRow(content, RenderPerformancePatches.PortraitRateKey, T("角色选择立绘动画", "Character select portrait animation"),
-            portraitRates, "full", RenderPerformancePatches.SetPortraitRate);
+            RenderPerformancePatches.ApplyPreset(presets[Mathf.Clamp(i, 0, presets.Length - 1)].Value);
+            RenderPerformancePatches.ApplyLive();
+            RebuildPerformanceRows();
+        });
+        if (index < 0)
+            paginator.OverrideText = RenderText.Get("preset.custom");
+        row.AddChild(paginator);
+    }
+
+    private static void OnPerformanceOptionChanged()
+    {
+        RenderPerformancePatches.ApplyLive();
+        if (RenderPerformancePatches.CurrentPreset() != _shownPreset)
+            RebuildPerformanceRows();
+    }
+
+    // Rows read their value when built, so a preset change rebuilds them. Deferred, since it runs from a row's own callback.
+    private static void RebuildPerformanceRows()
+    {
+        Callable.From(() =>
+        {
+            var content = _performanceRows;
+            if (content == null || !GodotObject.IsInstanceValid(content))
+                return;
+            foreach (Node child in content.GetChildren())
+            {
+                content.RemoveChild(child);
+                child.QueueFree();
+            }
+            BuildPerformanceRows(content);
+        }).CallDeferred();
     }
 
     private static void BuildRows(VBoxContainer content)
@@ -1081,6 +1194,8 @@ public partial class AndroidSettingsPaginator : NPaginator
     public string[] Labels { get; set; } = Array.Empty<string>();
     public int InitialIndex { get; set; }
     public Action<int> Changed { get; set; }
+    // Shown instead of the current label until an arrow is pressed (a state the arrows cannot step to)
+    public string OverrideText { get; set; }
 
     public override void _Ready()
     {
@@ -1093,6 +1208,7 @@ public partial class AndroidSettingsPaginator : NPaginator
 
     protected override void OnIndexChanged(int index)
     {
+        OverrideText = null;
         _currentIndex = Mathf.Clamp(index, 0, _options.Count - 1);
         UpdateLabel();
         Changed?.Invoke(_currentIndex);
@@ -1101,7 +1217,7 @@ public partial class AndroidSettingsPaginator : NPaginator
     private void UpdateLabel()
     {
         if (_label != null)
-            _label.SetTextAutoSize(_options[_currentIndex]);
+            _label.SetTextAutoSize(OverrideText ?? _options[_currentIndex]);
     }
 }
 

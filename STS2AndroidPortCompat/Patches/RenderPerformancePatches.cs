@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
 using HarmonyLib;
 using STS2Mobile.Patches.Render;
 using STS2Mobile.Android;
@@ -6,52 +9,159 @@ using STS2Mobile.Android;
 namespace STS2Mobile.Patches;
 
 /// <summary>
-/// Render savings from Patches/Render. Options are companion settings, shown in their own
-/// "Performance" tab of the in-game settings. Savings that do not change what the player sees
-/// are on by default; the ones that do are off.
+/// Render savings and visual effect options from Patches/Render. Savings with no visible change are always on;
+/// the options here change how the game looks and are companion settings, shown in their own "Performance" tab
+/// of the in-game settings. A graphics quality preset sets all of them at once; when the options no longer match
+/// any preset, the preset shows as Custom. The defaults are the Balanced preset.
 /// </summary>
 public static class RenderPerformancePatches
 {
-    public sealed class Switch
+    public enum Group
     {
-        public readonly string Key;
-        public readonly string LabelZh;
-        public readonly string LabelEn;
-        public readonly bool Default;
-        public readonly Action<bool> Set;
-
-        public Switch(string key, string labelZh, string labelEn, bool fallback, Action<bool> set)
-        {
-            Key = key;
-            LabelZh = labelZh;
-            LabelEn = labelEn;
-            Default = fallback;
-            Set = set;
-        }
+        Backgrounds,
+        CombatEffects,
+        Menus
     }
 
-    public const string PortraitRateKey = "render_portrait_animation_rate";
-
-    public static readonly Switch[] Switches =
+    // Order of the preset paginator, lowest quality first; Custom is only shown, never picked
+    public enum GraphicsPreset
     {
-        new("render_hide_room_behind_screens", "地图和全屏菜单后不渲染房间", "Hide room behind map and menus", true, v => RenderOptions.HideRoomBehindScreens = v),
-        new("render_hide_idle_transition_overlay", "隐藏空闲的过渡层", "Hide idle transition overlay", true, v => RenderOptions.HideIdleTransitionOverlay = v),
-        new("render_hide_idle_menu_blur", "隐藏空闲的主菜单模糊", "Hide idle main menu blur", true, v => RenderOptions.HideIdleMenuBlur = v),
-        new("render_simplify_card_rendering", "简化卡牌渲染", "Simplify card rendering", true, v => RenderOptions.SimplifyCardRendering = v),
-        new("render_preload_game_over_screen", "后台预载结算画面", "Preload game-over screen", true, v => RenderOptions.PreloadGameOverScreen = v),
-        new("render_hide_background_particles", "隐藏战斗背景粒子", "Hide combat background particles", false, v => RenderOptions.HideBackgroundParticles = v),
-        new("render_freeze_combat_backgrounds", "冻结战斗背景动画", "Freeze combat backgrounds", false, v => RenderOptions.FreezeCombatBackgrounds = v),
-        new("render_flatten_combat_backgrounds", "战斗背景合并为单张图", "Flatten combat backgrounds", false, v => RenderOptions.FlattenCombatBackgrounds = v),
-        new("render_simple_menu_backdrop", "子菜单使用纯色背景", "Plain submenu backdrop", false, v => RenderOptions.SimpleMenuBackdrop = v),
+        Potato,
+        Low,
+        Balanced,
+        Default,
+        Custom
+    }
+
+    // How much an option saves, shown under its explanation
+    public enum Impact
+    {
+        Low,
+        Medium,
+        High
+    }
+
+    public sealed class Option
+    {
+        public readonly Group Group;
+        public readonly string Key;
+        public readonly Impact Gpu;
+        public readonly Impact Cpu;
+        // Null for an on/off switch, the choices otherwise
+        public readonly string[] Values;
+        // The value in Potato, Low, Balanced and Default
+        private readonly string[] _presetValues;
+        private readonly Action<string> _apply;
+
+        public Option(Group group, string key, Impact gpu, Impact cpu, string[] values, string[] presetValues, Action<string> apply)
+        {
+            Group = group;
+            Key = key;
+            Gpu = gpu;
+            Cpu = cpu;
+            Values = values;
+            _presetValues = presetValues;
+            _apply = apply;
+        }
+
+        public bool IsSwitch => Values == null;
+        public string Fallback => PresetValue(GraphicsPreset.Balanced);
+        public string PresetValue(GraphicsPreset preset) => _presetValues[(int)preset];
+
+        // Texts live in RenderText, under the settings key
+        public string Label => RenderText.Get(Key);
+        public string Description => RenderText.Description(Key);
+
+        public string Current => IsSwitch
+            ? AndroidSettingsBridge.GetBool(Key, Fallback == "true") ? "true" : "false"
+            : AndroidSettingsBridge.GetString(Key, Fallback);
+
+        public void Load() => _apply(Current);
+
+        public void Set(string value) => _apply(value);
+
+        public void ApplyPreset(GraphicsPreset preset, JsonObject settings)
+        {
+            var value = PresetValue(preset);
+            if (IsSwitch)
+                settings[Key] = value == "true";
+            else
+                settings[Key] = value;
+            _apply(value);
+        }
+
+        public bool Matches(GraphicsPreset preset) => string.Equals(Current, PresetValue(preset), StringComparison.OrdinalIgnoreCase);
+    }
+
+    public const string PresetKey = "render_graphics_preset";
+
+    public static readonly (GraphicsPreset Preset, string Value)[] Presets =
+    {
+        (GraphicsPreset.Potato, "potato"),
+        (GraphicsPreset.Low, "low"),
+        (GraphicsPreset.Balanced, "balanced"),
+        (GraphicsPreset.Default, "default"),
     };
 
-    public static readonly (string Value, string LabelZh, string LabelEn, SpineRate Rate)[] PortraitRates =
+    // Preset values in the order Potato, Low, Balanced, Default
+    private static readonly string[] OnBelowBalanced = { "true", "true", "false", "false" };
+    private static readonly string[] OnExceptDefault = { "true", "true", "true", "false" };
+
+    public static readonly Option[] Options =
     {
-        ("full", "完整", "Full", SpineRate.Full),
-        ("half", "一半", "Half", SpineRate.Half),
-        ("third", "三分之一", "Third", SpineRate.Third),
-        ("frozen", "静止", "Frozen", SpineRate.Frozen),
+        new(Group.Backgrounds, "render_bg_particles", Impact.Medium, Impact.Low, null, OnBelowBalanced,
+            v => RenderOptions.HideBackgroundParticles = v == "true"),
+        new(Group.Backgrounds, "render_bg_animation", Impact.High, Impact.Medium, new[] { "animated", "frozen", "flattened" },
+            new[] { "flattened", "frozen", "animated", "animated" }, SetBackgroundAnimation),
+        new(Group.Backgrounds, "render_scenery_effects", Impact.Medium, Impact.Medium, null, OnBelowBalanced, v =>
+        {
+            var on = v == "true";
+            EffectOptions.DisableInsatiableSandfalls = on;
+            EffectOptions.DisableOtherInsatiableSandEffects = on;
+            EffectOptions.DisableWaterfallGiantWaterfalls = on;
+            EffectOptions.FreezeWaterfallGiantBackground = on;
+            EffectOptions.DisableRainEffect = on;
+        }),
+
+        new(Group.CombatEffects, "render_attack_effects", Impact.Medium, Impact.Medium, new[] { "default", "reduced", "disabled" },
+            new[] { "disabled", "reduced", "reduced", "default" }, SetAttackEffects),
+        new(Group.CombatEffects, "render_fullscreen_effects", Impact.High, Impact.Low, null, OnExceptDefault, v =>
+        {
+            var on = v == "true";
+            EffectOptions.DisablePurpleDoomOverlay = on;
+            EffectOptions.DisableRadialBlurEffect = on;
+            EffectOptions.DisableScreamEffect = on;
+            EffectOptions.DisableSpookyScreamEffect = on;
+        }),
+        new(Group.CombatEffects, "render_character_effects", Impact.Low, Impact.Low, null, OnBelowBalanced, v =>
+        {
+            var on = v == "true";
+            EffectOptions.DisableRegentAttackEffect = on;
+            EffectOptions.DisableSovereignBladeMovement = on;
+            EffectOptions.DisableDefectPowerUpAnimation = on;
+        }),
+
+        new(Group.Menus, "render_hide_shop_behind_items", Impact.High, Impact.Medium, null, OnBelowBalanced,
+            v => RenderOptions.HideShopBehindItems = v == "true"),
+        new(Group.Menus, "render_simple_menu_backdrop", Impact.High, Impact.Low, null, OnBelowBalanced,
+            v => RenderOptions.SimpleMenuBackdrop = v == "true"),
+        new(Group.Menus, "render_portrait_animation_rate", Impact.Low, Impact.Medium, new[] { "full", "half", "third", "frozen" },
+            new[] { "frozen", "half", "full", "full" }, SetPortraitRate),
+        new(Group.Menus, "render_timeline_effects", Impact.Medium, Impact.Low, null, OnExceptDefault, v =>
+        {
+            var on = v == "true";
+            EffectOptions.FreezeBackgroundStars = on;
+            EffectOptions.HideConfetti = on;
+            EffectOptions.DisableUnlockShockwaves = on;
+        }),
+        new(Group.Menus, "render_hide_card_glow", Impact.Medium, Impact.Low, null, OnExceptDefault,
+            v => EffectOptions.DisableRareCardGlow = v == "true"),
+        new(Group.Menus, "render_instant_run_history", Impact.Low, Impact.Low, null, OnExceptDefault,
+            v => EffectOptions.DisableRunHistoryScreenTransition = v == "true"),
     };
+
+    // For AndroidSettingsMerge, which keeps these Android-only keys in settings.save
+    public static IEnumerable<string> SettingKeys => Options.Select(option => option.Key).Append(PresetKey);
 
     public static void Apply(Harmony harmony)
     {
@@ -61,18 +171,72 @@ public static class RenderPerformancePatches
 
     public static void ReloadSettings()
     {
-        foreach (var option in Switches)
-            option.Set(AndroidSettingsBridge.GetBool(option.Key, option.Default));
-        SetPortraitRate(AndroidSettingsBridge.GetString(PortraitRateKey, "full"));
+        // Settings from before the options were merged: start from the preset picked back then
+        if (!AndroidSettingsBridge.TryGet(Options[1].Key, out _)
+            && AndroidSettingsBridge.TryGet(PresetKey, out _)
+            && ApplyPreset(AndroidSettingsBridge.GetString(PresetKey, "balanced")))
+            return;
+        foreach (var option in Options)
+            option.Load();
     }
 
-    public static void SetPortraitRate(string value)
+    // The preset the options match now, or Custom
+    public static GraphicsPreset CurrentPreset()
     {
-        RenderOptions.PortraitAnimationRate = SpineRate.Full;
-        foreach (var rate in PortraitRates)
+        foreach (var (preset, _) in Presets)
         {
-            if (string.Equals(rate.Value, value, StringComparison.OrdinalIgnoreCase))
-                RenderOptions.PortraitAnimationRate = rate.Rate;
+            if (Options.All(option => option.Matches(preset)))
+                return preset;
         }
+        return GraphicsPreset.Custom;
+    }
+
+    // Returns false when value is not a preset (Custom)
+    public static bool ApplyPreset(string value)
+    {
+        var preset = Presets.FirstOrDefault(entry => string.Equals(entry.Value, value, StringComparison.OrdinalIgnoreCase));
+        if (preset.Value == null)
+            return false;
+        // One write for the whole preset; each single set rewrites settings.save
+        AndroidSettingsBridge.Update(settings =>
+        {
+            settings[PresetKey] = preset.Value;
+            foreach (var option in Options)
+                option.ApplyPreset(preset.Preset, settings);
+        });
+        return true;
+    }
+
+    // After a change in the settings: background options only apply when a background is created, so push them to the open screen
+    public static void ApplyLive() => CombatBackgroundRendering.RefreshCurrent();
+
+    private static void SetBackgroundAnimation(string value)
+    {
+        RenderOptions.FreezeCombatBackgrounds = value == "frozen";
+        RenderOptions.FlattenCombatBackgrounds = value == "flattened";
+    }
+
+    private static void SetAttackEffects(string value)
+    {
+        var intensity = value switch
+        {
+            "disabled" => EffectIntensity.Disabled,
+            "reduced" => EffectIntensity.Reduced,
+            _ => EffectIntensity.Default
+        };
+        EffectOptions.BigSlashEffect = intensity;
+        EffectOptions.StarryImpactEffect = intensity;
+        EffectOptions.HideHitParticles = intensity != EffectIntensity.Default;
+    }
+
+    private static void SetPortraitRate(string value)
+    {
+        RenderOptions.PortraitAnimationRate = value?.ToLowerInvariant() switch
+        {
+            "half" => SpineRate.Half,
+            "third" => SpineRate.Third,
+            "frozen" => SpineRate.Frozen,
+            _ => SpineRate.Full
+        };
     }
 }

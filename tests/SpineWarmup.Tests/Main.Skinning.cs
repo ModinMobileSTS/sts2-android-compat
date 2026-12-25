@@ -90,6 +90,32 @@ public partial class Main
                 var gpu = GreenPixels(rest, 190, 320);
                 Require(gpu.Count > 1500 && Math.Abs(cpu.Count - gpu.Count) < 10 && Math.Abs(cpu.CenterX - gpu.CenterX) < 0.2,
                     $"Rest pose drift or UV loss: CPU {cpu}, selected path {gpu}");
+                // Clear a visible pose, let the empty slot go idle, then attach
+                // a MOD draw handler and restore the original on the next pose.
+                var body = CallObject(skeleton, "find_slot", "body");
+                body.Call("set_attachment", default(Variant));
+                sprite.Call("update_skeleton", 0f);
+                using (var blank = await Capture())
+                    Require(GreenPixels(blank, 190, 320).Count == 0, "An empty slot must not retain its last mesh.");
+                await DrawFrame();
+                slot.Material = null; // The marker is a regular rect, not a skinned mesh.
+                int callbacks = 0;
+                void DrawMarker()
+                {
+                    callbacks++;
+                    slot.DrawRect(new Rect2(2, -4, 12, 8), Colors.Green);
+                }
+                slot.Draw += DrawMarker;
+                using (var marker = await Capture())
+                    Require(callbacks > 0 && GreenPixels(marker, 190, 320).Count > 0, "An idle slot missed a new draw listener.");
+                slot.Draw -= DrawMarker;
+                using (var cleared = await Capture())
+                    Require(GreenPixels(cleared, 190, 320).Count == 0, "A removed draw listener left its marker on the canvas.");
+                await DrawFrame();
+                skeleton.Call("set_attachment", "body", "tile");
+                sprite.Call("update_skeleton", 0f);
+                using (var reattached = await Capture())
+                    Require(GreenPixels(reattached, 190, 320).Count == gpu.Count, "An idle slot missed the reattachment frame.");
                 if (wide)
                 {
                     // This attachment stays on the CPU path. Its replacement has

@@ -15,9 +15,8 @@ internal static class CombatBackgroundRendering
     private const string ProcessModeMeta = "sts2mobile_bg_process_mode";
     private const int Particles = 1, Frozen = 2, Flattened = 4;
 
-    // Backgrounds with their own script take part in the fight: the Kaiser Crab's arms (Crusher and Rocket)
-    // are animated inside its background, so freezing or flattening it would freeze or hide the boss
-    private const string ScriptedBackgroundNamespace = "MegaCrit.Sts2.Core.Nodes.Vfx.Backgrounds";
+    // The plain combat background root; any other script in a background means it runs its own code
+    private const string PlainBackgroundType = "NCombatBackground";
 
     private static readonly Type? AncientEventLayout = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Events.NAncientEventLayout");
     private static WeakReference<Node>? _ancientBackground;
@@ -112,15 +111,21 @@ internal static class CombatBackgroundRendering
                 (uint)GodotObject.ConnectFlags.OneShot);
     }
 
+    // A background that runs its own code can take part in what happens on screen: the Kaiser Crab's arms
+    // (Crusher and Rocket) are animated inside its background, and a mod's background may hold its own creatures.
+    // Freezing or flattening those would stop or hide them, so any script (C# or GDScript) below the plain
+    // background root means hands off. Plain layers are scenes of textures and particles without scripts.
     private static bool IsScripted(Node background)
     {
-        if (background.GetType().Namespace == ScriptedBackgroundNamespace) return true;
+        if (HasScript(background) && background.GetType().Name != PlainBackgroundType) return true;
         foreach (var child in background.FindChildren("*", recursive: true, owned: false))
         {
-            if (child.GetType().Namespace == ScriptedBackgroundNamespace) return true;
+            if (HasScript(child)) return true;
         }
         return false;
     }
+
+    private static bool HasScript(Node node) => node.GetScript().VariantType != Variant.Type.Nil;
 
     private static void SetParticlesHidden(Node background, bool hidden)
     {

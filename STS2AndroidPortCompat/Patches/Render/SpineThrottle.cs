@@ -15,7 +15,8 @@ public static class SpineThrottle
 
     // A frozen sprite still runs this many frames first: in manual mode a sprite that has never been updated
     // has no pose and is not drawn at all (the character select portrait, Neow, Tezcatara)
-    private const int FrozenWarmupFrames = 10;
+    // Counted only while the sprite is on screen: a run loads its scene before showing it
+    private const int FrozenWarmupFrames = 20;
 
     private static readonly List<Entry> Entries = [];
     private static bool _hooked;
@@ -99,6 +100,7 @@ public static class SpineThrottle
             if (entry.Divisor == 0)
             {
                 entry.Sprite.Call("update_skeleton", delta);
+                if (entry.Sprite is CanvasItem { } item && !item.IsVisibleInTree()) continue;
                 if (--entry.Warmup <= 0) Entries.RemoveAt(i);
                 continue;
             }

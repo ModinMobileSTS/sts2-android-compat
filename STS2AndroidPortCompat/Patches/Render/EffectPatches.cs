@@ -3,6 +3,7 @@
 // see LICENSE-SimplifiedVisuals.txt next to this file. Rewritten to look up game classes by name.
 using System;
 using System.Reflection;
+using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
 
@@ -174,11 +175,15 @@ public static class EffectPatches
             _orbitProgress.SetValue(__instance, progress - 60.0 * delta / ____orbitPath.Curve.GetBakedLength());
     }
 
-    private static bool TriggerAnimPrefix(object creature, string triggerName)
+    // TriggerAnim returns a Task the card's action awaits: when skipping it, hand back a finished task, since a
+    // null result left the action waiting forever (Charge Battery froze the game)
+    private static bool TriggerAnimPrefix(object creature, string triggerName, ref Task __result)
     {
         if (!EffectOptions.DisableDefectPowerUpAnimation || triggerName != "PowerUp") return true;
         var modelId = Traverse.Create(creature).Property("ModelId").GetValue();
-        return Traverse.Create(modelId).Property("Entry").GetValue() as string != "DEFECT";
+        if (Traverse.Create(modelId).Property("Entry").GetValue() as string != "DEFECT") return true;
+        __result = Task.CompletedTask;
+        return false;
     }
 
     // Particle bursts on hits that drop frames on slow GPUs: Gremlin Merc coin explosions and the slime impact

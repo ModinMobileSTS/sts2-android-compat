@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using Godot;
 using HarmonyLib;
@@ -11,6 +12,7 @@ using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
 using MegaCrit.Sts2.Core.Saves;
 using STS2Mobile.Android;
+using STS2Mobile.Patches.Render;
 
 namespace STS2Mobile.Patches;
 
@@ -24,6 +26,13 @@ public static class AndroidInGameSettingsPatches
 {
     private const string MobileTabName = "AndroidMobile";
     private const string MobilePanelName = "AndroidMobileSettings";
+    private const string PerformanceTabName = "AndroidPerformance";
+    private const string PerformancePanelName = "AndroidPerformanceSettings";
+    private static readonly (string Tab, string Panel)[] CustomTabs =
+    {
+        (MobileTabName, MobilePanelName),
+        (PerformanceTabName, PerformancePanelName),
+    };
     private static readonly Color DividerColor = new Color(0.909804f, 0.862745f, 0.745098f, 0.25098f);
     private static Theme _lineTheme;
     private static Font _regularFont;
@@ -138,14 +147,10 @@ public static class AndroidInGameSettingsPatches
             var tabManager = __instance.GetNodeOrNull<NSettingsTabManager>("%SettingsTabManager");
             if (tabManager == null || tabManager.GetNodeOrNull(MobileTabName) != null)
                 return;
-            var panel = CreateMobilePanel(__instance);
-            if (panel == null)
-                return;
-            var tab = CreateMobileTab(tabManager, panel);
-            if (tab == null)
-                return;
-            tab.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => ShowMobilePanel(tabManager, tab, panel)));
-            PatchHelper.Log("Added Android/mobile settings tab to in-game settings screen.");
+            if (AddCustomTab(__instance, tabManager, MobileTabName, MobilePanelName, RenderText.Get("tab.mobile"), BuildRows))
+                PatchHelper.Log("Added Android/mobile settings tab to in-game settings screen.");
+            if (AddCustomTab(__instance, tabManager, PerformanceTabName, PerformancePanelName, RenderText.Get("tab.performance"), BuildPerformanceRows))
+                PatchHelper.Log("Added performance settings tab to in-game settings screen.");
         }
         catch (Exception exception)
         {
@@ -155,15 +160,27 @@ public static class AndroidInGameSettingsPatches
 
     public static void SettingsTabManagerSwitchTabPostfix(NSettingsTabManager __instance)
     {
-        HideMobilePanel(__instance, deselectTab: true);
+        HideCustomPanels(__instance, deselectTabs: true);
     }
 
     public static void SettingsTabManagerResetTabsPostfix(NSettingsTabManager __instance)
     {
-        HideMobilePanel(__instance, deselectTab: true);
+        HideCustomPanels(__instance, deselectTabs: true);
     }
 
-    private static NSettingsTab CreateMobileTab(NSettingsTabManager tabManager, Control panel)
+    private static bool AddCustomTab(Node settingsScreen, NSettingsTabManager tabManager, string tabName, string panelName, string label, Action<VBoxContainer> buildRows)
+    {
+        var panel = CreatePanel(settingsScreen, panelName, buildRows);
+        if (panel == null)
+            return false;
+        var tab = CreateTab(tabManager, panel, tabName, label);
+        if (tab == null)
+            return false;
+        tab.Connect(NClickableControl.SignalName.Released, Callable.From<NButton>(_ => ShowCustomPanel(tabManager, tab, panel)));
+        return true;
+    }
+
+    private static NSettingsTab CreateTab(NSettingsTabManager tabManager, Control panel, string tabName, string labelText)
     {
         var template = tabManager.GetNodeOrNull<NSettingsTab>("Input")
             ?? tabManager.GetNodeOrNull<NSettingsTab>("Sound")
@@ -174,32 +191,65 @@ public static class AndroidInGameSettingsPatches
         var tab = template.Duplicate((int)(Node.DuplicateFlags.Groups | Node.DuplicateFlags.Scripts)) as NSettingsTab;
         if (tab == null)
             return null;
-        tab.Name = MobileTabName;
+        tab.Name = tabName;
         tab.FocusMode = Control.FocusModeEnum.All;
         if (tab.GetNodeOrNull<Label>("Label") is { } label)
-            label.Text = T("移动端", "Mobile");
+            label.Text = labelText;
+        // Long translations (Производительность) need a smaller font than the vanilla tab names ever do
+        if (tab.GetNodeOrNull<MegaCrit.Sts2.addons.mega_text.MegaLabel>("Label") is { } megaLabel)
+            megaLabel.MinFontSize = Math.Min(megaLabel.MinFontSize, 14);
         var rightTrigger = tabManager.GetNodeOrNull<TextureRect>("RightTriggerIcon");
         tabManager.AddChild(tab);
-        tab.SetLabel(T("移动端", "Mobile"));
+        tab.SetLabel(labelText);
+        // Fit at the tab's real width, also after the tab bar lays it out again
+        tab.Connect(Control.SignalName.Resized, Callable.From(() => FitTabLabel(tab, labelText)));
+        Callable.From(() => FitTabLabel(tab, labelText)).CallDeferred();
         if (rightTrigger != null)
             tabManager.MoveChild(tab, Math.Max(0, rightTrigger.GetIndex()));
         tab.SetMeta("sts2mobile_panel", panel.GetPath());
         return tab;
     }
 
-    private static Control CreateMobilePanel(Node settingsScreen)
+    // The label grows with its text instead of shrinking it, so measure the text against the button and cap the
+    // label's own auto-size at the largest size that fits (it re-sizes itself on every resize, overriding a plain font size)
+    private static int? _tabFontSize;
+
+    private static void FitTabLabel(NSettingsTab tab, string text)
+    {
+        if (!GodotObject.IsInstanceValid(tab) || tab.GetNodeOrNull<MegaCrit.Sts2.addons.mega_text.MegaLabel>("Label") is not { } label)
+            return;
+        var font = label.GetThemeFont("font");
+        // The vanilla size, before any cap of ours
+        var size = _tabFontSize ??= label.MaxFontSize;
+        // Room for the button's frame, which grows a little on the selected tab
+        var maxWidth = tab.Size.X - 48f;
+        if (font == null || size <= 0 || maxWidth <= 0)
+            return;
+        while (size > 12 && font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X > maxWidth)
+            size--;
+        if (label.MaxFontSize == size && label.GetThemeFontSize("font_size") == size)
+            return;
+        label.MinFontSize = Math.Min(label.MinFontSize, size);
+        label.MaxFontSize = size;
+        tab.SetLabel(text);
+        // The label's own sizing does not shrink it here, so set the size directly
+        label.AutoSizeEnabled = false;
+        label.AddThemeFontSizeOverride("font_size", size);
+    }
+
+    private static Control CreatePanel(Node settingsScreen, string panelName, Action<VBoxContainer> buildRows)
     {
         var general = settingsScreen.GetNodeOrNull<Control>("%GeneralSettings");
         var parent = general?.GetParent();
         if (parent == null)
             return null;
-        if (parent.GetNodeOrNull<Control>(MobilePanelName) is { } existing)
+        if (parent.GetNodeOrNull<Control>(panelName) is { } existing)
             return existing;
 
         CaptureOfficialLineStyle(general);
         var panel = new VBoxContainer
         {
-            Name = MobilePanelName,
+            Name = panelName,
             UniqueNameInOwner = true,
             Visible = false,
             CustomMinimumSize = new Vector2(1012f, 0f),
@@ -207,9 +257,18 @@ public static class AndroidInGameSettingsPatches
         };
         panel.AddThemeConstantOverride("separation", 8);
         CopyPanelLayout(general, panel);
-        BuildRows(panel);
+        buildRows(panel);
         parent.AddChild(panel);
+        // Wrapped labels measure very tall before the panel has its width, and a Control never shrinks back
+        // on its own, so the scroll range kept that height. Follow the rows' height instead.
+        panel.Connect(Control.SignalName.MinimumSizeChanged, Callable.From(() => Callable.From(() => FitPanelHeight(panel)).CallDeferred()));
         return panel;
+    }
+
+    private static void FitPanelHeight(Control panel)
+    {
+        if (GodotObject.IsInstanceValid(panel))
+            panel.Size = new Vector2(panel.Size.X, panel.GetCombinedMinimumSize().Y);
     }
 
     private static void CopyPanelLayout(Control source, Control target)
@@ -226,6 +285,126 @@ public static class AndroidInGameSettingsPatches
         target.GrowHorizontal = source.GrowHorizontal;
         target.GrowVertical = source.GrowVertical;
         target.MouseFilter = Control.MouseFilterEnum.Pass;
+    }
+
+    private static readonly (RenderPerformancePatches.Group Group, string TextId)[] PerformanceGroups =
+    {
+        (RenderPerformancePatches.Group.Backgrounds, "group.backgrounds"),
+        (RenderPerformancePatches.Group.CombatEffects, "group.combat"),
+        (RenderPerformancePatches.Group.Menus, "group.menus"),
+    };
+
+    private static readonly List<Action> PerformanceRefreshers = new();
+
+    // Setting name with its explanation and its impact in smaller grey text underneath
+    private static string PerformanceLabel(string label, string description, string impact = null)
+    {
+        var details = string.Join("\n", new[] { description, impact }.Where(text => !string.IsNullOrEmpty(text)));
+        return details.Length == 0 ? label : $"{label}\n[font_size=21][color=#b3aa98]{details}[/color][/font_size]";
+    }
+
+    // High impact in red, medium in yellow, low in green
+    private static string ImpactLine(RenderPerformancePatches.Option option) =>
+        string.Format(RenderText.Get("impact.format"), ImpactLevel(option.Gpu), ImpactLevel(option.Cpu));
+
+    private static string ImpactLevel(RenderPerformancePatches.Impact impact)
+    {
+        var color = impact switch
+        {
+            RenderPerformancePatches.Impact.High => "#e8735f",
+            RenderPerformancePatches.Impact.Medium => "#e6c35a",
+            _ => "#8cc47a"
+        };
+        return $"[color={color}]{RenderText.Get("impact." + impact.ToString().ToLowerInvariant())}[/color]";
+    }
+
+    private static void BuildPerformanceRows(VBoxContainer content)
+    {
+        PerformanceRefreshers.Clear();
+        AddPresetRow(content);
+
+        foreach (var group in PerformanceGroups)
+        {
+            AddHeader(content, RenderText.Get(group.TextId));
+            foreach (var option in RenderPerformancePatches.Options)
+            {
+                if (option.Group != group.Group)
+                    continue;
+                var label = PerformanceLabel(option.Label, option.Description, ImpactLine(option));
+                if (option.IsSwitch)
+                {
+                    var tickbox = AddSwitchRow(content, option.Key, label, option.Fallback == "true", value =>
+                    {
+                        option.Set(value ? "true" : "false");
+                        OnPerformanceOptionChanged();
+                    });
+                    PerformanceRefreshers.Add(() => tickbox.IsTicked = option.Current == "true");
+                }
+                else
+                {
+                    var values = new (string Value, string Label)[option.Values.Length];
+                    for (var i = 0; i < values.Length; i++)
+                        values[i] = (option.Values[i], RenderText.Get("value." + option.Values[i]));
+                    var paginator = AddStringPaginatorRow(content, option.Key, label, values, option.Fallback, value =>
+                    {
+                        option.Set(value);
+                        OnPerformanceOptionChanged();
+                    });
+                    PerformanceRefreshers.Add(() => paginator.ShowIndex(Array.IndexOf(option.Values, option.Current)));
+                }
+            }
+        }
+    }
+
+    // The arrows only step through the presets; Custom is shown while the options match none of them
+    private static void AddPresetRow(VBoxContainer content)
+    {
+        var current = RenderPerformancePatches.CurrentPreset();
+        var presets = RenderPerformancePatches.Presets;
+        var labels = presets.Select(entry => RenderText.Get("preset." + entry.Value)).ToArray();
+        var index = Array.FindIndex(presets, entry => entry.Preset == current);
+        var row = AddBaseRow(content, PerformanceLabel(RenderText.Get(RenderPerformancePatches.PresetKey),
+            RenderText.Description(RenderPerformancePatches.PresetKey)));
+        var paginator = CreateOfficialPaginator(labels, index < 0 ? Array.FindIndex(presets, entry => entry.Preset == RenderPerformancePatches.GraphicsPreset.Balanced) : index, i =>
+        {
+            RenderPerformancePatches.ApplyPreset(presets[Mathf.Clamp(i, 0, presets.Length - 1)].Value);
+            RenderPerformancePatches.ApplyLive();
+            RefreshPerformanceRows();
+        });
+        if (index < 0)
+            paginator.OverrideText = RenderText.Get("preset.custom");
+        row.AddChild(paginator);
+        PerformanceRefreshers.Add(() =>
+        {
+            var shown = RenderPerformancePatches.CurrentPreset();
+            var shownIndex = Array.FindIndex(presets, entry => entry.Preset == shown);
+            if (shownIndex < 0)
+                paginator.ShowText(RenderText.Get("preset.custom"));
+            else
+                paginator.ShowIndex(shownIndex);
+        });
+    }
+
+    private static void OnPerformanceOptionChanged()
+    {
+        RenderPerformancePatches.ApplyLive();
+        RefreshPerformanceRows();
+    }
+
+    // Shows every row's current value without rebuilding the rows, so the arrows keep their animation
+    private static void RefreshPerformanceRows()
+    {
+        foreach (var refresh in PerformanceRefreshers)
+        {
+            try
+            {
+                refresh();
+            }
+            catch (Exception exception)
+            {
+                PatchHelper.Log($"Performance row refresh failed: {exception.Message}");
+            }
+        }
     }
 
     private static void BuildRows(VBoxContainer content)
@@ -608,7 +787,7 @@ public static class AndroidInGameSettingsPatches
         return button;
     }
 
-    private static void AddSwitchRow(VBoxContainer content, string key, string label, bool fallback, Action<bool> afterChanged)
+    private static NSettingsTickbox AddSwitchRow(VBoxContainer content, string key, string label, bool fallback, Action<bool> afterChanged)
     {
         var row = AddBaseRow(content, label);
         var check = CreateOfficialTickbox(AndroidSettingsBridge.GetBool(key, fallback), pressed =>
@@ -617,6 +796,7 @@ public static class AndroidInGameSettingsPatches
             afterChanged?.Invoke(pressed);
         });
         row.AddChild(check);
+        return check;
     }
 
     private static void AddIntPaginatorRow(VBoxContainer content, string key, string label, int[] values, int fallback, Func<int, string> format, Action<int> afterChanged, Func<int> readCurrent = null)
@@ -631,7 +811,7 @@ public static class AndroidInGameSettingsPatches
         row.AddChild(paginator);
     }
 
-    private static void AddStringPaginatorRow(VBoxContainer content, string key, string label, (string Value, string Label)[] options, string fallback, Action<string> afterChanged, Func<string> readCurrent = null)
+    private static AndroidSettingsPaginator AddStringPaginatorRow(VBoxContainer content, string key, string label, (string Value, string Label)[] options, string fallback, Action<string> afterChanged, Func<string> readCurrent = null)
     {
         var row = AddBaseRow(content, label);
         var current = readCurrent?.Invoke() ?? AndroidSettingsBridge.GetString(key, fallback);
@@ -650,6 +830,7 @@ public static class AndroidInGameSettingsPatches
             afterChanged?.Invoke(value);
         });
         row.AddChild(paginator);
+        return paginator;
     }
 
     private static void AddSizePaginatorRow(VBoxContainer content, string key, string label, (int X, int Y)[] values, (int X, int Y) fallback, Action<(int X, int Y)> afterChanged)
@@ -906,7 +1087,7 @@ public static class AndroidInGameSettingsPatches
         row.AddChild(input);
     }
 
-    private static void ShowMobilePanel(NSettingsTabManager tabManager, NSettingsTab tab, Control panel)
+    private static void ShowCustomPanel(NSettingsTabManager tabManager, NSettingsTab tab, Control panel)
     {
         try
         {
@@ -918,7 +1099,9 @@ public static class AndroidInGameSettingsPatches
             typeof(NSettingsTabManager).GetField("_currentTab", BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(tabManager, null);
             tab.Select();
             HideVanillaPanels(tabManager);
+            HideCustomPanels(tabManager, deselectTabs: false);
             panel.Visible = true;
+            FitPanelHeight(panel);
             var scrollContainer = tabManager.GetNodeOrNull<NScrollableContainer>("%ScrollContainer");
             if (scrollContainer != null)
             {
@@ -928,35 +1111,38 @@ public static class AndroidInGameSettingsPatches
         }
         catch (Exception exception)
         {
-            PatchHelper.Log($"Show mobile settings panel failed: {exception.Message}");
+            PatchHelper.Log($"Show custom settings panel failed: {exception.Message}");
         }
     }
 
-    private static void HideMobilePanel(NSettingsTabManager tabManager, bool deselectTab)
+    private static void HideCustomPanels(NSettingsTabManager tabManager, bool deselectTabs)
     {
-        try
+        foreach (var (tabName, panelName) in CustomTabs)
         {
-            var panel = GetMobilePanel(tabManager);
-            if (panel != null)
-                panel.Visible = false;
-            if (deselectTab && tabManager.GetNodeOrNull<NSettingsTab>(MobileTabName) is { } tab)
-                tab.Deselect();
-        }
-        catch
-        {
+            try
+            {
+                var panel = GetCustomPanel(tabManager, tabName, panelName);
+                if (panel != null)
+                    panel.Visible = false;
+                if (deselectTabs && tabManager.GetNodeOrNull<NSettingsTab>(tabName) is { } tab)
+                    tab.Deselect();
+            }
+            catch
+            {
+            }
         }
     }
 
-    private static Control GetMobilePanel(NSettingsTabManager tabManager)
+    private static Control GetCustomPanel(NSettingsTabManager tabManager, string tabName, string panelName)
     {
-        var tab = tabManager.GetNodeOrNull<NSettingsTab>(MobileTabName);
+        var tab = tabManager.GetNodeOrNull<NSettingsTab>(tabName);
         if (tab != null && tab.HasMeta("sts2mobile_panel"))
         {
             var path = tab.GetMeta("sts2mobile_panel").AsNodePath();
             return tab.GetNodeOrNull<Control>(path);
         }
         var screen = tabManager.GetParent();
-        return screen?.GetNodeOrNull<Control>($"%{MobilePanelName}");
+        return screen?.GetNodeOrNull<Control>($"%{panelName}");
     }
 
     private static void HideVanillaPanels(NSettingsTabManager tabManager)
@@ -1027,6 +1213,8 @@ public partial class AndroidSettingsPaginator : NPaginator
     public string[] Labels { get; set; } = Array.Empty<string>();
     public int InitialIndex { get; set; }
     public Action<int> Changed { get; set; }
+    // Shown instead of the current label until an arrow is pressed (a state the arrows cannot step to)
+    public string OverrideText { get; set; }
 
     public override void _Ready()
     {
@@ -1037,8 +1225,22 @@ public partial class AndroidSettingsPaginator : NPaginator
         UpdateLabel();
     }
 
+    public void ShowIndex(int index)
+    {
+        OverrideText = null;
+        _currentIndex = Mathf.Clamp(index, 0, _options.Count - 1);
+        UpdateLabel();
+    }
+
+    public void ShowText(string text)
+    {
+        OverrideText = text;
+        UpdateLabel();
+    }
+
     protected override void OnIndexChanged(int index)
     {
+        OverrideText = null;
         _currentIndex = Mathf.Clamp(index, 0, _options.Count - 1);
         UpdateLabel();
         Changed?.Invoke(_currentIndex);
@@ -1047,7 +1249,7 @@ public partial class AndroidSettingsPaginator : NPaginator
     private void UpdateLabel()
     {
         if (_label != null)
-            _label.SetTextAutoSize(_options[_currentIndex]);
+            _label.SetTextAutoSize(OverrideText ?? _options[_currentIndex]);
     }
 }
 

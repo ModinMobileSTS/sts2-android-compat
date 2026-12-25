@@ -22,3 +22,5 @@ refs/**/*.dll
 .vscode/
 .DS_Store
 Thumbs.db
+
+tests/PcSmoke/results/

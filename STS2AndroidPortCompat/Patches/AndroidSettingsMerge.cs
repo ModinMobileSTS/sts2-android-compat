@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using STS2Mobile.Android;
+using STS2Mobile.Patches.Render;
 
 namespace STS2Mobile.Patches;
 
@@ -83,7 +84,7 @@ public static class AndroidSettingsMerge
         "android_floating_mouse_enabled",
         "android_dev_tools_enabled",
         "android_dev_inspector_writable",
-    }.Concat(RenderPerformancePatches.SettingKeys).ToArray();
+    }.Concat(RenderSettingKeys.All).ToArray();
 
     public static void MergeBackAndroidOnlyFields(string beforeJson)
     {

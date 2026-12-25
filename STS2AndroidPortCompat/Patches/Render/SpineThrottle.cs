@@ -45,7 +45,10 @@ public static class SpineThrottle
         var count = 0;
         foreach (var sprite in FindSpineSprites(root))
         {
-            if (!sprite.HasMeta(OriginalModeMeta)) sprite.SetMeta(OriginalModeMeta, sprite.Get("update_mode"));
+            // Already throttled (the random character pick adds a portrait without clearing the container):
+            // a second entry would advance the sprite twice per tick
+            if (sprite.HasMeta(OriginalModeMeta)) continue;
+            sprite.SetMeta(OriginalModeMeta, sprite.Get("update_mode"));
             sprite.Set("update_mode", UpdateModeManual);
             Entries.Add(new Entry(sprite, divisor));
             count++;

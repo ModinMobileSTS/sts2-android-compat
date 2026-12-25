@@ -134,23 +134,22 @@ internal static class TimelineSlotViewports
         Pending[viewport] = RenderFrames;
     }
 
-    private static readonly List<SubViewport> Done = new();
+    // Reused every frame: the Timeline keeps all its slots in Pending while it is open
+    private static readonly List<SubViewport> Keys = new();
 
     private static void OnProcessFrame()
     {
         if (Pending.Count == 0) return;
-        Done.Clear();
-        foreach (var (viewport, frames) in Pending)
+        Keys.Clear();
+        Keys.AddRange(Pending.Keys);
+        foreach (var viewport in Keys)
         {
-            if (!GodotObject.IsInstanceValid(viewport)) { Done.Add(viewport); continue; }
-            if (frames > 0) continue;
-            if (viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+            if (!GodotObject.IsInstanceValid(viewport)) { Pending.Remove(viewport); continue; }
+            var frames = Pending[viewport];
+            if (frames > 0)
+                Pending[viewport] = frames - 1;
+            else if (viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
                 viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
-        }
-        foreach (var viewport in Done) Pending.Remove(viewport);
-        foreach (var viewport in new List<SubViewport>(Pending.Keys))
-        {
-            if (Pending[viewport] > 0) Pending[viewport]--;
         }
     }
 }
@@ -165,6 +164,8 @@ internal static class ShopBehindItems
     private static readonly PropertyInfo? Inventory = MerchantRoom == null ? null : AccessTools.Property(MerchantRoom, "Inventory");
     private static readonly List<CanvasItem> Hidden = new();
     private static CanvasItem? _backstop;
+    // Looked up on the inventory's own class the first time a shop is open
+    private static PropertyInfo? _isOpen;
 
     public static void Hook() => RenderPatches.OnEveryFrame(OnProcessFrame);
 
@@ -173,9 +174,10 @@ internal static class ShopBehindItems
         var room = Instance?.GetValue(null) as Node;
         var inventory = room == null || !GodotObject.IsInstanceValid(room) ? null : Inventory?.GetValue(room) as Control;
         var backstop = inventory?.GetNodeOrNull<CanvasItem>("Backstop");
+        if (inventory != null) _isOpen ??= AccessTools.Property(inventory.GetType(), "IsOpen");
         // Fully faded in: the opening tween ends at 0.8
         var open = RenderOptions.HideShopBehindItems && backstop != null && inventory!.IsVisibleInTree()
-                   && Traverse.Create(inventory).Property("IsOpen").GetValue() is true && backstop.Modulate.A >= 0.79f;
+                   && _isOpen?.GetValue(inventory) is true && backstop.Modulate.A >= 0.79f;
 
         if (open && Hidden.Count == 0)
             Cover(room!, inventory!, backstop!);

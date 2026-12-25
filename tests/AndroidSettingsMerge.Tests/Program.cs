@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using STS2Mobile.Android;
 using STS2Mobile.Patches;
+using STS2Mobile.Patches.Render;
 
 internal static class Program
 {
@@ -48,6 +49,7 @@ internal static class Program
                 throw new InvalidOperationException("Merging Android preferences rolled back the game's new volume setting.");
             CheckPolicy(saved, args.Length == 1 ? args[0] : "upgrade");
             CheckOptimizationRoundTrips();
+            CheckRenderSettingsRoundTrip();
             CheckPreloadLocalization();
             Console.WriteLine("PASS settings serialization round-trip: " + saved.ToJsonString());
         }
@@ -189,6 +191,34 @@ internal static class Program
                 if (!JsonNode.DeepEquals(saved[key], value))
                     throw new InvalidOperationException($"Saving in-game settings changed {key} with {disabledKey} disabled.");
         }
+    }
+
+    private static void CheckRenderSettingsRoundTrip()
+    {
+        var preferences = new JsonObject
+        {
+            [RenderSettingKeys.Preset] = "low",
+            [RenderSettingKeys.BackgroundParticles] = true,
+            [RenderSettingKeys.BackgroundAnimation] = "frozen",
+            [RenderSettingKeys.SceneryEffects] = true,
+            [RenderSettingKeys.AttackEffects] = "reduced",
+            [RenderSettingKeys.FullscreenEffects] = true,
+            [RenderSettingKeys.CharacterEffects] = false,
+            [RenderSettingKeys.HideShopBehindItems] = true,
+            [RenderSettingKeys.SimpleMenuBackdrop] = false,
+            [RenderSettingKeys.PortraitAnimationRate] = "half",
+            [RenderSettingKeys.TimelineEffects] = true,
+            [RenderSettingKeys.HideCardGlow] = false,
+            [RenderSettingKeys.InstantRunHistory] = true,
+        };
+        foreach (string key in RenderSettingKeys.All)
+            if (!preferences.ContainsKey(key))
+                throw new InvalidOperationException($"The render settings round-trip does not cover {key}.");
+        File.WriteAllText(AndroidSettingsBridge.SettingsPath, preferences.ToJsonString());
+        JsonObject saved = SaveInGame();
+        foreach (var (key, value) in preferences)
+            if (!JsonNode.DeepEquals(saved[key], value))
+                throw new InvalidOperationException($"Saving in-game settings lost the Performance tab setting {key}.");
     }
 
     private static void CheckPreloadLocalization()

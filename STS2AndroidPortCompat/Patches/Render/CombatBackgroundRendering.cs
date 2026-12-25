@@ -12,6 +12,7 @@ internal static class CombatBackgroundRendering
 {
     private const string StateMeta = "sts2mobile_bg_state";
     private const string HiddenParticleMeta = "sts2mobile_hidden_particle";
+    private const string ProcessModeMeta = "sts2mobile_bg_process_mode";
     private const int Particles = 1, Frozen = 2, Flattened = 4;
 
     // Backgrounds with their own script take part in the fight: the Kaiser Crab's arms (Crusher and Rocket)
@@ -23,8 +24,10 @@ internal static class CombatBackgroundRendering
 
     public static void Apply(Harmony harmony)
     {
+        // After the effect patches, so a freeze or hidden particles they set up count as the background's own state
+        // and come back when the background animation is switched on again
         RenderPatches.Patch(harmony, GameTypes.CombatBackground, "Create", typeof(CombatBackgroundRendering),
-            postfix: nameof(AfterCreate));
+            postfix: nameof(AfterCreate), priority: Priority.Last);
         RenderPatches.Patch(harmony, AncientEventLayout, "InitializeVisuals", typeof(CombatBackgroundRendering),
             postfix: nameof(AfterAncientVisuals));
     }
@@ -83,10 +86,21 @@ internal static class CombatBackgroundRendering
 
         if ((wanted & Frozen) != (applied & Frozen))
         {
-            var freeze = (wanted & Frozen) != 0;
-            background.ProcessMode = freeze ? Node.ProcessModeEnum.Disabled : Node.ProcessModeEnum.Inherit;
-            if (freeze) SpineThrottle.Apply(background, SpineRate.Frozen);
-            else SpineThrottle.Restore(background);
+            if ((wanted & Frozen) != 0)
+            {
+                // Remembered so unfreezing keeps a freeze of the game or of the effect options (Waterfall Giant)
+                if (!background.HasMeta(ProcessModeMeta)) background.SetMeta(ProcessModeMeta, (int)background.ProcessMode);
+                background.ProcessMode = Node.ProcessModeEnum.Disabled;
+                SpineThrottle.Apply(background, SpineRate.Frozen);
+            }
+            else
+            {
+                background.ProcessMode = background.HasMeta(ProcessModeMeta)
+                    ? (Node.ProcessModeEnum)background.GetMeta(ProcessModeMeta).AsInt32()
+                    : Node.ProcessModeEnum.Inherit;
+                if (background.HasMeta(ProcessModeMeta)) background.RemoveMeta(ProcessModeMeta);
+                SpineThrottle.Restore(background);
+            }
         }
 
         background.SetMeta(StateMeta, wanted);
@@ -174,7 +188,8 @@ internal static class BackgroundFlattener
             Disable3D = true,
             RenderTargetUpdateMode = SubViewport.UpdateMode.Once
         };
-        background.SetMeta(IndexMeta, background.GetIndex());
+        var index = background.GetIndex();
+        background.SetMeta(IndexMeta, index);
         container.AddChild(viewport);
         // Only valid once the viewport is in the tree
         viewport.CanvasTransform = new Transform2D(0, -bounds.Position);
@@ -190,21 +205,25 @@ internal static class BackgroundFlattener
             Position = bounds.Position
         };
         container.AddChild(image);
-        container.MoveChild(image, 0);
+        // In the background's own place, so it draws in the same order among the container's children
+        container.MoveChild(image, index);
         PatchHelper.Log($"Flattened combat background {background.Name} into a {viewport.Size} texture at local {bounds.Position}");
-
-        if (RenderOptions.SaveFlattenSnapshot) SaveSnapshot(container, viewport);
     }
 
     // Puts the live layers back where they were and drops the snapshot
     public static void Restore(Node background)
     {
         if (background.GetParent() is not SubViewport viewport || viewport.GetParent() is not Node container) return;
+        // Drop the image first, so the background goes back to exactly its old index
+        if (container.GetNodeOrNull(ImageName) is { } image)
+        {
+            container.RemoveChild(image);
+            image.QueueFree();
+        }
         viewport.RemoveChild(background);
         container.AddChild(background);
         if (background.HasMeta(IndexMeta))
             container.MoveChild(background, Math.Min(background.GetMeta(IndexMeta).AsInt32(), container.GetChildCount() - 1));
-        container.GetNodeOrNull(ImageName)?.QueueFree();
         viewport.QueueFree();
         PatchHelper.Log($"Restored combat background {background.Name} from its flattened image");
     }
@@ -224,16 +243,5 @@ internal static class BackgroundFlattener
             bounds = bounds?.Merge(rect) ?? rect;
         }
         return bounds ?? new Rect2();
-    }
-
-    private static void SaveSnapshot(Node anchor, SubViewport viewport)
-    {
-        RenderPatches.After(anchor, 1.0, () =>
-        {
-            if (!GodotObject.IsInstanceValid(viewport)) return;
-            var snapshot = viewport.GetTexture().GetImage();
-            snapshot.SavePng("user://flatten_debug.png");
-            PatchHelper.Log($"Flatten snapshot {snapshot.GetWidth()}x{snapshot.GetHeight()} saved to user://flatten_debug.png");
-        });
     }
 }

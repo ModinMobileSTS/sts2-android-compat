@@ -27,5 +27,4 @@ public static class RenderOptions
     public static bool FlattenCombatBackgrounds { get; set; }
     public static bool SimpleMenuBackdrop { get; set; }
     public static bool HideShopBehindItems { get; set; }
-    public static bool SaveFlattenSnapshot { get; set; }
 }

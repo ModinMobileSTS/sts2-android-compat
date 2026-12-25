@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using HarmonyLib;
@@ -93,7 +92,7 @@ public static class RenderPerformancePatches
         public bool Matches(GraphicsPreset preset) => string.Equals(Current, PresetValue(preset), StringComparison.OrdinalIgnoreCase);
     }
 
-    public const string PresetKey = "render_graphics_preset";
+    public const string PresetKey = RenderSettingKeys.Preset;
 
     public static readonly (GraphicsPreset Preset, string Value)[] Presets =
     {
@@ -109,11 +108,11 @@ public static class RenderPerformancePatches
 
     public static readonly Option[] Options =
     {
-        new(Group.Backgrounds, "render_bg_particles", Impact.Medium, Impact.Low, null, OnBelowBalanced,
+        new(Group.Backgrounds, RenderSettingKeys.BackgroundParticles, Impact.Medium, Impact.Low, null, OnBelowBalanced,
             v => RenderOptions.HideBackgroundParticles = v == "true"),
-        new(Group.Backgrounds, "render_bg_animation", Impact.High, Impact.Medium, new[] { "animated", "frozen", "flattened" },
+        new(Group.Backgrounds, RenderSettingKeys.BackgroundAnimation, Impact.High, Impact.Medium, new[] { "animated", "frozen", "flattened" },
             new[] { "flattened", "frozen", "animated", "animated" }, SetBackgroundAnimation),
-        new(Group.Backgrounds, "render_scenery_effects", Impact.Medium, Impact.Medium, null, OnBelowBalanced, v =>
+        new(Group.Backgrounds, RenderSettingKeys.SceneryEffects, Impact.Medium, Impact.Medium, null, OnBelowBalanced, v =>
         {
             var on = v == "true";
             EffectOptions.DisableInsatiableSandfalls = on;
@@ -123,9 +122,9 @@ public static class RenderPerformancePatches
             EffectOptions.DisableRainEffect = on;
         }),
 
-        new(Group.CombatEffects, "render_attack_effects", Impact.Medium, Impact.Medium, new[] { "default", "reduced", "disabled" },
+        new(Group.CombatEffects, RenderSettingKeys.AttackEffects, Impact.Medium, Impact.Medium, new[] { "default", "reduced", "disabled" },
             new[] { "disabled", "reduced", "reduced", "default" }, SetAttackEffects),
-        new(Group.CombatEffects, "render_fullscreen_effects", Impact.High, Impact.Low, null, OnExceptDefault, v =>
+        new(Group.CombatEffects, RenderSettingKeys.FullscreenEffects, Impact.High, Impact.Low, null, OnExceptDefault, v =>
         {
             var on = v == "true";
             EffectOptions.DisablePurpleDoomOverlay = on;
@@ -133,7 +132,7 @@ public static class RenderPerformancePatches
             EffectOptions.DisableScreamEffect = on;
             EffectOptions.DisableSpookyScreamEffect = on;
         }),
-        new(Group.CombatEffects, "render_character_effects", Impact.Low, Impact.Low, null, OnBelowBalanced, v =>
+        new(Group.CombatEffects, RenderSettingKeys.CharacterEffects, Impact.Low, Impact.Low, null, OnBelowBalanced, v =>
         {
             var on = v == "true";
             EffectOptions.DisableRegentAttackEffect = on;
@@ -141,30 +140,30 @@ public static class RenderPerformancePatches
             EffectOptions.DisableDefectPowerUpAnimation = on;
         }),
 
-        new(Group.Menus, "render_hide_shop_behind_items", Impact.High, Impact.Medium, null, OnBelowBalanced,
+        new(Group.Menus, RenderSettingKeys.HideShopBehindItems, Impact.High, Impact.Medium, null, OnBelowBalanced,
             v => RenderOptions.HideShopBehindItems = v == "true"),
-        new(Group.Menus, "render_simple_menu_backdrop", Impact.High, Impact.Low, null, OnBelowBalanced,
+        new(Group.Menus, RenderSettingKeys.SimpleMenuBackdrop, Impact.High, Impact.Low, null, OnBelowBalanced,
             v => RenderOptions.SimpleMenuBackdrop = v == "true"),
-        new(Group.Menus, "render_portrait_animation_rate", Impact.Low, Impact.Medium, new[] { "full", "half", "third", "frozen" },
+        new(Group.Menus, RenderSettingKeys.PortraitAnimationRate, Impact.Low, Impact.Medium, new[] { "full", "half", "third", "frozen" },
             new[] { "frozen", "half", "full", "full" }, SetPortraitRate),
-        new(Group.Menus, "render_timeline_effects", Impact.Medium, Impact.Low, null, OnExceptDefault, v =>
+        new(Group.Menus, RenderSettingKeys.TimelineEffects, Impact.Medium, Impact.Low, null, OnExceptDefault, v =>
         {
             var on = v == "true";
             EffectOptions.FreezeBackgroundStars = on;
             EffectOptions.HideConfetti = on;
             EffectOptions.DisableUnlockShockwaves = on;
         }),
-        new(Group.Menus, "render_hide_card_glow", Impact.Medium, Impact.Low, null, OnExceptDefault,
+        new(Group.Menus, RenderSettingKeys.HideCardGlow, Impact.Medium, Impact.Low, null, OnExceptDefault,
             v => EffectOptions.DisableRareCardGlow = v == "true"),
-        new(Group.Menus, "render_instant_run_history", Impact.Low, Impact.Low, null, OnExceptDefault,
+        new(Group.Menus, RenderSettingKeys.InstantRunHistory, Impact.Low, Impact.Low, null, OnExceptDefault,
             v => EffectOptions.DisableRunHistoryScreenTransition = v == "true"),
     };
 
-    // For AndroidSettingsMerge, which keeps these Android-only keys in settings.save
-    public static IEnumerable<string> SettingKeys => Options.Select(option => option.Key).Append(PresetKey);
-
     public static void Apply(Harmony harmony)
     {
+        // AndroidSettingsMerge only keeps the keys listed in RenderSettingKeys.All
+        foreach (var option in Options.Where(option => !RenderSettingKeys.All.Contains(option.Key)))
+            PatchHelper.Log($"Render option {option.Key} is missing from RenderSettingKeys.All; a PC settings save will drop it");
         ReloadSettings();
         RenderPatches.Apply(harmony);
     }
@@ -172,7 +171,7 @@ public static class RenderPerformancePatches
     public static void ReloadSettings()
     {
         // Settings from before the options were merged: start from the preset picked back then
-        if (!AndroidSettingsBridge.TryGet(Options[1].Key, out _)
+        if (!AndroidSettingsBridge.TryGet(RenderSettingKeys.BackgroundAnimation, out _)
             && AndroidSettingsBridge.TryGet(PresetKey, out _)
             && ApplyPreset(AndroidSettingsBridge.GetString(PresetKey, "balanced")))
             return;

@@ -116,6 +116,28 @@ public partial class Main
                 sprite.Call("update_skeleton", 0f);
                 using (var reattached = await Capture())
                     Require(GreenPixels(reattached, 190, 320).Count == gpu.Count, "An idle slot missed the reattachment frame.");
+                // The command now has a live attachment. A late listener must
+                // still be called each frame, and removing it must erase its ink.
+                await DrawFrame();
+                callbacks = 0;
+                void DrawBadge()
+                {
+                    callbacks++;
+                    slot.DrawRect(new Rect2(46, 10, 8, 8), Colors.Green);
+                }
+                slot.Draw += DrawBadge;
+                await DrawFrame();
+                await DrawFrame();
+                Require(callbacks >= 2, "Retained mesh stopped live draw notifications.");
+                slot.Draw -= DrawBadge;
+                using (var noBadge = await Capture())
+                    Require(GreenPixels(noBadge, 190, 320).Count == gpu.Count, "Listener draw commands persisted after removal.");
+                sprite.Hide();
+                using (var hidden = await Capture())
+                    Require(GreenPixels(hidden, 190, 320).Count == 0, "Hidden mesh stayed on the canvas.");
+                sprite.Show();
+                using (var shown = await Capture())
+                    Require(GreenPixels(shown, 190, 320).Count == gpu.Count, "Visibility change lost live mesh commands.");
                 if (wide)
                 {
                     // This attachment stays on the CPU path. Its replacement has

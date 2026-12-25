@@ -15,6 +15,9 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" Link="PowerSavingEffects.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingBackgrounds.cs" Link="PowerSavingBackgrounds.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingSpine.cs" Link="PowerSavingSpine.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingScenery.cs" Link="PowerSavingScenery.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingLights.cs" Link="PowerSavingLights.cs" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/dock_glow_compat.gdshader" LogicalName="dock_glow_compat" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FloorParticlePatches.cs" Link="FloorParticlePatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" Link="RenderReplicaWarmup.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" Link="CombatVfxPoolPatches.cs" />

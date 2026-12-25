@@ -163,8 +163,12 @@ public static partial class ShaderCompatibilityPatches
     // distorts its own artwork; the post passes are separate refraction sheets.
     internal static void ReduceBackgroundRefraction(CanvasItem item)
     {
-        if (!PowerSavingEnabled || item is not (Sprite2D or TextureRect) || item.Material is not ShaderMaterial { Shader: { } shader } material)
+        if (!PowerSavingEnabled || item is not (Sprite2D or TextureRect)) return;
+        if (item.Material is not ShaderMaterial { Shader: { } shader } material)
+        {
+            if (item is TextureRect { ClipChildren: CanvasItem.ClipChildrenMode.AndDraw } mask) ReduceDockLights(mask);
             return;
+        }
         string path = shader.ResourcePath;
         if (path is not (WaterShader or WaterPostShader or SandPostShader) || item.UseParentMaterial ||
             Scripted(item) || Scripted(material) || Scripted(shader) || !PowerSavingBackgrounds.IsStock(path)) return;

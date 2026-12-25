@@ -145,6 +145,10 @@ Current implementation (`STS2AndroidPortCompat`):
   mods. The matching Android engine can downsample large scenery, effect and
   Spine textures before upload. OpenGL ES can combine adjacent compatible
   attachments without skipping poses, changing slot order or retiming events.
+  With the paired runtime, eligible weighted meshes use GPU skinning. Complex
+  joints, clipped meshes, deformations and custom materials use CPU skinning.
+  Plain scenery layers can be cached; active room actors stay live. See the
+  launcher's native build notes for Spine licensing and optional GPU tests.
 - The same shader-compatibility switch enables a narrow Android/Maleoon workaround
   only with the actual `gl_compatibility` renderer. At `NEnergyCounter.Create()`
   return, before tree entry, the known built-in Ironclad front energy-ember emitter

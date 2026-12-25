@@ -29,6 +29,8 @@ public partial class Main : Node
             CheckPowerSavingBackgrounds();
             await CheckPowerSavingSpine(game);
             await CheckPowerSavingEffects(game);
+            await CheckPowerSavingLights(game);
+            await CheckPowerSavingScenery(game);
             await CheckCrystalSphereReveal(game);
             await CheckEnergyParticles(harmony, game);
             await CheckRenderWarmup();

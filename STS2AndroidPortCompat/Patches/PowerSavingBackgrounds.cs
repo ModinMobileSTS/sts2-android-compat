@@ -48,6 +48,10 @@ internal static class PowerSavingBackgrounds
         using var enable = new StringName("_sts2_reduce_art_textures");
         bool available = Names.EngineObject.HasMethod(enable);
         if (available) Names.EngineObject.Call(enable).Dispose();
+        using var sprite = new StringName("SpineSprite");
+        using var skinning = new StringName("_sts2_enable_gpu_skinning");
+        if (ClassDB.ClassExists(sprite) && ClassDB.ClassHasMethod(sprite, skinning))
+            ClassDB.ClassCallStatic(sprite, skinning).Dispose();
         PatchHelper.Log($"Power saving enabled: ambient interpolation, reduced effects, native texture reduction={available}.");
     }
 
@@ -102,6 +106,7 @@ internal static class PowerSavingBackgrounds
         root.SetMeta(Names.Reduced, true);
         var layers = new Layers();
         layers.Visit(root, root);
+        PowerSavingScenery.Prepare(root);
     }
 
     internal static bool Standard(GpuParticles2D emitter)

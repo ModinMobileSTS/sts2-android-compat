@@ -38,6 +38,7 @@ public partial class Main : Node2D
                 && Engine.Singleton.GetMeta("spine_test_sprite_entries").AsInt32() == 1, "Fixture scripts must actually execute once.");
             CheckUnavailableSources();
             await CheckSlotRendering();
+            if (OS.GetCmdlineUserArgs().Contains("--gpu-skinning")) await CheckGpuSkinning();
             await CheckIndependentRenderedPreview();
             await CheckRepeatedCreateDestroyAndLateGc();
             await CheckExternalLifetime();
@@ -58,6 +59,7 @@ public partial class Main : Node2D
             await ToSignal(GetTree().CreateTimer(0.1), SceneTreeTimer.SignalName.Timeout);
             _source.Free();
             _source = null;
+            if (OS.GetCmdlineUserArgs().Contains("--gpu-skinning")) await CheckOriginalWeightedMeshes();
             // Only the custom skin was created by the fixture; state and skeleton stay borrowed.
             _sourceSkin.Dispose();
             _sourceSkin = null;

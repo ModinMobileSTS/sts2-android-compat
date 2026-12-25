@@ -414,6 +414,7 @@ public static class DisplaySettingsPatches
             RenderingServer.ViewportSetRenderDirectToScreen(viewportRid, false);
             RenderingServer.ViewportSetSize(viewportRid, plan.EffectiveSize.X, plan.EffectiveSize.Y);
             RenderingServer.ViewportSetGlobalCanvasTransform(viewportRid, rendererCanvasTransform);
+            PowerSavingScenery.SetRenderTarget(window, nativeSize, plan.EffectiveSize);
         }
         catch (Exception exception)
         {
@@ -421,6 +422,7 @@ public static class DisplaySettingsPatches
             {
                 RenderingServer.ViewportSetSize(viewportRid, nativeSize.X, nativeSize.Y);
                 RenderingServer.ViewportSetGlobalCanvasTransform(viewportRid, baseCanvasTransform);
+                PowerSavingScenery.SetRenderTarget(window, nativeSize, nativeSize);
                 PatchHelper.Log($"[Display] RenderTarget reason={reason}, combatScale={combatScale}, attempted={plan.EffectiveSize}, fallback=native, effective={nativeSize}");
             }
             catch (Exception restoreException)

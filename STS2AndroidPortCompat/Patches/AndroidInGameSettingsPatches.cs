@@ -294,8 +294,7 @@ public static class AndroidInGameSettingsPatches
         (RenderPerformancePatches.Group.Menus, "group.menus"),
     };
 
-    private static VBoxContainer _performanceRows;
-    private static RenderPerformancePatches.GraphicsPreset _shownPreset;
+    private static readonly List<Action> PerformanceRefreshers = new();
 
     // Setting name with its explanation and its impact in smaller grey text underneath
     private static string PerformanceLabel(string label, string description, string impact = null)
@@ -304,14 +303,24 @@ public static class AndroidInGameSettingsPatches
         return details.Length == 0 ? label : $"{label}\n[font_size=21][color=#b3aa98]{details}[/color][/font_size]";
     }
 
+    // High impact in red, medium in yellow, low in green
     private static string ImpactLine(RenderPerformancePatches.Option option) =>
-        string.Format(RenderText.Get("impact.format"),
-            RenderText.Get("impact." + option.Gpu.ToString().ToLowerInvariant()),
-            RenderText.Get("impact." + option.Cpu.ToString().ToLowerInvariant()));
+        string.Format(RenderText.Get("impact.format"), ImpactLevel(option.Gpu), ImpactLevel(option.Cpu));
+
+    private static string ImpactLevel(RenderPerformancePatches.Impact impact)
+    {
+        var color = impact switch
+        {
+            RenderPerformancePatches.Impact.High => "#e8735f",
+            RenderPerformancePatches.Impact.Medium => "#e6c35a",
+            _ => "#8cc47a"
+        };
+        return $"[color={color}]{RenderText.Get("impact." + impact.ToString().ToLowerInvariant())}[/color]";
+    }
 
     private static void BuildPerformanceRows(VBoxContainer content)
     {
-        _performanceRows = content;
+        PerformanceRefreshers.Clear();
         AddPresetRow(content);
 
         foreach (var group in PerformanceGroups)
@@ -324,22 +333,24 @@ public static class AndroidInGameSettingsPatches
                 var label = PerformanceLabel(option.Label, option.Description, ImpactLine(option));
                 if (option.IsSwitch)
                 {
-                    AddSwitchRow(content, option.Key, label, option.Fallback == "true", value =>
+                    var tickbox = AddSwitchRow(content, option.Key, label, option.Fallback == "true", value =>
                     {
                         option.Set(value ? "true" : "false");
                         OnPerformanceOptionChanged();
                     });
+                    PerformanceRefreshers.Add(() => tickbox.IsTicked = option.Current == "true");
                 }
                 else
                 {
                     var values = new (string Value, string Label)[option.Values.Length];
                     for (var i = 0; i < values.Length; i++)
                         values[i] = (option.Values[i], RenderText.Get("value." + option.Values[i]));
-                    AddStringPaginatorRow(content, option.Key, label, values, option.Fallback, value =>
+                    var paginator = AddStringPaginatorRow(content, option.Key, label, values, option.Fallback, value =>
                     {
                         option.Set(value);
                         OnPerformanceOptionChanged();
                     });
+                    PerformanceRefreshers.Add(() => paginator.ShowIndex(Array.IndexOf(option.Values, option.Current)));
                 }
             }
         }
@@ -349,7 +360,6 @@ public static class AndroidInGameSettingsPatches
     private static void AddPresetRow(VBoxContainer content)
     {
         var current = RenderPerformancePatches.CurrentPreset();
-        _shownPreset = current;
         var presets = RenderPerformancePatches.Presets;
         var labels = presets.Select(entry => RenderText.Get("preset." + entry.Value)).ToArray();
         var index = Array.FindIndex(presets, entry => entry.Preset == current);
@@ -359,35 +369,42 @@ public static class AndroidInGameSettingsPatches
         {
             RenderPerformancePatches.ApplyPreset(presets[Mathf.Clamp(i, 0, presets.Length - 1)].Value);
             RenderPerformancePatches.ApplyLive();
-            RebuildPerformanceRows();
+            RefreshPerformanceRows();
         });
         if (index < 0)
             paginator.OverrideText = RenderText.Get("preset.custom");
         row.AddChild(paginator);
+        PerformanceRefreshers.Add(() =>
+        {
+            var shown = RenderPerformancePatches.CurrentPreset();
+            var shownIndex = Array.FindIndex(presets, entry => entry.Preset == shown);
+            if (shownIndex < 0)
+                paginator.ShowText(RenderText.Get("preset.custom"));
+            else
+                paginator.ShowIndex(shownIndex);
+        });
     }
 
     private static void OnPerformanceOptionChanged()
     {
         RenderPerformancePatches.ApplyLive();
-        if (RenderPerformancePatches.CurrentPreset() != _shownPreset)
-            RebuildPerformanceRows();
+        RefreshPerformanceRows();
     }
 
-    // Rows read their value when built, so a preset change rebuilds them. Deferred, since it runs from a row's own callback.
-    private static void RebuildPerformanceRows()
+    // Shows every row's current value without rebuilding the rows, so the arrows keep their animation
+    private static void RefreshPerformanceRows()
     {
-        Callable.From(() =>
+        foreach (var refresh in PerformanceRefreshers)
         {
-            var content = _performanceRows;
-            if (content == null || !GodotObject.IsInstanceValid(content))
-                return;
-            foreach (Node child in content.GetChildren())
+            try
             {
-                content.RemoveChild(child);
-                child.QueueFree();
+                refresh();
             }
-            BuildPerformanceRows(content);
-        }).CallDeferred();
+            catch (Exception exception)
+            {
+                PatchHelper.Log($"Performance row refresh failed: {exception.Message}");
+            }
+        }
     }
 
     private static void BuildRows(VBoxContainer content)
@@ -770,7 +787,7 @@ public static class AndroidInGameSettingsPatches
         return button;
     }
 
-    private static void AddSwitchRow(VBoxContainer content, string key, string label, bool fallback, Action<bool> afterChanged)
+    private static NSettingsTickbox AddSwitchRow(VBoxContainer content, string key, string label, bool fallback, Action<bool> afterChanged)
     {
         var row = AddBaseRow(content, label);
         var check = CreateOfficialTickbox(AndroidSettingsBridge.GetBool(key, fallback), pressed =>
@@ -779,6 +796,7 @@ public static class AndroidInGameSettingsPatches
             afterChanged?.Invoke(pressed);
         });
         row.AddChild(check);
+        return check;
     }
 
     private static void AddIntPaginatorRow(VBoxContainer content, string key, string label, int[] values, int fallback, Func<int, string> format, Action<int> afterChanged, Func<int> readCurrent = null)
@@ -793,7 +811,7 @@ public static class AndroidInGameSettingsPatches
         row.AddChild(paginator);
     }
 
-    private static void AddStringPaginatorRow(VBoxContainer content, string key, string label, (string Value, string Label)[] options, string fallback, Action<string> afterChanged, Func<string> readCurrent = null)
+    private static AndroidSettingsPaginator AddStringPaginatorRow(VBoxContainer content, string key, string label, (string Value, string Label)[] options, string fallback, Action<string> afterChanged, Func<string> readCurrent = null)
     {
         var row = AddBaseRow(content, label);
         var current = readCurrent?.Invoke() ?? AndroidSettingsBridge.GetString(key, fallback);
@@ -812,6 +830,7 @@ public static class AndroidInGameSettingsPatches
             afterChanged?.Invoke(value);
         });
         row.AddChild(paginator);
+        return paginator;
     }
 
     private static void AddSizePaginatorRow(VBoxContainer content, string key, string label, (int X, int Y)[] values, (int X, int Y) fallback, Action<(int X, int Y)> afterChanged)
@@ -1203,6 +1222,19 @@ public partial class AndroidSettingsPaginator : NPaginator
         _options.Clear();
         _options.AddRange(Labels.Length == 0 ? new[] { string.Empty } : Labels);
         _currentIndex = Mathf.Clamp(InitialIndex, 0, _options.Count - 1);
+        UpdateLabel();
+    }
+
+    public void ShowIndex(int index)
+    {
+        OverrideText = null;
+        _currentIndex = Mathf.Clamp(index, 0, _options.Count - 1);
+        UpdateLabel();
+    }
+
+    public void ShowText(string text)
+    {
+        OverrideText = text;
         UpdateLabel();
     }
 

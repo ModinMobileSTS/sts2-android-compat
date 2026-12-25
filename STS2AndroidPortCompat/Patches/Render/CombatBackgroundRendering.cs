@@ -37,7 +37,7 @@ internal static class CombatBackgroundRendering
             return;
         var background = container.GetChild(container.GetChildCount() - 1);
         _ancientBackground = new WeakReference<Node>(background);
-        Update(background);
+        Update(background, allowFlatten: false);
     }
 
     private static void AfterCreate(object __result)
@@ -55,10 +55,12 @@ internal static class CombatBackgroundRendering
             Update(background);
         if (_ancientBackground != null && _ancientBackground.TryGetTarget(out var ancient)
             && GodotObject.IsInstanceValid(ancient) && ancient.IsInsideTree())
-            Update(ancient);
+            Update(ancient, allowFlatten: false);
     }
 
-    private static void Update(Node background)
+    // Ancient event backgrounds hold the ancient herself (Tezcatara in Act 2), drawn partly outside the
+    // background rects, so they are only frozen, never flattened into a snapshot
+    private static void Update(Node background, bool allowFlatten = true)
     {
         if (IsScripted(background))
         {
@@ -68,7 +70,7 @@ internal static class CombatBackgroundRendering
 
         var wanted = (RenderOptions.HideBackgroundParticles ? Particles : 0)
                      | (RenderOptions.FreezeCombatBackgrounds || RenderOptions.FlattenCombatBackgrounds ? Frozen : 0)
-                     | (RenderOptions.FlattenCombatBackgrounds ? Flattened : 0);
+                     | (allowFlatten && RenderOptions.FlattenCombatBackgrounds ? Flattened : 0);
         var applied = background.HasMeta(StateMeta) ? background.GetMeta(StateMeta).AsInt32() : 0;
         if (wanted == applied) return;
 

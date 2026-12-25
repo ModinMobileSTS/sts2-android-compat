@@ -80,8 +80,8 @@ public static class RenderPatches
 
 internal static class GameTypes
 {
-    public static readonly Type? CharacterSelectScreenBg =
-        AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect.NCharacterSelectScreenBg");
+    public static readonly Type? CharacterSelectScreen =
+        AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect.NCharacterSelectScreen");
     public static readonly Type? CombatBackground = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Rooms.NCombatBackground");
     public static readonly Type? MapScreen = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen");
     public static readonly Type? Card = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Cards.NCard");

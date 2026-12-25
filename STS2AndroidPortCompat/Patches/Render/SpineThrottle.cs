@@ -96,20 +96,25 @@ public static class SpineThrottle
     }
 }
 
-// The large animated portrait on the character select screen
+// The large animated portrait on the character select screen. The screen puts a new portrait scene into its
+// AnimatedBg container every time a character is picked, so slow down whatever that container holds afterwards.
 internal static class CharacterSelectPortrait
 {
-    public static void Apply(Harmony harmony) =>
-        RenderPatches.Patch(harmony, GameTypes.CharacterSelectScreenBg, "_Ready", typeof(CharacterSelectPortrait),
-            postfix: nameof(AfterReady));
-
-    private static void AfterReady(object __instance)
+    public static void Apply(Harmony harmony)
     {
-        if (RenderOptions.PortraitAnimationRate == SpineRate.Full || __instance is not Node background) return;
-        // The portrait scene is added after _Ready, so wait one frame
+        foreach (var method in new[] { "SelectCharacter", "OnLocalCharacterChangedForRandom" })
+            RenderPatches.Patch(harmony, GameTypes.CharacterSelectScreen, method, typeof(CharacterSelectPortrait),
+                postfix: nameof(AfterPortraitChanged));
+    }
+
+    private static void AfterPortraitChanged(object __instance)
+    {
+        if (RenderOptions.PortraitAnimationRate == SpineRate.Full) return;
+        if (Traverse.Create(__instance).Field("_bgContainer").GetValue() is not Node container) return;
+        // The portrait's sprites are set up during its _Ready, so wait one frame
         Callable.From(() =>
         {
-            if (GodotObject.IsInstanceValid(background)) SpineThrottle.Apply(background, RenderOptions.PortraitAnimationRate);
+            if (GodotObject.IsInstanceValid(container)) SpineThrottle.Apply(container, RenderOptions.PortraitAnimationRate);
         }).CallDeferred();
     }
 }

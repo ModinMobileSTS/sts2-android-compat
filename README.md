@@ -69,7 +69,8 @@ Current implementation (`STS2AndroidPortCompat`):
   Savings with no visible change are always on: the room stops rendering behind
   the map and full-screen menus, the idle transition rect and idle main-menu blur
   are hidden, card portraits without a material skip their CanvasGroup offscreen
-  buffer, and the game-over screen is loaded in the background during a run.
+  buffer, the game-over screen is loaded in the background during a run, and
+  the Timeline epoch slots re-render their blurred viewports only after a change.
   Savings that change the look are `render_*` companion fields in their own
   "Performance" settings tab, next to Mobile, set at once by a Potato / Low /
   Balanced / Default preset: combat and Neow background particles, animation and

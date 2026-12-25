@@ -13,6 +13,10 @@ public static class SpineThrottle
     private const int UpdateModeManual = 2;
     private const string OriginalModeMeta = "sts2mobile_spine_mode";
 
+    // A frozen sprite still runs this many frames first: in manual mode a sprite that has never been updated
+    // has no pose and is not drawn at all (the character select portrait, Neow, Tezcatara)
+    private const int FrozenWarmupFrames = 10;
+
     private static readonly List<Entry> Entries = [];
     private static bool _hooked;
     private static int _frame;
@@ -22,6 +26,7 @@ public static class SpineThrottle
         public readonly GodotObject Sprite = sprite;
         public readonly int Divisor = divisor;
         public double Pending;
+        public int Warmup = FrozenWarmupFrames;
     }
 
     public static int Divisor(SpineRate rate) => rate switch
@@ -42,7 +47,7 @@ public static class SpineThrottle
         {
             if (!sprite.HasMeta(OriginalModeMeta)) sprite.SetMeta(OriginalModeMeta, sprite.Get("update_mode"));
             sprite.Set("update_mode", UpdateModeManual);
-            if (divisor > 1) Entries.Add(new Entry(sprite, divisor));
+            Entries.Add(new Entry(sprite, divisor));
             count++;
         }
         PatchHelper.Log($"Spine throttle {rate} applied to {count} sprite(s) under {root.Name}");
@@ -85,6 +90,13 @@ public static class SpineThrottle
             if (!GodotObject.IsInstanceValid(entry.Sprite))
             {
                 Entries.RemoveAt(i);
+                continue;
+            }
+
+            if (entry.Divisor == 0)
+            {
+                entry.Sprite.Call("update_skeleton", delta);
+                if (--entry.Warmup <= 0) Entries.RemoveAt(i);
                 continue;
             }
 

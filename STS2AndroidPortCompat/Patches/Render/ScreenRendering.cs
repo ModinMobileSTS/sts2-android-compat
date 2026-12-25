@@ -102,6 +102,59 @@ internal static class IdleTransitionHider
     }
 }
 
+// Every Timeline epoch slot draws a blurred copy of its picture into its own SubViewport and shows that as the slot
+// image. It only changes with the slot state or blur strength, yet the 57 viewports re-rendered every frame
+// (17 FPS on the Timeline, 43 without them). Let each one render for a couple of frames after such a change and
+// keep it off otherwise; its texture keeps the last image. A per-frame watcher is needed because the
+// SubViewportContainer switches its viewport back on whenever its visibility changes. No visible change.
+internal static class TimelineSlotViewports
+{
+    private const int RenderFrames = 2;
+    private static readonly Type? EpochSlot = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.Screens.Timeline.NEpochSlot");
+    private static readonly FieldInfo? Viewport = EpochSlot == null ? null : AccessTools.Field(EpochSlot, "_subViewport");
+    private static readonly Dictionary<SubViewport, int> Pending = new();
+
+    public static void Apply(Harmony harmony)
+    {
+        if (Viewport == null)
+        {
+            PatchHelper.Log("Timeline slot viewport field not found; Timeline saving disabled");
+            return;
+        }
+        foreach (var method in new[] { "SetState", "UpdateBlurLod" })
+            RenderPatches.Patch(harmony, EpochSlot, method, typeof(TimelineSlotViewports), postfix: nameof(AfterChange));
+    }
+
+    public static void Hook() => RenderPatches.OnEveryFrame(OnProcessFrame);
+
+    private static void AfterChange(object __instance)
+    {
+        if (Viewport?.GetValue(__instance) is not SubViewport viewport) return;
+        viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Always;
+        Pending[viewport] = RenderFrames;
+    }
+
+    private static readonly List<SubViewport> Done = new();
+
+    private static void OnProcessFrame()
+    {
+        if (Pending.Count == 0) return;
+        Done.Clear();
+        foreach (var (viewport, frames) in Pending)
+        {
+            if (!GodotObject.IsInstanceValid(viewport)) { Done.Add(viewport); continue; }
+            if (frames > 0) continue;
+            if (viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+                viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+        }
+        foreach (var viewport in Done) Pending.Remove(viewport);
+        foreach (var viewport in new List<SubViewport>(Pending.Keys))
+        {
+            if (Pending[viewport] > 0) Pending[viewport]--;
+        }
+    }
+}
+
 // The shop keeps drawing the merchant and the room behind its item list, which only darkens them to 80%.
 // While the list is fully open, stop drawing what it covers and make its backstop opaque. Visible: the shop no
 // longer shows through the backstop.

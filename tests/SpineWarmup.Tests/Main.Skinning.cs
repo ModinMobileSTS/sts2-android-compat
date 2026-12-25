@@ -10,6 +10,7 @@ public partial class Main
     private static string WeightedGrid(bool wide)
     {
         var uv = new List<float>();
+        var mirroredUv = new List<float>();
         var vertices = new List<float>();
         var indices = new List<int>();
         const int cols = 9;
@@ -19,6 +20,7 @@ public partial class Main
             float u = x / 8f, v = y / 6f;
             int i = y * cols + x;
             uv.AddRange([u, v]);
+            mirroredUv.AddRange([1 - u, v]);
             // Distinct bone-local coordinates, arranged to recover a 48x36 rectangle.
             float px = u * 48 - 24, py = 18 - v * 36;
             vertices.AddRange([4, 1, px, py, wide ? 0.40f : 0.495f,
@@ -34,6 +36,8 @@ public partial class Main
             slots = new[] { new { name = "body", bone = "root", attachment = "tile" } },
             skins = new[] { new { name = "default", attachments = new { body = new { tile = new {
                 type = "mesh", path = "tile", uvs = uv, triangles = indices, vertices, hull = 4
+            }, mirror = new {
+                type = "mesh", path = "tile", uvs = mirroredUv, triangles = indices, vertices, hull = 4
             } } } } },
             events = new { strike = new { } },
             animations = new { attack = new {
@@ -86,6 +90,23 @@ public partial class Main
                 var gpu = GreenPixels(rest, 190, 320);
                 Require(gpu.Count > 1500 && Math.Abs(cpu.Count - gpu.Count) < 10 && Math.Abs(cpu.CenterX - gpu.CenterX) < 0.2,
                     $"Rest pose drift or UV loss: CPU {cpu}, selected path {gpu}");
+                if (wide)
+                {
+                    // This attachment stays on the CPU path. Its replacement has
+                    // identical topology, tint and texture, but mirrored coordinates.
+                    skeleton.Call("set_attachment", "body", "mirror");
+                    sprite.Call("update_skeleton", 0f);
+                    sprite.Call("update_skeleton", 0f);
+                    using var flipped = await Capture();
+                    Require(flipped.GetPixel(244, 96).G > rest.GetPixel(244, 96).G + 0.1f &&
+                        flipped.GetPixel(206, 96).G < rest.GetPixel(206, 96).G - 0.1f,
+                        "Same-size UV changes must survive another pose before redraw.");
+                    skeleton.Call("set_attachment", "body", "tile");
+                    sprite.Call("update_skeleton", 0f);
+                    using var original = await Capture();
+                    Require(original.GetPixel(244, 96).IsEqualApprox(rest.GetPixel(244, 96)),
+                        "Reattaching the original grid must restore its UVs.");
+                }
                 for (int tick = 1; tick <= 60; tick++) sprite.Call("update_skeleton", 1f / 120);
                 using var moved = await Capture();
                 var motion = GreenPixels(moved, 190, 320);

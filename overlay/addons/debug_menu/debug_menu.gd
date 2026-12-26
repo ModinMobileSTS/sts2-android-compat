@@ -35,6 +35,13 @@ const LIGHTWEIGHT_UPDATE_INTERVAL_USEC := 250_000
 
 # Set by the mobile bootstrap before entering the tree. Standalone add-on use stays unchanged.
 var overlay_mode := "full"
+# Only the mobile bootstrap knows the renderer-side override. Negative means
+# standalone Godot, zero means the mobile target is pending or unknown.
+var render_target_size := Vector2i(-1, -1):
+	set(value):
+		render_target_size = value
+		if is_node_ready() and overlay_mode == "full":
+			update_settings_label()
 
 ## Debug menu display style.
 enum Style {
@@ -133,7 +140,7 @@ func _ready() -> void:
 	# Display loading text while information is being queried,
 	# in case the user toggles the full debug menu just after starting the project.
 	information.text = "Loading hardware information...\n\n "
-	settings.text = "Loading project information..."
+	update_settings_label()
 	thread.start(
 		func():
 			# Disable thread safety checks as they interfere with this add-on.
@@ -148,7 +155,6 @@ func _ready() -> void:
 			# These lines are time-consuming operations, so run them in a separate thread.
 			RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 			update_information_label()
-			update_settings_label()
 	)
 
 
@@ -162,10 +168,7 @@ func _exit_tree() -> void:
 		thread.wait_to_finish()
 
 
-## Update hardware information label (this can change at runtime based on window
-## size and graphics settings). This is only called when the window is resized.
-## To update when graphics settings are changed, the function must be called manually
-## using `DebugMenu.update_settings_label()`.
+## Run on the scene thread at startup, on resize and on renderer-only changes.
 func update_settings_label() -> void:
 	settings.text = ""
 	if ProjectSettings.has_setting("application/config/version"):
@@ -184,19 +187,15 @@ func update_settings_label() -> void:
 
 	var viewport := get_viewport()
 
-	# The size of the viewport rendering, which determines which resolution 3D is rendered at.
-	var viewport_render_size := Vector2i()
-
-	if viewport.content_scale_mode == Window.CONTENT_SCALE_MODE_VIEWPORT:
-		viewport_render_size = viewport.get_visible_rect().size
-		settings.text += "Viewport: %d×%d, Window: %d×%d\n" % [viewport.get_visible_rect().size.x, viewport.get_visible_rect().size.y, viewport.size.x, viewport.size.y]
-	else:
-		# Window size matches viewport size.
-		viewport_render_size = viewport.size
-		settings.text += "Viewport: %d×%d\n" % [viewport.size.x, viewport.size.y]
+	var viewport_render_size := render_target_size
+	if viewport_render_size.x < 0:
+		viewport_render_size = Vector2i(viewport.get_visible_rect().size) if viewport.content_scale_mode == Window.CONTENT_SCALE_MODE_VIEWPORT else viewport.size
+	var known := viewport_render_size.x > 0 and viewport_render_size.y > 0
+	var render := "%d×%d" % [viewport_render_size.x, viewport_render_size.y] if known else "unknown"
+	settings.text += "Render: %s, Window: %d×%d\n" % [render, viewport.size.x, viewport.size.y]
 
 	# Display 3D settings only if relevant.
-	if viewport.get_camera_3d():
+	if known and viewport.get_camera_3d():
 		var scaling_3d_mode_string := "(unknown)"
 		match viewport.scaling_3d_mode:
 			Viewport.SCALING_3D_MODE_BILINEAR:

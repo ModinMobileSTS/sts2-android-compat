@@ -387,7 +387,7 @@ theme_override_constants/outline_size = 3
 theme_override_font_sizes/font_size = 12
 text = "Project Version: 1.2.3
 Rendering Method: Forward+
-Window: 1234×567, Viewport: 1234×567
+Render: 1234×567, Window: 1234×567
 3D Scale (FSR 1.0): 100% = 1234×567
 3D Antialiasing: TAA + 2× MSAA + FXAA
 SSR: 123 Steps

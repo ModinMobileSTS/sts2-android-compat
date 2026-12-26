@@ -370,6 +370,7 @@ public static class DisplaySettingsPatches
     {
         // Android resize/rotation restores the renderer-side root viewport to its
         // native size. Reapply once after Godot finishes the current resize sequence.
+        DebugMenuPatches.ReportRenderTarget(Vector2I.Zero);
         RequestDeferredContentScaleApply("root-window-size-changed");
     }
 
@@ -384,6 +385,7 @@ public static class DisplaySettingsPatches
             Mathf.RoundToInt(Mathf.Abs(visibleSize.Y * stretchScale.Y)));
         if (!IsUsableRenderTargetSize(nativeSize))
         {
+            DebugMenuPatches.ReportRenderTarget(Vector2I.Zero);
             PatchHelper.Log($"[Display] Dynamic render target skipped ({reason}): invalid native attachment size={nativeSize}, visible={visibleSize}, stretchScale={stretchScale}.");
             return;
         }
@@ -418,21 +420,25 @@ public static class DisplaySettingsPatches
         }
         catch (Exception exception)
         {
+            var restoredSize = Vector2I.Zero;
             try
             {
                 RenderingServer.ViewportSetSize(viewportRid, nativeSize.X, nativeSize.Y);
                 RenderingServer.ViewportSetGlobalCanvasTransform(viewportRid, baseCanvasTransform);
                 PowerSavingScenery.SetRenderTarget(window, nativeSize, nativeSize);
+                restoredSize = nativeSize;
                 PatchHelper.Log($"[Display] RenderTarget reason={reason}, combatScale={combatScale}, attempted={plan.EffectiveSize}, fallback=native, effective={nativeSize}");
             }
             catch (Exception restoreException)
             {
                 PatchHelper.Log($"[Display] WARNING: RenderTarget reason={reason}, combatScale={combatScale}, attempted={plan.EffectiveSize}, fallback=failed, effective=unknown: {restoreException.Message}");
             }
+            DebugMenuPatches.ReportRenderTarget(restoredSize);
             PatchHelper.Log($"[Display] Dynamic render target failed ({reason}): {exception}");
             return;
         }
 
+        DebugMenuPatches.ReportRenderTarget(plan.EffectiveSize);
         bool stateChanged = _lastNativeRenderTargetSize != plan.NativeSize
             || _lastEffectiveRenderTargetSize != plan.EffectiveSize
             || _lastRenderTargetWasCustom != plan.IsCustom

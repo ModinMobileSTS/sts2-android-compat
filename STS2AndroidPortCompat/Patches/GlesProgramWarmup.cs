@@ -264,7 +264,7 @@ internal sealed class GlesProgramWarmup
             string dll = game.GetProperty("sts2_dll_sha256").GetString();
             string pck = game.GetProperty("pck_sha256_after_patch").GetString();
             if (string.IsNullOrWhiteSpace(version) || dll?.Length != 64 || pck?.Length != 64) return null;
-            return $"{gpu}:{version}:{dll}:{pck}:{contentContext()}:{AndroidSettingsBridge.GetBool("shader_compatibility_mode", false)}:{scope}";
+            return $"{gpu}:{version}:{dll}:{pck}:{contentContext()}:{AndroidSettingsBridge.GetBool("shader_compatibility_mode", false)}:{ShaderCompatibilityPatches.PowerSavingEnabled}:{scope}";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
@@ -433,7 +433,10 @@ internal sealed class GlesProgramWarmup
                 var shader = FloorParticlePatches.WarmupShader(material);
                 if (shader == null) return;
                 Visit(shader, uses);
-                var replacement = ShaderCompatibilityPatches.ResolveWarmupMaterial(material);
+                // Power programs are selected by the shader below, including
+                // anonymous private inputs. Also cover ordinary compatibility
+                // for hosts that must keep their own drawing contract.
+                var replacement = ShaderCompatibilityPatches.ResolveWarmupMaterial(material, includePower: false);
                 if (replacement != material)
                 {
                     using (replacement) Visit(((ShaderMaterial)replacement).Shader, uses);
@@ -449,6 +452,8 @@ internal sealed class GlesProgramWarmup
                 if (standalone.ResourcePath == "res://shaders/vfx/particles_floor_collision.gdshader")
                     break;
                 Prepare(standalone.GetRid(), Kind.Shader, standalone.ResourcePath, uses);
+                if (ShaderCompatibilityPatches.PowerWarmupShader(standalone) is { } reduced)
+                    Visit(reduced, uses);
                 break;
         }
     }

@@ -141,6 +141,12 @@ Current implementation (`STS2AndroidPortCompat`):
 - The separate experimental power saving switch defaults to on when absent.
   The launch snapshot respects a saved opt-out. It reduces background particles, fog, lights, selected impact
   sparks and screen distortion without changing the frame cap or viewport.
+  The pack matches stock shader bodies and their included helpers across game
+  versions. It substitutes cheaper water, flame, attack, form and card effects,
+  skips idle menu blur and finished damage vignettes, and preserves the game's
+  original playback. This does not require shader compatibility. Unrecognized
+  programs do not opt into these replacements. `STS2_FRAME_POWER_PCK` enables
+  additional original-resource checks in `tests/FramePreparation.Tests`.
   It also simplifies selected decorative effects on Spine characters, including
   mods. The matching Android engine can downsample large scenery, effect and
   Spine textures before upload. OpenGL ES can combine adjacent compatible

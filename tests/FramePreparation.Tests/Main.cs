@@ -25,10 +25,18 @@ public partial class Main : Node
             var game = new NGame();
             AddChild(game);
             await Frame();
+            if (Array.IndexOf(OS.GetCmdlineUserArgs(), "--power-only") >= 0)
+            {
+                var menu = new MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu();
+                game.AddChild(menu);
+                menu.Free();
+                await CheckPowerPrograms(game);
+                GetTree().Quit();
+                return;
+            }
             await CheckShaderLifecycle(game);
             CheckPowerSavingBackgrounds();
             await CheckPowerSavingSpine(game);
-            await CheckPowerSavingEffects(game);
             await CheckPowerSavingLights(game);
             await CheckPowerSavingScenery(game);
             await CheckCrystalSphereReveal(game);
@@ -48,6 +56,7 @@ public partial class Main : Node
             Program.RunTreasureScenarios();
             await CheckFloorParticles(harmony, game);
             CheckOriginalSpineShader(game);
+            await CheckPowerPrograms(game);
             GD.Print("PASS: native Godot shader lifecycle/isolation, render replicas, VFX reuse, runtime resource budgets/failure recovery and font restoration.");
             GetTree().Quit();
         }

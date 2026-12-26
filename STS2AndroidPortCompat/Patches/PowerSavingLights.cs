@@ -23,7 +23,7 @@ public static partial class ShaderCompatibilityPatches
     // Called at factory time by the stock background visitor, before the
     // optional deferred shader pass. Boss layers with similar names are not
     // interchangeable with these masks.
-    private static void ReduceDockLights(TextureRect mask)
+    internal static void ReduceDockLights(TextureRect mask)
     {
         if (mask.Owner is not TextureRect layer || mask.GetParent() != layer || mask.SceneFilePath.Length != 0) return;
         string scene = layer.SceneFilePath;
@@ -127,7 +127,8 @@ public static partial class ShaderCompatibilityPatches
             sprite.FlipH || sprite.FlipV || sprite.Offset != Vector2.Zero || sprite.Rotation != 0 || sprite.Skew != 0 ||
             sprite.Scale.X <= 0 || sprite.Scale.Y <= 0 || sprite.Texture?.ResourcePath != DockLight || Scripted(sprite.Texture) ||
             sprite.Material is not ShaderMaterial { Shader: { ResourcePath: DockFire } shader, NextPass: null } material ||
-            !DockMaterial(material, scene, "::ShaderMaterial_") || Scripted(material) || Scripted(shader)) return false;
+            !DockMaterial(material, scene, "::ShaderMaterial_") || Scripted(material) || Scripted(shader) ||
+            PowerVariant(material) != "stepped_fire_add") return false;
         using var key = sprite.Name;
         string name = key.ToString();
         bool known = name switch

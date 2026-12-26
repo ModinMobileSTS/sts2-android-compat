@@ -22,6 +22,7 @@ public static partial class ShaderCompatibilityPatches
     private static class EffectNames
     {
         internal static readonly StringName Culled = "_sts2_culled_screen_effect";
+        internal static readonly StringName Art = "_sts2_power_art", Noise2 = "noise_tex2";
         internal static readonly NodePath Copy = new("BackBufferCopy");
         internal static readonly NodePath Laser = new("laser/BackBufferCopy");
         internal static readonly NodePath End = new("end/BackBufferCopy");
@@ -32,17 +33,17 @@ public static partial class ShaderCompatibilityPatches
 
     private static void InstallPowerEffects(Harmony harmony)
     {
+        InstallPowerUi(harmony);
+        InstallPowerScreens(harmony);
         PatchHelper.Patch(harmony, typeof(NCombatRoom), nameof(Node._Ready),
             postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(ObserveCombatEffects)));
         var orbs = typeof(NGame).Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Orbs.NOrbVfx");
         if (orbs != null)
             PatchHelper.Patch(harmony, orbs, nameof(Node._Ready),
-                postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(GlassOrbReady)));
+                postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(OrbReady)));
     }
 
-    // Both the explicit copy and the draw that requests hint_screen_texture
-    // must go away. Visible is owned by the game's playback (including laser
-    // restarts); a zero layer culls only this leaf without changing its signals.
+    // The game's visibility and animation signals must remain untouched.
     private static void Cull(CanvasItem leaf)
     {
         leaf.VisibilityLayer = 0;
@@ -57,10 +58,16 @@ public static partial class ShaderCompatibilityPatches
         return script.VariantType != Variant.Type.Nil;
     }
 
-    private static bool IsScreenLeaf(CanvasItem leaf, string materialPath, string shaderPath) =>
-        leaf.GetChildCount(true) == 0 && !leaf.UseParentMaterial && !Scripted(leaf) &&
-        leaf.Material is ShaderMaterial { Shader: { } shader } material && material.ResourcePath == materialPath &&
-        shader.ResourcePath == shaderPath && !Scripted(material) && !Scripted(shader) && PowerSavingBackgrounds.IsStock(shaderPath);
+    // Never disable the copy without replacing its sole consumer, and never
+    // replace a reader under an unfamiliar copy. Source paths establish
+    // ownership; the code, including any helpers, selects the implementation.
+    private static void ReplaceScreenLeaf(BackBufferCopy copy, CanvasItem leaf, string name)
+    {
+        if (leaf.GetChildCount(true) != 0 || leaf.UseParentMaterial || Scripted(leaf) ||
+            leaf.Material is not ShaderMaterial source || !TryPowerMaterial(source, name, out var replacement)) return;
+        leaf.Material = replacement;
+        copy.CopyMode = BackBufferCopy.CopyModeEnum.Disabled;
+    }
 
     // Run before the game caches Rect.Material. The tween still runs on an
     // isolated material, and compatibility refreshes must not change its target.
@@ -70,11 +77,8 @@ public static partial class ShaderCompatibilityPatches
             __instance.GetParent() is not NCombatRoom { SceneFilePath: CombatRoomScene } room || room.GetType() != typeof(NCombatRoom) ||
             __instance.Owner != room ||
             __instance.GetChildCount(true) != 1 || __instance.GetNodeOrNull<ColorRect>(Names.Rect) is not { } rect ||
-            rect.Owner != room || !IsScreenLeaf(rect, CombatRoomScene + "::ShaderMaterial_0pvaj", RadialShader) ||
-            !PowerSavingBackgrounds.IsStock(CombatRoomScene)) return;
-        rect.Material = (ShaderMaterial)rect.Material.Duplicate();
-        Cull(rect);
-        __instance.CopyMode = BackBufferCopy.CopyModeEnum.Disabled;
+            rect.Owner != room || __instance.Material != null || !PowerSavingBackgrounds.IsStock(CombatRoomScene)) return;
+        ReplaceScreenLeaf(__instance, rect, "radial");
     }
 
     // Watch direct children of the stock combat hosts only. No SceneTree
@@ -96,18 +100,25 @@ public static partial class ShaderCompatibilityPatches
         }
     }
 
-    private static void GlassOrbReady(Node __instance)
+    private static void OrbReady(Node __instance)
     {
+        if (__instance.GetType().Assembly != typeof(NGame).Assembly || NCombatRoom.Instance is not { SceneFilePath: CombatRoomScene } room ||
+            !room.IsAncestorOf(__instance)) return;
+        PrepareArt(__instance);
         const string scene = "res://scenes/orbs/orb_visuals/glass_orb.tscn";
-        if (__instance.GetType().Assembly == typeof(NGame).Assembly && __instance.SceneFilePath == scene &&
-            NCombatRoom.Instance is { SceneFilePath: CombatRoomScene } room && room.IsAncestorOf(__instance) &&
-            PowerSavingBackgrounds.IsStock(scene))
+        if (__instance.SceneFilePath == scene && PowerSavingBackgrounds.IsStock(scene))
             ReduceCopy(__instance, EffectNames.Passive, ChromaticShader);
     }
 
     private static void CombatEffectEntered(Node node)
     {
-        if (node is not Node2D || node.GetType().Assembly != typeof(NGame).Assembly) return;
+        if (node is BackBufferCopy)
+        {
+            PowerDoom(node);
+            return;
+        }
+        if (node.GetType().Assembly != typeof(NGame).Assembly) return;
+        PrepareArt(node);
         string scene = node.SceneFilePath;
         switch (scene)
         {
@@ -145,65 +156,14 @@ public static partial class ShaderCompatibilityPatches
             Scripted(copy) || copy.GetChildCount(true) != 1 || copy.GetChild(0, true) is not GpuParticles2D leaf ||
             leaf.Owner != root) return;
         string scene = leaf.SceneFilePath;
-        string material = (shader, scene) switch
+        string name = (shader, scene) switch
         {
-            (DistortionShader, Vfx + "distortions/vfx_outward_screen_distortion.tscn") => "res://materials/vfx/distortion/vfx_screen_distortion_ring.tres",
-            (ScreamShader, Vfx + "scream/vfx_scream_distortion_polar.tscn") => "res://materials/vfx/scream/vfx_scream_distortion_polar.tres",
-            (ScreamShader, Vfx + "scream/vfx_scream_squiggly_distortion_polar.tscn") => "res://materials/vfx/scream/vfx_scream_squiggly_distortion_polar.tres",
-            (ChromaticShader, Vfx + "common/vfx_screen_chromatic_aberration.tscn") => "res://materials/vfx/common/vfx_screen_chromatic_aberration.tres",
+            (DistortionShader, Vfx + "distortions/vfx_outward_screen_distortion.tscn") => "distortion",
+            (ScreamShader, Vfx + "scream/vfx_scream_distortion_polar.tscn" or Vfx + "scream/vfx_scream_squiggly_distortion_polar.tscn") => "scream_distortion",
+            (ChromaticShader, Vfx + "common/vfx_screen_chromatic_aberration.tscn") => "chromatic",
             _ => null,
         };
-        if (material == null || !IsScreenLeaf(leaf, material, shader) ||
-            !PowerSavingBackgrounds.IsStock(scene) || !PowerSavingBackgrounds.IsStock(material)) return;
-        Cull(leaf);
-        copy.CopyMode = BackBufferCopy.CopyModeEnum.Disabled;
-    }
-
-    // Called only by the audited background walk. The local water shader
-    // distorts its own artwork; the post passes are separate refraction sheets.
-    internal static void ReduceBackgroundRefraction(CanvasItem item)
-    {
-        if (!PowerSavingEnabled || item is not (Sprite2D or TextureRect)) return;
-        if (item.Material is not ShaderMaterial { Shader: { } shader } material)
-        {
-            if (item is TextureRect { ClipChildren: CanvasItem.ClipChildrenMode.AndDraw } mask) ReduceDockLights(mask);
-            return;
-        }
-        string path = shader.ResourcePath;
-        if (path is not (WaterShader or WaterPostShader or SandPostShader) || item.UseParentMaterial ||
-            Scripted(item) || Scripted(material) || Scripted(shader) || !PowerSavingBackgrounds.IsStock(path)) return;
-        string scene = item.SceneFilePath;
-        if (scene.Length == 0) scene = item.Owner?.SceneFilePath;
-        string source = material.ResourcePath;
-        if (string.IsNullOrEmpty(scene) || !source.StartsWith(scene, StringComparison.Ordinal) ||
-            !source.AsSpan(scene.Length).StartsWith("::ShaderMaterial_", StringComparison.Ordinal)) return;
-        if (path == WaterShader && item is TextureRect && WaterLayer(scene))
-            item.Material = null;
-        else if (item is Sprite2D && item.GetChildCount(true) == 0 && (path, scene) is
-            (WaterPostShader, "res://scenes/events/background_scenes/neow.tscn") or
-            (SandPostShader, "res://scenes/backgrounds/the_insatiable_boss/the_insatiable_boss_background.tscn" or
-                "res://scenes/backgrounds/waterfall_giant_boss/layers/waterfall_giant_boss_bg_00_a.tscn"))
-            Cull(item);
-    }
-
-    private static bool WaterLayer(string scene)
-    {
-        if (scene is "res://scenes/events/background_scenes/orobas.tscn" or "res://scenes/events/background_scenes/tanx.tscn" or
-            "res://scenes/rest_site/underdocks_rest_site.tscn") return true;
-        // Stock battle layers repeat the zone: glory/layers/glory_bg_03_a.tscn.
-        const string backgrounds = "res://scenes/backgrounds/";
-        const string layers = "/layers/";
-        if (!scene.StartsWith(backgrounds, StringComparison.Ordinal)) return false;
-        var path = scene.AsSpan(backgrounds.Length);
-        int slash = path.IndexOf(layers, StringComparison.Ordinal);
-        if (slash < 0) return false;
-        var zone = path[..slash];
-        var file = path[(slash + layers.Length)..];
-        if (!file.StartsWith(zone, StringComparison.Ordinal)) return false;
-        var suffix = file[zone.Length..];
-        if (suffix is "_bg_00_a.tscn") return zone is "lagavulin_matriarch_boss" or "soul_fysh_boss" or "underdocks";
-        return suffix is "_bg_03_a.tscn" or "_bg_03_b.tscn" or "_bg_03_c.tscn" &&
-            zone is "glory" or "kaiser_crab_boss" or "knowledge_demon_boss" or "lagavulin_matriarch_boss" or
-                "queen_boss" or "soul_fysh_boss" or "test_subject_boss" or "underdocks";
+        if (name == null || copy.Material != null || !PowerSavingBackgrounds.IsStock(scene)) return;
+        ReplaceScreenLeaf(copy, leaf, name);
     }
 }

@@ -85,7 +85,7 @@ internal static class PowerSavingBackgrounds
             var file = name[(slash + 1)..];
             if (file.StartsWith("layers/")) file = file[7..];
             if (file.Contains('/') || !file.StartsWith(name[..slash], StringComparison.Ordinal)) return false;
-            return name[..slash] is "overgrowth" or "underdocks" or "hive" or "glory" or "the_insatiable_boss" or
+            return name[..slash] is "overgrowth" or "underdocks" or "hive" or "glory" or "fake_merchant_event_encounter" or "the_insatiable_boss" or
                 "waterfall_giant_boss" or "ceremonial_beast_boss" or "knowledge_demon_boss" or "lagavulin_matriarch_boss" or
                 "queen_boss" or "soul_fysh_boss" or "test_subject_boss" or "the_kin_boss" or "vantom_boss" or "kaiser_crab_boss";
         }
@@ -123,6 +123,7 @@ internal static class PowerSavingBackgrounds
     {
         private int _mist, _lights;
         private bool? _stockLight;
+        private ShaderCompatibilityPatches.PowerArt _art;
 
         internal void Visit(Node node, Node scene)
         {
@@ -137,7 +138,12 @@ internal static class PowerSavingBackgrounds
                 else if (node.Owner != scene) return; // Runtime additions, not authored scenery.
             }
             if (node is GpuParticles2D or CpuParticles2D) Ambient((CanvasItem)node);
-            else if (node is Control or Sprite2D) ShaderCompatibilityPatches.ReduceBackgroundRefraction((CanvasItem)node);
+            if (node is CanvasItem item)
+            {
+                if (item is TextureRect { ClipChildren: CanvasItem.ClipChildrenMode.AndDraw } mask)
+                    ShaderCompatibilityPatches.ReduceDockLights(mask);
+                _art.Apply(item, scene);
+            }
             int count = node.GetChildCount();
             for (int i = 0; i < count; i++) Visit(node.GetChild(i), scene);
         }

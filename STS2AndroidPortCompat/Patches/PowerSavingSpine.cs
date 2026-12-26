@@ -39,6 +39,7 @@ public static partial class ShaderCompatibilityPatches
     {
         if (_pendingSpine is not { } harmony) return;
         _pendingSpine = null;
+        InstallPowerArt(harmony);
         var ready = AccessTools.DeclaredMethod(typeof(NCreatureVisuals), nameof(Node._Ready), Type.EmptyTypes);
         if (ready?.ReturnType != typeof(void) || Harmony.GetPatchInfo(ready)?.Owners.Count > 0) return;
         PatchHelper.Patch(harmony, typeof(NCreatureVisuals), nameof(Node._Ready),
@@ -49,7 +50,9 @@ public static partial class ShaderCompatibilityPatches
     {
         // The game's Ready has resolved the native Spine body. Its child VFX
         // controllers have already disabled their attack and death emitters.
-        if (__instance.GetType() != typeof(NCreatureVisuals) || __instance.SpineBody?.BoundObject is not Node2D body ||
+        if (__instance.GetType() != typeof(NCreatureVisuals)) return;
+        PrepareArt(__instance);
+        if (__instance.SpineBody?.BoundObject is not Node2D body ||
             body.Owner != __instance || body.HasMeta(SpineNames.Reduced)) return;
         List<CanvasItem> leaves = null;
         if (!CollectSpineArt(__instance, body, __instance, false, ref leaves) || leaves == null) return;

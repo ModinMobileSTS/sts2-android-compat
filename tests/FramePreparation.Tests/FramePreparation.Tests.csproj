@@ -13,6 +13,12 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" Link="PerformanceGameBuild.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" Link="ShaderCompatibilityPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" Link="PowerSavingEffects.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingArt.cs" Link="PowerSavingArt.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingUi.cs" Link="PowerSavingUi.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingScreens.cs" Link="PowerSavingScreens.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingShaders.cs" Link="PowerSavingShaders.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerShaderCatalog.cs" Link="PowerShaderCatalog.cs" />
+    <EmbeddedResource Include="../../overlay/shaders/mobile_compat/power_*.gdshader*" LogicalName="%(Filename)%(Extension)" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingBackgrounds.cs" Link="PowerSavingBackgrounds.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingSpine.cs" Link="PowerSavingSpine.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingScenery.cs" Link="PowerSavingScenery.cs" />

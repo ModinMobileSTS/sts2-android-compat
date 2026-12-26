@@ -59,8 +59,9 @@ public partial class Main
 
     private static ShaderMaterial ScreenPass(string path, string shaderPath)
     {
-        // Red/green exchange makes any unintended screen read visible on GLES.
-        var shader = new Shader { Code = """
+        // Without a local game pack, exercise same-path unknown code. Its
+        // red/green exchange makes any unintended replacement visible on GLES.
+        var shader = PowerSource(shaderPath[6..]) ?? new Shader { Code = """
             shader_type canvas_item;
             uniform sampler2D SCREEN_TEXTURE : hint_screen_texture, filter_linear_mipmap;
             uniform float blur_power = 0.0;
@@ -69,7 +70,7 @@ public partial class Main
                 COLOR = vec4(sampled.g, sampled.r, sampled.b, 1.0 - blur_power);
             }
             """ };
-        shader.TakeOverPath(shaderPath);
+        if (shader.ResourcePath != shaderPath) shader.TakeOverPath(shaderPath);
         var material = new ShaderMaterial { Shader = shader };
         material.TakeOverPath(path);
         return material;
@@ -82,6 +83,7 @@ public partial class Main
         variant.TakeOverPath("res://shaders/mobile_compat/radial_blur_compat.gdshader");
         using var shared = ScreenPass(PowerRoom + "::ShaderMaterial_0pvaj", "res://shaders/radial_blur.gdshader");
         shared.SetShaderParameter("blur_power", 0f);
+        saving &= HasPowerPack;
         var room = new NCombatRoom { SceneFilePath = PowerRoom };
         var radial = new NRadialBlurVfx { Name = "RadialBlur", Visible = false, CopyMode = BackBufferCopy.CopyModeEnum.Viewport };
         var rect = new ColorRect { Name = "Rect", Size = viewport.Size, Material = shared };
@@ -93,12 +95,14 @@ public partial class Main
         radial.Visible = true;
         await RenderWarmupFrame();
         using (var image = viewport.GetTexture().GetImage())
-            Require(image.GetPixel(16, 16).IsEqualApprox(saving ? Colors.Green : Colors.Red) &&
+            Require(image.GetPixel(16, 16).IsEqualApprox(HasPowerPack ? Colors.Green : Colors.Red) &&
                 radial.CopyMode == (saving ? BackBufferCopy.CopyModeEnum.Disabled : BackBufferCopy.CopyModeEnum.Viewport),
-                "Radial blur and its explicit screen copy must disappear together, not the underlying scene.");
+                "The idle radial pass must keep the underlying scene; only a verified replacement may disable its copy.");
+        var prepared = (ShaderMaterial)ShaderCompatibilityPatches.ResolveWarmupMaterial(shared);
         Require(radial.Visible && rect.Visible && originalTarget == rect.Material && (originalTarget != shared) == saving &&
-            ShaderCompatibilityPatches.ResolveWarmupMaterial(shared) == shared,
-            "A culled radial pass needs a private tween target without changing visibility or selecting a compatibility shader.");
+            prepared.Shader == originalTarget.Shader && (prepared != shared) == saving,
+            "The private radial tween must use the warmed shader without changing visibility.");
+        if (prepared != shared) prepared.Dispose();
         var tween = radial.CreateTween();
         tween.Pause();
         tween.TweenProperty(originalTarget, "shader_parameter/blur_power", 0.5f, 1.0);
@@ -107,13 +111,13 @@ public partial class Main
             AndroidSettingsBridge.Enabled = enabled;
             ShaderCompatibilityPatches.RefreshSettings();
             await RenderWarmupFrame();
-            Require(radial.TweenTarget == rect.Material && (saving ? radial.TweenTarget == originalTarget && rect.VisibilityLayer == 0
+            Require(radial.TweenTarget == rect.Material && (saving ? radial.TweenTarget == originalTarget && rect.VisibilityLayer != 0
                 : radial.TweenTarget.Shader == variant && rect.VisibilityLayer != 0),
                 "Compatibility refresh must not detach a running power-mode tween or re-enable the screen read.");
         }
         using var warm = (ShaderMaterial)ShaderCompatibilityPatches.ResolveWarmupMaterial(shared);
-        Require(warm != shared && warm.Shader == variant && shared.Shader != variant,
-            "Untargeted uses of the same shared material must retain ordinary mobile warmup resolution.");
+        Require(warm != shared && warm.Shader == (saving ? originalTarget.Shader : variant) && shared.Shader != variant,
+            "Compatibility refresh must use the same program that was prepared for this mode.");
         if (saving)
         {
             tween.CustomStep(0.5);
@@ -135,7 +139,7 @@ public partial class Main
         nextBlur.Owner = nextRect.Owner = next;
         viewport.AddChild(next);
         Require((nextBlur.CopyMode == BackBufferCopy.CopyModeEnum.Disabled) == saving &&
-            (nextRect.VisibilityLayer == 0) == saving && (nextBlur.TweenTarget.Shader == variant) != saving,
+            nextRect.VisibilityLayer != 0 && (nextBlur.TweenTarget.Shader == variant) != saving,
             "The first ready pass must honor power saving independently of shader compatibility.");
         next.Free();
     }
@@ -159,9 +163,11 @@ public partial class Main
                 "res://shaders/vfx/common/vfx_screen_chromatic_aberration_shader.gdshader");
             using var custom = (ShaderMaterial)ring.Duplicate();
             custom.TakeOverPath("res://mods/ring.tres");
+            saving &= HasPowerPack;
+            bool glass = saving && HasPowerSource("shaders/vfx/common/vfx_screen_chromatic_aberration_shader.gdshader");
             Impact(PowerVfx + "vfx_heavy_blunt.tscn", outward, ring, saving);
             Impact(PowerVfx + "vfx_scream.tscn", PowerVfx + "scream/vfx_scream_distortion_polar.tscn", scream, saving);
-            Impact(PowerVfx + "orbs/glass/vfx_glass_orb_evoke.tscn", PowerVfx + "common/vfx_screen_chromatic_aberration.tscn", chromatic, saving);
+            Impact(PowerVfx + "orbs/glass/vfx_glass_orb_evoke.tscn", PowerVfx + "common/vfx_screen_chromatic_aberration.tscn", chromatic, glass);
             Impact("res://mods/vfx_heavy_blunt.tscn", outward, ring, false);
             Impact(PowerVfx + "doom_overlay_vfx.tscn", outward, ring, false);
             Impact(PowerVfx + "vfx_heavy_blunt.tscn", outward, custom, false);
@@ -173,8 +179,8 @@ public partial class Main
             orb.AddChild(passive);
             var copy = MakeCopy(orb, passive, PowerVfx + "common/vfx_screen_chromatic_aberration.tscn", chromatic);
             room.AddChild(orb);
-            Require(orb.Visible && orb.Passive.Material == chromatic && (orb.Passive.VisibilityLayer == 0) == saving &&
-                (copy.CopyMode == BackBufferCopy.CopyModeEnum.Disabled) == saving,
+            Require(orb.Visible && (orb.Passive.Material != chromatic) == glass && orb.Passive.VisibilityLayer != 0 &&
+                (copy.CopyMode == BackBufferCopy.CopyModeEnum.Disabled) == glass,
                 "The glass orb must retain its passive emitter while only its chromatic draw and copy are gated.");
         }
         finally { NCombatRoom.Instance = null; room.Free(); }
@@ -191,9 +197,9 @@ public partial class Main
             leaf.Visible = false;
             leaf.Visible = true;
             leaf.Restart();
-            Require(leaf.Visible && leaf.Emitting && leaf.Material == material && spark.VisibilityLayer != 0 && spark.Visible &&
-                (leaf.VisibilityLayer == 0) == reduced && (copy.CopyMode == BackBufferCopy.CopyModeEnum.Disabled) == reduced,
-                $"Only a dedicated stock screen pass may be culled; restart, visibility and ordinary particles must survive: {scene}.");
+            Require(leaf.Visible && leaf.Emitting && (leaf.Material != material) == reduced && spark.VisibilityLayer != 0 && spark.Visible &&
+                leaf.VisibilityLayer != 0 && (copy.CopyMode == BackBufferCopy.CopyModeEnum.Disabled) == reduced,
+                $"Only a dedicated stock screen pass may be replaced; restart, visibility and ordinary particles must survive: {scene}.");
             effect.Free();
         }
 
@@ -233,9 +239,11 @@ public partial class Main
         await RenderWarmupFrame();
         using var image = viewport.GetTexture().GetImage();
         Color sheetPixel = image.GetPixel(8, 8), waterPixel = image.GetPixel(36, 6), foreignPixel = image.GetPixel(54, 6);
-        Require(sheetPixel.IsEqualApprox(saving ? Colors.Green : Colors.Red) &&
-            waterPixel.IsEqualApprox(saving ? Colors.White : Colors.Red) &&
-            foreignPixel.IsEqualApprox(Colors.Red) && foreign.Material == local && water.Texture == texture,
+        bool enabled = saving && HasPowerPack;
+        Require((sheet.Material != post) == enabled && (water.Material != local) == enabled &&
+            (HasPowerPack ? waterPixel.IsEqualApprox(Colors.White) && foreignPixel.IsEqualApprox(Colors.White) :
+                sheetPixel.IsEqualApprox(Colors.Red) && waterPixel.IsEqualApprox(Colors.Red) && foreignPixel.IsEqualApprox(Colors.Red)) &&
+            foreign.Material == local && water.Texture == texture,
             $"Wrong water layers (saving={saving}): base={image.GetPixel(16, 20)}, post={sheetPixel}, pool={waterPixel}, MOD={foreignPixel}, shared={foreign.Material == local}, texture={water.Texture == texture}.");
         background.Free();
         layer.Free();

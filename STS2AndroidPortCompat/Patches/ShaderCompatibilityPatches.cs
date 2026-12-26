@@ -216,6 +216,7 @@ public static partial class ShaderCompatibilityPatches
 
     public static void MainMenuReadyPostfix(NMainMenu __instance)
     {
+        if (PowerSavingEnabled && PreparePowerMenu(__instance)) return;
         if (!IsEnabled())
             return;
         EnsureOverlayPackLoadedForDiagnostics();
@@ -234,7 +235,7 @@ public static partial class ShaderCompatibilityPatches
 
     public static void RadialBlurReadyPostfix(NRadialBlurVfx __instance)
     {
-        if (!IsEnabled() || PowerSavingEnabled && __instance.GetNodeOrNull<ColorRect>(Names.Rect) is { } rect && Culled(rect))
+        if (!IsEnabled())
             return;
         EnsureOverlayPackLoadedForDiagnostics();
         ReplaceCachedField(__instance, "_blurShader", Names.Rect);
@@ -242,6 +243,7 @@ public static partial class ShaderCompatibilityPatches
 
     public static void EnergyCounterCreatePostfix(NEnergyCounter __result)
     {
+        if (PowerSavingEnabled) PrepareArt(__result);
         if (__result == null || !IsEnabled())
             return;
         try
@@ -426,10 +428,12 @@ public static partial class ShaderCompatibilityPatches
 
     // Off-tree extraction and live-tree replicas use the same audited resolver.
     // Never replace a source node's/shared material just to warm its shader.
-    internal static Material ResolveWarmupMaterial(Material material)
+    internal static Material ResolveWarmupMaterial(Material material, bool includePower = true)
     {
-        if (!IsEnabled() || material is not ShaderMaterial shaderMaterial)
-            return material;
+        if (material is not ShaderMaterial shaderMaterial) return material;
+        if (includePower && PowerVariant(shaderMaterial) is { } name && CopyPowerMaterial(shaderMaterial, name, out var reduced))
+            return reduced;
+        if (!IsEnabled()) return material;
         EnsureOverlayPackLoadedForDiagnostics();
         return TryResolveReplacement(shaderMaterial, out var path)
             && TryCreateReplacement(shaderMaterial, path, out var replacement)
@@ -469,6 +473,7 @@ public static partial class ShaderCompatibilityPatches
             || resourcePath == "res://shaders/blur/canvas_group_mask_blur.gdshader")
             return false;
 #endif
+        if (resourcePath.StartsWith(PowerPrefix, StringComparison.Ordinal)) return false;
         if (ShaderOverrides.TryGetValue(resourcePath, out replacementPath))
             return true;
 

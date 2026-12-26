@@ -1,7 +1,9 @@
 using System;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.ControllerInput;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using STS2Mobile.Android;
 
 namespace STS2Mobile.Patches;
@@ -25,6 +27,7 @@ public static class MobileInputPolicyPatches
     private static bool _finishQueued;
     private static bool _attachQueued;
     private static bool _flushingForReset;
+    [ThreadStatic] private static NCardHolder _actionHolder;
 
     internal static bool PeripheralMode { get; private set; }
     public static bool UseTouchControls => _mobile && Policy.UseTouchControls;
@@ -43,11 +46,37 @@ public static class MobileInputPolicyPatches
         PatchHelper.Patch(harmony, typeof(NGame), "_Ready", postfix: PatchHelper.Method(typeof(MobileInputPolicyPatches), nameof(GameReadyPostfix)));
         PatchHelper.Patch(harmony, typeof(NGame), "_Notification", postfix: PatchHelper.Method(typeof(MobileInputPolicyPatches), nameof(GameNotificationPostfix)));
         TouchInputPatches.Apply(harmony);
+        // A mapped select and a pointer click reach the same holder callbacks. The
+        // former emits inside a deferred method (directly in _GuiInput on 103),
+        // so the last observed input event is not its provenance. Scope the marker
+        // to the actual signal, preserving nested dispatch and the pointer lease.
+        var emit = AccessTools.DeclaredMethod(typeof(NCardHolder), "EmitPressed", Type.EmptyTypes);
+        var dispatch = emit ?? AccessTools.DeclaredMethod(typeof(NCardHolder), "_GuiInput", [typeof(InputEvent)]);
+        if (dispatch != null)
+            harmony.Patch(dispatch,
+                prefix: new HarmonyMethod(typeof(MobileInputPolicyPatches), emit != null ? nameof(EnterCardAction) : nameof(EnterLegacyCardInput)),
+                finalizer: new HarmonyMethod(typeof(MobileInputPolicyPatches), nameof(LeaveCardAction)));
         MobileSelectionConfirmationPatches.Apply(harmony);
         MerchantSelectionConfirmationPatches.Apply(harmony);
         MobileTooltipPatches.Apply(harmony);
         MobileTapPreviewPatches.Apply(harmony);
     }
+
+    internal static bool IsCardAction(NCardHolder holder) => holder != null && ReferenceEquals(holder, _actionHolder);
+
+    private static void EnterCardAction(NCardHolder __instance, out NCardHolder __state)
+    {
+        __state = _actionHolder;
+        _actionHolder = __instance;
+    }
+
+    private static void EnterLegacyCardInput(NCardHolder __instance, InputEvent __0, out NCardHolder __state)
+    {
+        __state = _actionHolder;
+        _actionHolder = __0.IsActionPressed(MegaInput.select) ? __instance : null;
+    }
+
+    private static void LeaveCardAction(NCardHolder __state) => _actionHolder = __state;
 
     public static void GameEnterTreePostfix()
     {

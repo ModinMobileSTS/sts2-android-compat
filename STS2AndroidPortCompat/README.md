@@ -328,6 +328,9 @@ policy is touch and companion `touch_lift_preview` is true; a second tap follows
 `touch_lift_retap_action` (`put_down`, `play`, or `none`). Reward/shop confirmation
 and tooltip restrictions use the same policy. Switching clears stale selections
 and timers without playing cards, granting rewards or purchasing an item.
+Mapped gamepad card selections follow the original combat, reward and choice
+flows even while the pointer is in touch mode. They do not trigger a retap or
+require an extra touch confirmation. Finger taps keep the saved touch behavior.
 `tests/MobileInputPolicy.Tests` covers ownership and deferred transitions;
 `tests/MobileHotPath.Tests` exercises all five production consumers with packaged
 Harmony, in both default and `-p:LegacyIntent=true` shapes.

@@ -27,6 +27,7 @@ internal static class ConsumerPolicyTests
         NGame.Instance._EnterTree();
         SetTouchControls(true);
         ConfirmationOnExistingScreens();
+        GamepadCardSelectionDuringTouch();
         PreviewPointerOwnershipAndReset();
         PreviewFocusLossDoesNotRestoreStaleHover();
         NativeSourceChangedFocusLossPrecedesPendingModeSwitch();
@@ -141,6 +142,53 @@ internal static class ConsumerPolicyTests
         merchantButton.Release();
         Require(!reward.Completion.IsCompleted && !choose.Completion.IsCompleted && slot.Purchases == 0,
             "returning to hardware drops all open-screen pending confirmations without committing them");
+        SetTouchControls(true);
+    }
+
+    private static void GamepadCardSelectionDuringTouch()
+    {
+        // NInputManager translates controller bindings into the same select action
+        // regardless of device or face-button layout. A touch may still be active
+        // when Godot delivers the holder's deferred Pressed signal.
+        var select = new InputEvent { SelectPressed = true };
+        var hand = NewHand(out var holder);
+        holder.Pressed += hand.OnHolderPressed;
+        MobileInputPolicyPatches.ObserveInput(new InputEventScreenTouch { Index = 0, Pressed = true });
+        hand.OnHolderPressed(holder);
+        Require(MobileTapPreviewPatches.IsPinned(holder), "a finger still lifts the hand card");
+        holder._GuiInput(select);
+        Callable.FlushDeferredCalls();
+        Require(hand.CardPlays == 1 && !MobileTapPreviewPatches.IsPinned(holder) && holder.CardModel.ManualPlays == 0,
+            "gamepad select starts vanilla targeting instead of treating the lifted card as a retap");
+        hand.CancelAllCardPlay();
+        hand.OnHolderPressed(holder);
+        Require(MobileTapPreviewPatches.IsPinned(holder) && hand.CardPlays == 1,
+            "the next pointer press on the same holder still previews after gamepad cancellation");
+        MobileInputPolicyPatches.ObserveInput(new InputEventScreenTouch { Index = 0, Pressed = false });
+        MobileInputPolicyPatches.NativeSourceChanged((int)MobileInputSource.Touch);
+
+        var reward = NewReward(out var tapped);
+        var selected = new NCardHolder();
+        reward.AddOption(selected);
+        selected.Pressed += reward.SelectCard;
+        reward.SelectCard(tapped);
+        var button = reward.GetNodeOrNull<NConfirmButton>("AndroidMobileConfirm");
+        Require(button.Enabled && !reward.Completion.IsCompleted, "a touch reward remains pending");
+        selected._GuiInput(select);
+        Callable.FlushDeferredCalls();
+        Require(reward.Completion.IsCompletedSuccessfully && reward.Completion.Result == 1 && !button.Enabled && !tapped.IsFocused,
+            "gamepad select grants the focused reward, not the pending touch choice, and retires the touch button");
+
+        var choose = new NChooseACardSelectionScreen();
+        choose._Ready();
+        Time.Msec += 351;
+        var choice = new NCardHolder();
+        choice.Pressed += choose.SelectHolder;
+        choice._GuiInput(select);
+        Callable.FlushDeferredCalls();
+        Require(choose.Completion.IsCompletedSuccessfully && ReferenceEquals(choose.Completion.Result[0], choice.CardModel),
+            "gamepad select also completes a choose-card screen without a second tap");
+        Require(MobileInputPolicyPatches.UseTouchControls, "a mapped action does not change pointer ownership");
         SetTouchControls(true);
     }
 

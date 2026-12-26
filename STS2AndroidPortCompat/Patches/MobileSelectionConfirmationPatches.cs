@@ -74,7 +74,7 @@ public static class MobileSelectionConfirmationPatches
     {
         try
         {
-            if (!IsEnabled())
+            if (!ShouldConfirm(__instance, cardHolder))
                 return true;
             if (!HasPendingCompletion(__instance, "_completionSource"))
                 return true;
@@ -93,7 +93,7 @@ public static class MobileSelectionConfirmationPatches
     {
         try
         {
-            if (!IsEnabled())
+            if (!ShouldConfirm(__instance, cardHolder))
                 return true;
             if (Time.GetTicksMsec() - GetUlongField(__instance, "_openedTicks") <= 350)
                 return false;
@@ -242,6 +242,16 @@ public static class MobileSelectionConfirmationPatches
             focusedField?.SetValue(holder, pinned);
             holder.GetType().GetMethod("DoCardHoverEffects", InstanceFlags)?.Invoke(holder, new object[] { pinned });
         }
+    }
+
+    private static bool ShouldConfirm(Node screen, NCardHolder holder)
+    {
+        if (!MobileInputPolicyPatches.IsCardAction(holder))
+            return IsEnabled();
+        // A previously tapped card must not stay armed behind the gamepad choice.
+        if (GetState(screen)?.SelectedHolder != null)
+            ClearSelection(screen);
+        return false;
     }
 
     private static bool IsEnabled()

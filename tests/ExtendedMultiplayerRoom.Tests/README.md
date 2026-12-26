@@ -6,7 +6,8 @@ assemblies or resources.
 
 It verifies that:
 
-- five synchronized treasure relics produce five client holders;
+- the built-in LAN host and settings agree at the seven-player boundary, including legacy preferences, disabled customization, Daily, saved rosters and settings round-trips;
+- five, seven and seventeen synchronized treasure relics produce one holder each, independently of the new-lobby limit;
 - the fifth player receives a valid default focus target;
 - a suppressed treasure result cannot cause a focus index overflow;
 - five treasure award hands use distinct edge angles;

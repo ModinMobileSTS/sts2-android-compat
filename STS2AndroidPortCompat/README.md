@@ -154,6 +154,13 @@ must still match on both peers.
 Sharing the implementation does not establish v0.111.0/v0.111.1 cross-version
 LAN support; the actual payload retains its own version and handshake checks.
 
+The built-in LAN host accepts 2–7 players including the host in new lobbies.
+Daily and the disabled custom setting use four. The original join response
+and begin-run messages both use a three-bit player count. Older settings above
+seven are read as seven without rewriting the file; only a user selection
+changes the stored number. The limit does not filter clients, truncate saved
+rosters, or apply to Steam or lobby MODs that handle their own hosting.
+
 Player capacities above four remain experimental, but
 `Patches/ExtendedMultiplayerRoomPatches.cs` removes two deterministic vanilla
 four-slot failures. Treasure rooms create one holder per synchronized relic,
@@ -328,12 +335,17 @@ policy is touch and companion `touch_lift_preview` is true; a second tap follows
 `touch_lift_retap_action` (`put_down`, `play`, or `none`). Reward/shop confirmation
 and tooltip restrictions use the same policy. Switching clears stale selections
 and timers without playing cards, granting rewards or purchasing an item.
+Mapped gamepad card selections follow the original combat, reward and choice
+flows even while the pointer is in touch mode. They do not trigger a retap or
+require an extra touch confirmation. Finger taps keep the saved touch behavior.
 `tests/MobileInputPolicy.Tests` covers ownership and deferred transitions;
 `tests/MobileHotPath.Tests` exercises all five production consumers with packaged
 Harmony, in both default and `-p:LegacyIntent=true` shapes.
 
-`Patches/AndroidInputCompatPatches.cs` maps Android Back to game cancel/pause,
-while physical Escape retains the game's real, rebindable press/release path.
+`Patches/AndroidInputCompatPatches.cs` maps each Android Back gesture or button
+press to one cancel/pause, even if a physics tick separates the key event and
+window request. Rapid presses remain independent, and physical Escape retains
+the game's real, rebindable press/release path.
 It also emits touch-marked right-clicks for two-finger inspect when
 `mobile_two_finger_inspect` is enabled and normalizes trigger-axis controller
 input on Android. Automatic touch/keyboard-mouse policy requires the current

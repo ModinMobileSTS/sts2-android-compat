@@ -325,8 +325,11 @@ public static class AndroidInGameSettingsPatches
         if (!MobileInputPolicyPatches.PeripheralMode)
             AddSwitchRow(content, "show_mobile_emoji_button", T("显示联机表情按钮", "Show multiplayer emoji button"), true, null);
         AddSwitchRow(content, "quick_sl_enabled", T("启用快速 SL / 重打按钮", "Enable quick retry button"), true, null);
-        AddSwitchRow(content, "max_multiplayer_enabled", T("启用实验性自定义最大联机人数", "Enable experimental custom max players"), true, null);
-        AddIntPaginatorRow(content, "max_multiplayer_players", T("实验性最大联机人数", "Experimental max players"), Range(1, 128, 1), 4, v => v.ToString(), null);
+        AddSwitchRow(content, LanLobbyCapacity.EnabledKey, T("自定义局域网新房人数（实验性）", "Custom LAN lobby size (experimental)"), true, null);
+        AddIntPaginatorRow(content, LanLobbyCapacity.PlayersKey,
+            T($"含房主最多 {LanLobbyCapacity.MaxPlayers} 人，每日挑战除外", $"Up to {LanLobbyCapacity.MaxPlayers} including host, except Daily"),
+            Range(LanLobbyCapacity.MinPlayers, LanLobbyCapacity.MaxPlayers, 1), LanLobbyCapacity.DefaultPlayers,
+            v => v.ToString(), null, LanLobbyCapacity.ReadSelection);
         AddSwitchRow(content, "lan_multiplayer_enabled", T("本地联机补丁", "Local multiplayer patch"), true, null);
         AddTextRow(content, "lan_custom_player_id", T("LAN 自定义玩家 ID", "LAN custom player ID"), "", null);
     }

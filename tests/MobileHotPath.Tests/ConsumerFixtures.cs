@@ -179,6 +179,20 @@ namespace MegaCrit.Sts2.Core.Nodes.Cards.Holders
         public bool IsHovered => _isHovered;
         public bool IsFocused => _isFocused;
         public int HoverEffects;
+        public event Action<NCardHolder> Pressed;
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void _GuiInput(InputEvent inputEvent)
+        {
+            if (!inputEvent.IsActionPressed(MegaCrit.Sts2.Core.ControllerInput.MegaInput.select)) return;
+#if MODERN_INTENT
+            Callable.From(EmitPressed).CallDeferred();
+#else
+            Pressed?.Invoke(this);
+#endif
+        }
+#if MODERN_INTENT
+        [MethodImpl(MethodImplOptions.NoInlining)] private void EmitPressed() => Pressed?.Invoke(this);
+#endif
         public void SetMouseHovered(bool hovered) { _isHovered = hovered; RefreshFocusState(); }
         [MethodImpl(MethodImplOptions.NoInlining)]
         protected void RefreshFocusState()

@@ -1,3 +1,4 @@
+#nullable enable annotations
 using System;
 using System.IO;
 using Godot;
@@ -13,6 +14,19 @@ public static class DebugMenuPatches
     private const string BootstrapScriptPath = "res://addons/sts2_mobile_debug_menu/debug_menu_bootstrap.gd";
     private const string NodeName = "STS2MobileDebugMenuBootstrap";
     private static bool _installed;
+    private static Node? _fullOverlay;
+    private static Vector2I _renderTargetSize;
+
+    // Display setup can precede the deferred overlay install. Zero means the
+    // renderer size is not known yet, never a request for native resolution.
+    internal static void ReportRenderTarget(Vector2I size)
+    {
+        if (_renderTargetSize == size)
+            return;
+        _renderTargetSize = size;
+        if (GodotObject.IsInstanceValid(_fullOverlay))
+            _fullOverlay.Set("render_target_size", size);
+    }
 
     public static void Apply(Harmony _)
     {
@@ -84,6 +98,11 @@ public static class DebugMenuPatches
             var node = new Node { Name = NodeName, ProcessMode = Node.ProcessModeEnum.Always };
             node.SetScript(script);
             node.Set("overlay_mode", mode);
+            if (mode == "full")
+            {
+                _fullOverlay = node;
+                node.Set("render_target_size", _renderTargetSize);
+            }
             tree.Root.AddChild(node);
             _installed = true;
             PatchHelper.Log($"{Tag} installed debug menu bootstrap in {mode} mode.");

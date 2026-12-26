@@ -40,7 +40,7 @@ public static class AndroidInputCompatPatches
     private static readonly Dictionary<(int Device, StringName Action), bool> TriggerStates = new();
     private static readonly Dictionary<int, TouchPointState> ActiveTouchPoints = new();
     private static readonly HashSet<int> SuppressedSecondaryTouchIndices = new();
-    private static long _lastBackDispatchFrame = -1;
+    private static AndroidBackDispatch _backDispatch;
     private static ulong _lastTwoFingerDispatchTicks;
     private static ulong _twoFingerGestureGeneration;
 
@@ -55,6 +55,7 @@ public static class AndroidInputCompatPatches
 
     public static void GameEnterTreePostfix(NGame __instance)
     {
+        _backDispatch = default;
         ConfigureMobileBackHandling(__instance);
     }
 
@@ -69,8 +70,10 @@ public static class AndroidInputCompatPatches
         {
             if (what == (int)Node.NotificationWMGoBackRequest && Platform.Mobile)
             {
+                if (Platform.Android && !_backDispatch.ShouldDispatchWindowRequest(Engine.GetProcessFrames()))
+                    return false;
                 ConfigureMobileBackHandling(__instance);
-                DispatchMobileBackAsEscape(__instance);
+                DispatchMobileBackAsEscape();
                 return false;
             }
         }
@@ -123,9 +126,9 @@ public static class AndroidInputCompatPatches
     {
         // The PC payload also binds Escape to back_button. Keep physical Escape
         // on the game's rebindable keyboard path, including its real key-up.
-        if (inputEvent is InputEventKey ? !IsAndroidBackKeyEvent(inputEvent) : !inputEvent.IsActionPressed(Platform.MobileBackAction))
+        if (inputEvent is InputEventKey key ? !IsMobileBackPress(key) : !inputEvent.IsActionPressed(Platform.MobileBackAction))
             return false;
-        DispatchMobileBackAsEscape(inputManager);
+        DispatchMobileBackAsEscape();
         inputManager.GetViewport()?.SetInputAsHandled();
         return true;
     }
@@ -152,20 +155,19 @@ public static class AndroidInputCompatPatches
         }
     }
 
-    private static bool IsAndroidBackKeyEvent(InputEvent inputEvent)
+    private static bool IsMobileBackPress(InputEventKey key)
     {
-        return inputEvent is InputEventKey { Pressed: true, Echo: false } key
-            && (key.PhysicalKeycode == Key.Back || key.Keycode == Key.Back);
+        if (!key.Pressed)
+            return false;
+        if (key.PhysicalKeycode == Key.Back && Platform.Android)
+            return _backDispatch.ShouldDispatchKeyDown(Engine.GetProcessFrames(), key.Echo);
+        return !key.Echo && (key.PhysicalKeycode == Key.Back || key.Keycode == Key.Back);
     }
 
-    private static void DispatchMobileBackAsEscape(Node inputManager)
+    private static void DispatchMobileBackAsEscape()
     {
         if (NGame.Instance?.Transition?.InTransition == true)
             return;
-        var frame = inputManager?.GetTree()?.GetFrame() ?? -1L;
-        if (_lastBackDispatchFrame == frame)
-            return;
-        _lastBackDispatchFrame = frame;
         DispatchMegaInput(MegaInput.cancel, true);
         DispatchMegaInput(MegaInput.pauseAndBack, true);
         DispatchMegaInput(MegaInput.cancel, false);

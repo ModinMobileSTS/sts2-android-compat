@@ -4,6 +4,11 @@ const DEBUG_MENU_SCENE := "res://addons/debug_menu/debug_menu.tscn"
 
 var overlay_mode := "full"
 var _menu: CanvasLayer
+var render_target_size := Vector2i.ZERO:
+	set(value):
+		render_target_size = value
+		if overlay_mode == "full" and is_instance_valid(_menu):
+			_menu.set("render_target_size", value)
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -19,8 +24,8 @@ func _install_menu() -> void:
 	_menu = packed.instantiate()
 	_menu.name = "STS2DebugMenu"
 	_menu.set("overlay_mode", overlay_mode)
+	if overlay_mode == "full":
+		_menu.set("render_target_size", render_target_size)
 	add_child(_menu)
 	if overlay_mode == "full":
-		if _menu.has_method("update_settings_label"):
-			_menu.call_deferred("update_settings_label")
 		_menu.set("style", 2)

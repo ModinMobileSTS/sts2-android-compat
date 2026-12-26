@@ -42,8 +42,6 @@ namespace STS2Mobile.Patches;
 public static class LanMultiplayerPatches
 {
     public const ushort DefaultPort = 33771;
-    private const int DefaultMaxPlayers = 4;
-    private const int SteamMaxPlayers = 250;
     private const string LanPlayerIdSettingKey = "lan_player_id";
     private const string LanMultiplayerSavePlayerIdSettingKey = "lan_multiplayer_save_player_id";
 
@@ -173,7 +171,7 @@ public static class LanMultiplayerPatches
     {
         try
         {
-            var enabled = AndroidSettingsBridge.GetBool("max_multiplayer_enabled", true);
+            var enabled = AndroidSettingsBridge.GetBool(LanLobbyCapacity.EnabledKey, true);
             var generalSettings = __instance.GetNodeOrNull<Node>("%GeneralSettings");
             var content = generalSettings?.GetType().GetProperty("Content", BindingFlags.Public | BindingFlags.Instance)?.GetValue(generalSettings) as Node
                 ?? generalSettings?.GetNodeOrNull<Node>("Content");
@@ -467,20 +465,6 @@ public static class LanMultiplayerPatches
             if (!string.IsNullOrWhiteSpace(value) && seen.Add(value))
                 yield return value;
         }
-    }
-
-    private static int GetConfiguredHostMaxPlayers()
-    {
-        if (!AndroidSettingsBridge.GetBool("max_multiplayer_enabled", true))
-            return DefaultMaxPlayers;
-        var configured = AndroidSettingsBridge.GetInt("max_multiplayer_players", DefaultMaxPlayers);
-        return configured <= 0 ? DefaultMaxPlayers : configured;
-    }
-
-    private static int GetHostCapacityForPlatform(PlatformType platformType, int requestedMaxPlayers)
-    {
-        requestedMaxPlayers = requestedMaxPlayers <= 0 ? DefaultMaxPlayers : requestedMaxPlayers;
-        return platformType == PlatformType.Steam ? Math.Min(requestedMaxPlayers, SteamMaxPlayers) : requestedMaxPlayers;
     }
 
     private static ulong GetOrCreateLocalPeerId()
@@ -788,8 +772,7 @@ public static class LanMultiplayerPatches
 
     private static Task StartHostFromSubmenuAsync(GameMode gameMode, Control loadingOverlay, NSubmenuStack stack, bool isCustom)
     {
-        var platformType = PlatformType.None;
-        var hostCapacity = GetHostCapacityForPlatform(platformType, GetConfiguredHostMaxPlayers());
+        var hostCapacity = LanLobbyCapacity.ForNewRun(daily: !isCustom && gameMode == GameMode.Daily);
         loadingOverlay.Visible = true;
         try
         {
@@ -839,7 +822,7 @@ public static class LanMultiplayerPatches
                         break;
 #endif
                 }
-                ShowLanHostInfo();
+                ShowLanHostInfo(hostCapacity);
             }
             else
             {
@@ -866,7 +849,7 @@ public static class LanMultiplayerPatches
         if (loadingOverlay == null || stack == null)
             throw new InvalidOperationException("Could not reflect multiplayer submenu loading overlay/stack.");
 
-        var hostCapacity = GetHostCapacityForPlatform(PlatformType.None, Math.Max(GetConfiguredHostMaxPlayers(), run.Players.Count));
+        var hostCapacity = LanLobbyCapacity.ForLoadedRun(run.Players.Count);
         loadingOverlay.Visible = true;
         try
         {
@@ -920,15 +903,16 @@ public static class LanMultiplayerPatches
         return GameMode.Standard;
     }
 
-    private static void ShowLanHostInfo()
+    private static void ShowLanHostInfo(int? newLobbyCapacity = null)
     {
-        AddModal(NErrorPopup.Create(T("局域网房间已开启", "LAN Host Ready"), BuildHostInstructions(DefaultPort), showReportBugButton: false));
+        ShowInfoPopup(T("局域网房间已开启", "LAN Host Ready"), BuildHostInstructions(DefaultPort, newLobbyCapacity));
     }
 
-    private static string BuildHostInstructions(ushort port)
+    private static string BuildHostInstructions(ushort port, int? newLobbyCapacity)
     {
         var builder = new StringBuilder();
-        builder.AppendLine(T("局域网房间已开启。", "LAN game is ready."));
+        if (newLobbyCapacity is int capacity)
+            builder.AppendLine(T($"人数上限：{capacity} 人（含房主）。", $"Player limit: {capacity} (including the host)."));
         builder.AppendLine(T("其他玩家在同一 Wi‑Fi / 局域网下输入下面任一地址即可加入：", "Other players on the same Wi‑Fi / LAN can join with one of these addresses:"));
         builder.AppendLine();
         var addresses = GetLocalIpv4Addresses().ToArray();

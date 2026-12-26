@@ -312,7 +312,7 @@ public static class MobileTapPreviewPatches
 
     private static bool ShouldHandle(NPlayerHand hand, NCardHolder holder)
     {
-        if (!IsTapPreviewEnabled())
+        if (MobileInputPolicyPatches.IsCardAction(holder) || !IsTapPreviewEnabled())
             return false;
         if (holder is not NHandCardHolder handHolder || handHolder.CardNode == null)
             return false;

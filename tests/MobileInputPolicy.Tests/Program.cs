@@ -5,6 +5,23 @@ static void Require(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+// Input is flushed first; deferred window requests can arrive after a physics tick.
+var back = new AndroidBackDispatch();
+Require(back.ShouldDispatchKeyDown(0, echo: false), "Back must open the menu immediately.");
+Require(!back.ShouldDispatchWindowRequest(0), "The deferred request must not close the menu again.");
+Require(back.ShouldDispatchWindowRequest(0) && back.ShouldDispatchWindowRequest(0),
+    "Standalone Android Back requests must each work, even within one iteration.");
+Require(back.ShouldDispatchKeyDown(1, echo: false) && back.ShouldDispatchKeyDown(1, echo: false),
+    "Two rapid presses in one input flush are two user actions.");
+Require(!back.ShouldDispatchWindowRequest(1) && !back.ShouldDispatchWindowRequest(1),
+    "Both queued duplicates must be consumed, not just the first.");
+Require(!back.ShouldDispatchKeyDown(2, echo: true) && !back.ShouldDispatchWindowRequest(2),
+    "Holding Back must not retrigger the menu through either channel.");
+Require(back.ShouldDispatchKeyDown(2, echo: false), "An actual press after a repeat must still work.");
+Require(back.ShouldDispatchWindowRequest(3), "An unpaired key must not swallow a later notification-only gesture.");
+Require(back.ShouldDispatchKeyDown(3, echo: false) && !back.ShouldDispatchWindowRequest(3)
+    && back.ShouldDispatchWindowRequest(3), "Only the matching request may be consumed after an orphan key.");
+
 var policy = new MobileInputPolicy();
 Require(policy.ObserveTouch(0, true), "A finger must acquire the shared pointer.");
 policy.ObserveHardwareKey();

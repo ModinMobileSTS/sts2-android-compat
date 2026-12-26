@@ -234,6 +234,8 @@ Current implementation (`STS2AndroidPortCompat`):
   button hidden. Regression coverage lives in `tests/MobileReactionButton.Tests`.
 - `AndroidInputCompatPatches` bridges Android back-button, two-finger inspect
   right-click, and trigger-axis controller compatibility into original input.
+  Each Android Back gesture cancels or pauses once, including rapid consecutive
+  gestures. Keyboard Escape keeps its original bindings and press/release events.
 - `ExtendedMultiplayerRoomPatches` keeps the original multiplayer synchronizers
   authoritative while extending client room UI beyond the four prebuilt slots:
   treasure rooms create and lay out one holder per synchronized relic, use a
@@ -251,7 +253,9 @@ Current implementation (`STS2AndroidPortCompat`):
   serialization/deserialization untouched. It adds configured compatibility
   mod names to multiplayer checks, honors persistent/custom LAN player IDs,
   replaces the no-Steam join screen with host/port input, and hosts ENet games
-  with the configured player capacity. The v0.111.0 and v0.111.1 targets pass
+  with a limit of 2–7 players including the host for new lobbies. Daily keeps
+  four; loaded games retain space for the saved roster. The v0.111.0 and
+  v0.111.1 targets pass
   `PeerVersionInfo.LocalDefault()` into the original host/client services and
   let the original transport-level `HandshakeManager` own version, ModelDb
   hash, and MOD compatibility validation.

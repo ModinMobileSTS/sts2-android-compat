@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/Patches/AndroidBackDispatch.cs" Link="AndroidBackDispatch.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/MobileInputPolicy.cs" Link="MobileInputPolicy.cs" />
   </ItemGroup>
 </Project>

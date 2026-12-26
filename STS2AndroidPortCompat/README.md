@@ -154,6 +154,13 @@ must still match on both peers.
 Sharing the implementation does not establish v0.111.0/v0.111.1 cross-version
 LAN support; the actual payload retains its own version and handshake checks.
 
+The built-in LAN host accepts 2–7 players including the host in new lobbies.
+Daily and the disabled custom setting use four. The original join response
+and begin-run messages both use a three-bit player count. Older settings above
+seven are read as seven without rewriting the file; only a user selection
+changes the stored number. The limit does not filter clients, truncate saved
+rosters, or apply to Steam or lobby MODs that handle their own hosting.
+
 Player capacities above four remain experimental, but
 `Patches/ExtendedMultiplayerRoomPatches.cs` removes two deterministic vanilla
 four-slot failures. Treasure rooms create one holder per synchronized relic,

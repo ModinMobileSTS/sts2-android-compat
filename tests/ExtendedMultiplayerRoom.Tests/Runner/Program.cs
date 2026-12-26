@@ -8,25 +8,69 @@ using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
 using MegaCrit.Sts2.Core.Runs;
+#if !NATIVE_GODOT
+using STS2Mobile.Android;
+#endif
 using STS2Mobile.Patches;
 
 internal static class Program
 {
     private static int Main()
     {
+#if !NATIVE_GODOT
+        TestLanLobbyCapacity();
+#endif
         TestVanillaCapacityRemainsUnchanged();
         RunTreasureScenarios();
-        TestExtendedTreasureHands(5);
-        TestExtendedTreasureHands(17);
-        TestRestSiteContainers(5);
-        TestRestSiteContainers(17);
+        foreach (var count in new[] { 5, 7, 17 })
+        {
+            TestExtendedTreasureHands(count);
+            TestRestSiteContainers(count);
+        }
         Console.WriteLine("Extended multiplayer room regression test passed.");
         return 0;
     }
 
+#if !NATIVE_GODOT
+    private static void TestLanLobbyCapacity()
+    {
+        var directory = System.IO.Directory.CreateTempSubdirectory("sts2-lan-");
+        try
+        {
+            STS2Mobile.Android.AppPaths.SettingsPath = System.IO.Path.Combine(directory.FullName, "settings.save");
+            Assert(LanLobbyCapacity.ForNewRun(false) == 4, "missing settings must use the vanilla lobby size");
+            foreach (var (stored, expected) in new[] { (-1, 4), (0, 4), (1, 2), (2, 2), (4, 4), (5, 5), (6, 6), (7, 7), (8, 7), (128, 7), (int.MaxValue, 7) })
+            {
+                AndroidSettingsBridge.SetInt("max_multiplayer_players", stored);
+                Assert(LanLobbyCapacity.ReadSelection() == expected && LanLobbyCapacity.ForNewRun(false) == expected,
+                    $"the displayed selection and new LAN lobby must agree for {stored}");
+            }
+            AndroidSettingsBridge.TryWriteRaw("{\"max_multiplayer_players\":\"128\",\"max_multiplayer_enabled\":false}");
+            Assert(LanLobbyCapacity.ReadSelection() == 7 && LanLobbyCapacity.ForNewRun(false) == 4,
+                "disabling a legacy selection must restore four without losing the preference");
+            Assert(LanLobbyCapacity.ForLoadedRun(8) == 8, "a saved roster must not be truncated by the new-lobby codec");
+            AndroidSettingsBridge.SetBool("max_multiplayer_enabled", true);
+            Assert(LanLobbyCapacity.ForNewRun(false) == 7 && LanLobbyCapacity.ForNewRun(true) == 4,
+                "a numeric legacy string must not overfill a new lobby or change Daily capacity");
+            Assert(AndroidSettingsBridge.GetString("max_multiplayer_players") == "128", "opening a lobby must not rewrite external preferences");
+            AndroidSettingsBridge.SetInt(LanLobbyCapacity.PlayersKey, 5);
+            AndroidSettingsBridge.TryReadRaw(out var beforeSave);
+            AndroidSettingsBridge.TryWriteRaw("{\"volume_master\":0.25}");
+            AndroidSettingsMerge.MergeBackAndroidOnlyFields(beforeSave);
+            Assert(LanLobbyCapacity.ForNewRun(false) == 5 && LanLobbyCapacity.ForLoadedRun(7) == 7,
+                "an edited selection must survive a game save without excluding returning players");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+#endif
+
     internal static void RunTreasureScenarios()
     {
         TestExtendedTreasureRoom(5);
+        TestExtendedTreasureRoom(7);
         TestExtendedTreasureRoom(17);
 #if TREASURE_HOLDER_LAYOUT_SHAPE
         for (var relicCount = 1; relicCount <= 6; relicCount++)

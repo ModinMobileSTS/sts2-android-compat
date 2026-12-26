@@ -132,6 +132,13 @@ namespace HarmonyLib
     }
 }
 
+namespace STS2Mobile.Android
+{
+    internal static class AppPaths
+    {
+        internal static string SettingsPath;
+    }
+}
 namespace STS2Mobile
 {
     internal static class PatchHelper

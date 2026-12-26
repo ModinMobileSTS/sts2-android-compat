@@ -10,5 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(PatchSource)" Link="ExtendedMultiplayerRoomPatches.cs" />
+    <Compile Include="../../../STS2AndroidPortCompat/Android/AndroidSettingsBridge.cs" Link="AndroidSettingsBridge.cs" />
+    <Compile Include="../../../STS2AndroidPortCompat/Patches/AndroidSettingsMerge.cs" Link="AndroidSettingsMerge.cs" />
+    <Compile Include="../../../STS2AndroidPortCompat/Patches/LanLobbyCapacity.cs" Link="LanLobbyCapacity.cs" />
   </ItemGroup>
 </Project>

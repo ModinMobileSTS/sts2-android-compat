@@ -51,7 +51,12 @@ public static partial class ShaderCompatibilityPatches
         // The game's Ready has resolved the native Spine body. Its child VFX
         // controllers have already disabled their attack and death emitters.
         if (__instance.GetType() != typeof(NCreatureVisuals)) return;
+        ReduceSpineArt(__instance);
         PrepareArt(__instance);
+    }
+
+    private static void ReduceSpineArt(NCreatureVisuals __instance)
+    {
         if (__instance.SpineBody?.BoundObject is not Node2D body ||
             body.Owner != __instance || body.HasMeta(SpineNames.Reduced)) return;
         List<CanvasItem> leaves = null;
@@ -122,6 +127,7 @@ public static partial class ShaderCompatibilityPatches
         int reduced = Math.Clamp(amount / 4, 4, 16);
         if (gpu != null) gpu.Amount = reduced;
         else cpu.Amount = reduced;
+        PowerParticles.Mark(item);
     }
 
     private static bool AmbientSpineName(ReadOnlySpan<char> name, bool preheated)

@@ -117,8 +117,8 @@ public static partial class ShaderCompatibilityPatches
             PowerDoom(node);
             return;
         }
-        if (node.GetType().Assembly != typeof(NGame).Assembly) return;
         PrepareArt(node);
+        if (node.GetType().Assembly != typeof(NGame).Assembly) return;
         string scene = node.SceneFilePath;
         switch (scene)
         {

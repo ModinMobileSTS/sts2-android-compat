@@ -264,7 +264,8 @@ internal sealed class GlesProgramWarmup
             string dll = game.GetProperty("sts2_dll_sha256").GetString();
             string pck = game.GetProperty("pck_sha256_after_patch").GetString();
             if (string.IsNullOrWhiteSpace(version) || dll?.Length != 64 || pck?.Length != 64) return null;
-            return $"{gpu}:{version}:{dll}:{pck}:{contentContext()}:{AndroidSettingsBridge.GetBool("shader_compatibility_mode", false)}:{ShaderCompatibilityPatches.PowerSavingEnabled}:{scope}";
+            string effects = ShaderCompatibilityPatches.PowerSavingEnabled ? "particles-v1" : "stock";
+            return $"{gpu}:{version}:{dll}:{pck}:{contentContext()}:{AndroidSettingsBridge.GetBool("shader_compatibility_mode", false)}:{effects}:{scope}";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
@@ -339,6 +340,18 @@ internal sealed class GlesProgramWarmup
                         using var mode = materials[i];
                         using var value = materials[i + 1];
                         int uses = mode.AsInt32();
+                        // The private scan deduplicates by generator key, not
+                        // by texture, and may only expose a placeholder ramp.
+                        // Prepare the alternate key once per turbulent shape;
+                        // only the validated live host can select it for drawing.
+                        if (startup && uses == NativeParticle && ShaderCompatibilityPatches.PowerSavingEnabled &&
+                            value.AsGodotObject() is ParticleProcessMaterial { TurbulenceEnabled: true,
+                                CollisionMode: ParticleProcessMaterial.CollisionModeEnum.Disabled,
+                                SubEmitterMode: ParticleProcessMaterial.SubEmitterModeEnum.Disabled } turbulent)
+                        {
+                            using var light = PowerParticles.Ballistic(turbulent);
+                            Prepare(light, Kind.NativeParticle, path);
+                        }
                         if (uses == NativeParticle && !_maleoon)
                             Prepare(value, Kind.NativeParticle, path);
                         else if (value.AsGodotObject() is Resource resource)

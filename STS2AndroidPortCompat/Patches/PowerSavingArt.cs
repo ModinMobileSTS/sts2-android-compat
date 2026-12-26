@@ -30,29 +30,34 @@ public static partial class ShaderCompatibilityPatches
                      "Screens.Shops.NMerchantCharacter", "Vfx.NSovereignBladeVfx" })
             Hook("Nodes." + type, "_Ready", nameof(PowerReady));
 
-        void Hook(string typeName, string method, string callback, bool factory = false)
+        PowerParticles.Install(harmony);
+
+        void Hook(string typeName, string method, string callback, bool factory = false) =>
+            HookArt(harmony, typeName, method, typeof(ShaderCompatibilityPatches), callback, factory, method == "AddFormVfx");
+    }
+
+    internal static void HookArt(Harmony harmony, string typeName, string method, Type handler, string callback, bool factory, bool argument)
+    {
+        var type = typeof(NGame).Assembly.GetType("MegaCrit.Sts2.Core." + typeName);
+        if (type == null) return;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        foreach (var target in type.GetMethods(flags))
         {
-            var type = typeof(NGame).Assembly.GetType("MegaCrit.Sts2.Core." + typeName);
-            if (type == null) return;
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-            foreach (var target in type.GetMethods(flags))
+            if (target.Name != method || target.ContainsGenericParameters || target.GetMethodBody() == null ||
+                Harmony.GetPatchInfo(target)?.Owners.Any(id => id != harmony.Id) == true) continue;
+            if (factory)
             {
-                if (target.Name != method || target.ContainsGenericParameters || target.GetMethodBody() == null ||
-                    Harmony.GetPatchInfo(target)?.Owners.Any(id => id != harmony.Id) == true) continue;
-                if (factory)
-                {
-                    if (!typeof(Node).IsAssignableFrom(target.ReturnType)) continue;
-                }
-                else
-                {
-                    if (target.IsStatic || target.ReturnType != typeof(void)) continue;
-                    var args = target.GetParameters();
-                    if (method == "AddFormVfx" ? args.Length != 1 || !typeof(Node).IsAssignableFrom(args[0].ParameterType) : args.Length != 0) continue;
-                }
-                var patch = new HarmonyMethod(typeof(ShaderCompatibilityPatches), callback);
-                try { harmony.Patch(target, prefix: factory ? null : patch, postfix: factory ? patch : null); }
-                catch (Exception error) { PatchHelper.Log($"Power shader hook skipped: {typeName}.{method}: {error.Message}"); }
+                if (!typeof(Node).IsAssignableFrom(target.ReturnType)) continue;
             }
+            else
+            {
+                if (target.IsStatic || target.ReturnType != typeof(void)) continue;
+                var args = target.GetParameters();
+                if (argument ? args.Length != 1 || !typeof(Node).IsAssignableFrom(args[0].ParameterType) : args.Length != 0) continue;
+            }
+            var patch = new HarmonyMethod(handler, callback);
+            try { harmony.Patch(target, prefix: factory ? null : patch, postfix: factory ? patch : null); }
+            catch (Exception error) { PatchHelper.Log($"Power art hook skipped: {typeName}.{method}: {error.Message}"); }
         }
     }
 
@@ -78,18 +83,16 @@ public static partial class ShaderCompatibilityPatches
     }
 
     private static bool ArtScene(string path) => path.EndsWith(".tscn", StringComparison.Ordinal) &&
-        (path.StartsWith(Vfx, StringComparison.Ordinal) || path.StartsWith(Characters, StringComparison.Ordinal) ||
+        (path.StartsWith(Vfx, StringComparison.Ordinal) || path.StartsWith(Characters, StringComparison.Ordinal) || PowerParticles.ExtraHost(path) ||
          path.StartsWith("res://scenes/cards/overlays/afflictions/", StringComparison.Ordinal) ||
          path.StartsWith("res://scenes/orbs/orb_visuals/", StringComparison.Ordinal) ||
          path.StartsWith("res://scenes/combat/energy_counters/", StringComparison.Ordinal) ||
          path.StartsWith("res://scenes/merchant/characters/", StringComparison.Ordinal) ||
          path is Merchant + "merchant_room.tscn" or Merchant + "standard_merchant_room.tscn" or
              Merchant + "blitz_merchant.tscn" or Merchant + "blitz_merchant_button.tscn" or "res://scenes/events/custom/fake_merchant.tscn" or
-             CreatureArt + "cubex_construct.tscn" or CreatureArt + "decimillipede.tscn" or CreatureArt + "decimillipede_segment_back.tscn" or
-             CreatureArt + "decimillipede_segment_middle.tscn" or CreatureArt + "decimillipede_segment_front.tscn" or
-             CreatureArt + "necrobinder.tscn" or CreatureArt + "mecha_knight.tscn" or CreatureArt + "spectral_knight.tscn");
+             CreatureArt + "cubex_construct.tscn" or CreatureArt + "decimillipede.tscn");
 
-    private static void PrepareArt(Node root)
+    internal static void PrepareArt(Node root)
     {
         if (root == null || root is BackBufferCopy || root.HasMeta(EffectNames.Art) ||
             root.GetType().Assembly != typeof(NGame).Assembly && Scripted(root)) return;
@@ -115,11 +118,15 @@ public static partial class ShaderCompatibilityPatches
                 string nested = node.SceneFilePath;
                 if (nested.Length != 0)
                 {
-                    if (!ArtScene(nested) || !StockResource(nested)) return;
+                    if (!ArtScene(nested) || !StockResource(nested) || node.GetType().Assembly != typeof(NGame).Assembly && Scripted(node)) return;
                     owner = node;
                 }
             }
-            if (node is CanvasItem item) Apply(item, owner);
+            if (node is CanvasItem item)
+            {
+                if (item is GpuParticles2D or CpuParticles2D) PowerParticles.Apply(item, owner);
+                Apply(item, owner);
+            }
             for (int i = 0, n = node.GetChildCount(); i < n; ++i) Visit(node.GetChild(i), owner);
         }
 

@@ -16,7 +16,6 @@ internal static class PowerSavingBackgrounds
     private static class Names
     {
         internal static readonly StringName Reduced = "_sts2_reduced_art";
-        internal static readonly StringName Interpolate = "_sts2_interpolate_ambient";
         internal static readonly StringName Owner = "_sts2_gles_input_owner";
         internal static readonly GodotObject EngineObject = Engine.GetSingleton("Engine");
         internal static readonly bool CheckOwner = EngineObject.HasMethod(Owner);
@@ -85,7 +84,8 @@ internal static class PowerSavingBackgrounds
             var file = name[(slash + 1)..];
             if (file.StartsWith("layers/")) file = file[7..];
             if (file.Contains('/') || !file.StartsWith(name[..slash], StringComparison.Ordinal)) return false;
-            return name[..slash] is "overgrowth" or "underdocks" or "hive" or "glory" or "fake_merchant_event_encounter" or "the_insatiable_boss" or
+            return name[..slash] is "overgrowth" or "underdocks" or "hive" or "glory" or "factory" or "the_architect_event_encounter" or
+                "fake_merchant_event_encounter" or "the_insatiable_boss" or
                 "waterfall_giant_boss" or "ceremonial_beast_boss" or "knowledge_demon_boss" or "lagavulin_matriarch_boss" or
                 "queen_boss" or "soul_fysh_boss" or "test_subject_boss" or "the_kin_boss" or "vantom_boss" or "kaiser_crab_boss";
         }
@@ -93,7 +93,8 @@ internal static class PowerSavingBackgrounds
         if (path.StartsWith(events, StringComparison.Ordinal))
             return path.AsSpan(events.Length) is "neow.tscn" or "orobas.tscn" or "vakuu.tscn" or "darv.tscn" or
                 "tanx.tscn" or "tezcatara.tscn" or "nonupeipe.tscn" or "pael.tscn";
-        return path is "res://scenes/rest_site/hive_little_lights.tscn" or "res://scenes/rest_site/overgrowth_rest_site.tscn" or
+        return path is "res://scenes/rest_site/rest_site_smoke_normal.tscn" or "res://scenes/rest_site/rest_site_smoke_weak.tscn" or
+            "res://scenes/rest_site/hive_little_lights.tscn" or "res://scenes/rest_site/overgrowth_rest_site.tscn" or
             "res://scenes/rest_site/hive_rest_site.tscn" or "res://scenes/rest_site/underdocks_rest_site.tscn" or
             "res://scenes/rest_site/glory_rest_site.tscn";
     }
@@ -137,7 +138,7 @@ internal static class PowerSavingBackgrounds
                 }
                 else if (node.Owner != scene) return; // Runtime additions, not authored scenery.
             }
-            if (node is GpuParticles2D or CpuParticles2D) Ambient((CanvasItem)node);
+            if (node is GpuParticles2D or CpuParticles2D) Ambient((CanvasItem)node, scene);
             if (node is CanvasItem item)
             {
                 if (item is TextureRect { ClipChildren: CanvasItem.ClipChildrenMode.AndDraw } mask)
@@ -148,9 +149,13 @@ internal static class PowerSavingBackgrounds
             for (int i = 0; i < count; i++) Visit(node.GetChild(i), scene);
         }
 
-        private void Ambient(CanvasItem item)
+        private void Ambient(CanvasItem item, Node scene)
         {
-            if (!item.Visible || item.Material is not (null or CanvasItemMaterial)) return;
+            if (!item.Visible || item.Material is not (null or CanvasItemMaterial))
+            {
+                PowerParticles.Apply(item, scene, world: true);
+                return;
+            }
             using var script = item.GetScript();
             if (script.VariantType != Variant.Type.Nil && (script.AsGodotObject() is not Script { ResourcePath: LightScript } ||
                 !(_stockLight ??= IsStock(LightScript)))) return;
@@ -164,10 +169,10 @@ internal static class PowerSavingBackgrounds
             if (name == "CPUParticles2D" && item is not CpuParticles2D { Texture.ResourcePath: "res://images/vfx/dot.png" }) return;
             bool mist = name.Contains("fog", StringComparison.OrdinalIgnoreCase) || name.StartsWith("clouds", StringComparison.Ordinal);
             bool light = name.StartsWith("light", StringComparison.Ordinal) || name.StartsWith("little_light", StringComparison.Ordinal);
-            if (!mist && !light && !name.StartsWith("stars", StringComparison.Ordinal) && !name.StartsWith("bugs", StringComparison.Ordinal) &&
-                !name.StartsWith("oil ", StringComparison.Ordinal) && !name.StartsWith("ash", StringComparison.Ordinal) &&
-                !name.StartsWith("fire_", StringComparison.Ordinal) && !name.Contains("sand", StringComparison.Ordinal) &&
-                !name.Contains("spark", StringComparison.OrdinalIgnoreCase) && name is not ("fireflies" or "CPUParticles2D")) return;
+            if (item.HasConnections(GpuParticles2D.SignalName.Finished) ||
+                scene.SceneFilePath == "res://scenes/rest_site/hive_rest_site.tscn" &&
+                    (name == "FireSparks" || name.StartsWith("fire_vfx_back_small", StringComparison.Ordinal)) ||
+                scene.SceneFilePath == "res://scenes/events/background_scenes/tezcatara.tscn" && name == "sparks big2") return;
 
             // Do not hide a parent along with its children. Keep a mist layer and one in three lights.
             if ((mist && _mist++ > 0 || light && _lights++ % 3 != 0) && item.GetChildCount() == 0)
@@ -181,23 +186,27 @@ internal static class PowerSavingBackgrounds
                 item.Visible = false;
                 return;
             }
+            if (PowerParticles.Apply(item, scene, world: true)) return;
+            // Retain the legacy handling of scripted lights, tiny layers
+            // and untextured effects. Never resize an unrecognized resource.
             int amount = gpu != null ? gpu.Amount : cpu.Amount;
+            if (amount >= 4 && (gpu != null ? gpu.Texture : cpu.Texture) != null) return;
+            if (!mist && !light && !name.StartsWith("stars", StringComparison.Ordinal) && !name.StartsWith("bugs", StringComparison.Ordinal) &&
+                !name.StartsWith("oil ", StringComparison.Ordinal) && !name.StartsWith("ash", StringComparison.Ordinal) &&
+                !name.StartsWith("fire_", StringComparison.Ordinal) && !name.Contains("sand", StringComparison.Ordinal) &&
+                !name.Contains("spark", StringComparison.OrdinalIgnoreCase) && name is not ("fireflies" or "CPUParticles2D")) return;
             int reduced = mist ? Math.Min(2, amount) : (amount + 1) / 2;
             if (gpu != null)
             {
                 if (amount != reduced) gpu.Amount = reduced;
-                if (gpu.FixedFps is 0 or > 30) gpu.FixedFps = 30;
+                if (gpu.Lifetime >= 0.25 && gpu.FixedFps is 0 or > 30) gpu.FixedFps = 30;
                 gpu.Interpolate = true;
             }
             else
             {
                 if (amount != reduced) cpu.Amount = reduced;
                 // Stock Godot has no CPUParticles2D interpolation. Do not step motion on older engines.
-                if (cpu.HasMethod(Names.Interpolate))
-                {
-                    cpu.Call(Names.Interpolate).Dispose();
-                    if (cpu.FixedFps is 0 or > 30) cpu.FixedFps = 30;
-                }
+                PowerParticles.Interpolate(cpu);
             }
         }
     }

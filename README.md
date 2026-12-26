@@ -147,6 +147,9 @@ Current implementation (`STS2AndroidPortCompat`):
   original playback. This does not require shader compatibility. Unrecognized
   programs do not opt into these replacements. `STS2_FRAME_POWER_PCK` enables
   additional original-resource checks in `tests/FramePreparation.Tests`.
+  Particle variants reduce the active count in dense streams, mist, sparks,
+  bursts and secondary accents. Some drifting motes and flashes use simpler
+  motion. Game-driven completion, coin and healing amounts are not scaled.
   It also simplifies selected decorative effects on Spine characters, including
   mods. The matching Android engine can downsample large scenery, effect and
   Spine textures before upload. OpenGL ES can combine adjacent compatible

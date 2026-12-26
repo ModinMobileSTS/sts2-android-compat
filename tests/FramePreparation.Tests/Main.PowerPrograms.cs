@@ -101,6 +101,7 @@ public partial class Main
             }
             GD.Print($"PASS: {draws} power shader GLES draws.");
             view.Free();
+            await CheckParticleVariants(game);
             if (HasPowerPack)
             {
                 CheckPackedPrograms();

@@ -12,6 +12,7 @@
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" Link="PerformanceGameBuild.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" Link="ShaderCompatibilityPatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerParticles*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" Link="PowerSavingEffects.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingArt.cs" Link="PowerSavingArt.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingUi.cs" Link="PowerSavingUi.cs" />

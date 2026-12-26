@@ -65,7 +65,7 @@ public static partial class ShaderCompatibilityPatches
         return PowerSavingBackgrounds.IsStock(part < 0 ? path : path[..part]);
     }
 
-    private static string PowerVariant(ShaderMaterial source)
+    internal static string PowerVariant(ShaderMaterial source)
     {
         if (!PowerSavingEnabled || source is not { Shader: { } shader, NextPass: null } || Scripted(source) || Scripted(shader)) return null;
         string path = shader.ResourcePath;

@@ -133,6 +133,106 @@ public partial class Main
                 Pixel(image, kind == "script" ? 32 : 12, 16, Colors.Magenta, kind);
                 other.Free();
             }
+            using var canopyA = Tile("03_a", new Color(1, 0, 0, 0.5f));
+            using var canopyB = Tile("03_b", new Color(1, 0, 0, 0.5f));
+            using var sheet = Image.CreateEmpty(12, 36, false, Image.Format.Rgba8);
+            sheet.Fill(Colors.White);
+            using var mist = ImageTexture.CreateFromImage(sheet);
+            mist.TakeOverPath("res://images/vfx/fog_sheet_1.png");
+            using var add = new CanvasItemMaterial
+            {
+                BlendMode = CanvasItemMaterial.BlendModeEnum.Add, ParticlesAnimation = true,
+                ParticlesAnimHFrames = 1, ParticlesAnimVFrames = 3, ParticlesAnimLoop = false
+            };
+            using var special = new CanvasItemMaterial();
+            foreach (string kind in new[] { "child", "material", "texture", "exit", "script", "foreign", "unknown" })
+            {
+                bool variantA = kind is "child" or "texture" or "script";
+                bool eligible = kind is not ("script" or "foreign" or "unknown");
+                string id = kind == "unknown" ? "03_c" : variantA ? "03_a" : "03_b";
+                view.CanvasTransform = Transform2D.Identity;
+                view.Size = new Vector2I(96, 64);
+                var scene = Scene(out _, out var oldOverlay);
+                var slot = oldOverlay.GetParent();
+                oldOverlay.Free();
+                var canopy = new TextureRect
+                {
+                    SceneFilePath = kind == "foreign" ? "res://mods/overgrowth_bg_03_b.tscn" : directory + "layers/overgrowth_bg_" + id + ".tscn",
+                    Texture = variantA ? canopyA : canopyB, Position = new Vector2(28, 8), Size = new Vector2(64, 42),
+                    ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize
+                };
+                if (kind == "script") canopy.SetScript(script);
+                slot.AddChild(canopy);
+                var fog = new CpuParticles2D
+                {
+                    Name = variantA ? "fog2" : "fog", Texture = mist, Material = add, Amount = 1, Lifetime = 120,
+                    Position = new Vector2(12, 16), LocalCoords = true, Gravity = Vector2.Zero, Color = Colors.Green, Emitting = true
+                };
+                canopy.AddChild(fog);
+                fog.Owner = canopy;
+                view.AddChild(scene);
+                await RenderWarmupFrame();
+                await RenderWarmupFrame();
+                int originalCount = Objects();
+                int left = (int)canopy.Position.X;
+                using var plain = view.GetTexture().GetImage();
+                Color forest = plain.GetPixel(left + 28, 24), bright = plain.GetPixel(left + 12, 24);
+                Require(forest.R > 0.45f && bright.G > forest.G + 0.5f, "Missing original fog over canopy: " + kind);
+                RS.FramePreDraw -= Observe;
+                PowerSavingBackgrounds.Reduce(scene);
+                RS.FramePreDraw += Observe;
+                await RenderWarmupFrame();
+                await RenderWarmupFrame();
+                int planes = eligible ? 4 : 3;
+                var pass = PowerSavingScenery.Target;
+                Require(pass.IsValid == saving && Objects() == originalCount - (saving ? planes - 1 : 0) &&
+                    (!saving || RS.ViewportGetRenderInfo(pass, RS.ViewportRenderInfoType.Canvas, RS.ViewportRenderInfo.ObjectsInFrame) == planes),
+                    $"Expected a {planes}-plane pass with live fog for {kind}: original={originalCount}, steady={Objects()}.");
+                int count = captures;
+                fog.Position = new Vector2(28, 16);
+                await RenderWarmupFrame();
+                using (var moved = view.GetTexture().GetImage())
+                {
+                    Pixel(moved, left + 12, 24, forest, "fog must not be baked");
+                    Pixel(moved, left + 28, 24, bright, "moving additive fog");
+                }
+                Require(captures == count && fog.IsVisibleInTree() && fog.Emitting && fog.GetParent() == canopy && canopy.IsVisibleInTree(),
+                    "Moving fog must not invalidate or leave its original canvas: " + kind);
+                if (eligible)
+                {
+                    canopy.Position += new Vector2(4, 0);
+                    await RenderWarmupFrame();
+                    await RenderWarmupFrame();
+                    using (var moved = view.GetTexture().GetImage()) Pixel(moved, 30, 24, mix, "moved canopy edge");
+                    view.CanvasTransform = Transform2D.Identity.Scaled(new Vector2(1.25f, 1.25f));
+                    view.Size = new Vector2I(120, 80);
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        await RenderWarmupFrame();
+                        using var resized = view.GetTexture().GetImage();
+                        Pixel(resized, 55, 30, forest, "live and re-cached scaled canopy");
+                        Pixel(resized, 75, 30, bright, "scaled fog follows its parent");
+                    }
+                    Require(captures == count + (saving ? 2 : 0), "Expected a single rebuild per stable canopy pose: " + kind);
+                    if (kind == "child") canopy.AddChild(new ColorRect { Position = new Vector2(8, 12), Size = new Vector2(8, 8), Color = Colors.Yellow });
+                    if (kind == "material") canopy.Material = special;
+                    if (kind == "texture") canopy.Texture = replacement;
+                    if (kind != "exit")
+                    {
+                        for (int i = 0; i < 2; ++i)
+                        {
+                            await RenderWarmupFrame();
+                            using var changed = view.GetTexture().GetImage();
+                            Pixel(changed, 55, 30, kind == "child" ? Colors.Yellow : kind == "texture" ? Colors.Magenta : forest, kind);
+                        }
+                        Require(PowerSavingScenery.Target == pass && Objects() == originalCount + (kind == "child" ? 1 : 0) - (saving ? 2 : 0),
+                            "A fourth-layer change must preserve the original three-plane cache: " + kind);
+                    }
+                }
+                view.RemoveChild(scene);
+                Require(!PowerSavingScenery.Target.IsValid && fog.Emitting, "Leaked scenery target or stopped live fog: " + kind);
+                scene.Free();
+            }
             GD.Print($"PASS: scenery cache enabled={saving}; GLES composition, live overlays, invalidation, script isolation and release.");
 
             async Task Change(int x, int y, Color expected, string reason)

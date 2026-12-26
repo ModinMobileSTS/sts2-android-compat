@@ -155,7 +155,7 @@ public static partial class ShaderCompatibilityPatches
             if (name is "stepped_fire_flat" or "stepped_fire_add" or "stepped_fire_dark" &&
                 (item is not (Sprite2D or TextureRect) || owner.SceneFilePath.StartsWith(CreatureArt, StringComparison.Ordinal) ||
                  item.GetParent() is TextureRect { ClipChildren: CanvasItem.ClipChildrenMode.AndDraw } &&
-                 owner.SceneFilePath.StartsWith(DockLayer, StringComparison.Ordinal))) return;
+                 DockLightLayer(owner.SceneFilePath))) return;
             if (!CopyPowerMaterial(source, name, out var copy)) return;
             // Hundreds of flame sprites, six static materials. Preserve their
             // sharing inside this artwork only, never across instances.

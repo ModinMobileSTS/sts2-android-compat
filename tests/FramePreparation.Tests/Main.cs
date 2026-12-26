@@ -32,9 +32,7 @@ public partial class Main : Node
                 menu.Free();
                 await CheckPowerSavingLights(game);
                 await CheckPowerSavingScenery(game);
-                await CheckPowerPrograms(game);
-                await CheckPowerCardIntent(game);
-                await CheckPowerMapDrawings(harmony, game);
+                await CheckPowerRendering(harmony, game);
                 GetTree().Quit();
                 return;
             }
@@ -60,9 +58,7 @@ public partial class Main : Node
             Program.RunTreasureScenarios();
             await CheckFloorParticles(harmony, game);
             CheckOriginalSpineShader(game);
-            await CheckPowerPrograms(game);
-            await CheckPowerCardIntent(game);
-            await CheckPowerMapDrawings(harmony, game);
+            await CheckPowerRendering(harmony, game);
             GD.Print("PASS: native Godot shader lifecycle/isolation, render replicas, VFX reuse, runtime resource budgets/failure recovery and font restoration.");
             GetTree().Quit();
         }
@@ -71,6 +67,16 @@ public partial class Main : Node
             GD.PrintErr(exception);
             GetTree().Quit(1);
         }
+    }
+
+    private async Task CheckPowerRendering(Harmony harmony, NGame game)
+    {
+        await CheckPowerPrograms(game);
+        await CheckPowerCardIntent(game);
+        await CheckPowerMapDrawings(harmony, game);
+        await CheckPowerWorldLayers(harmony, game);
+        await CheckPowerCardFaces(harmony, game);
+        await CheckPowerUnderlay(harmony, game);
     }
 
     private static string _testPlatform = "Android";

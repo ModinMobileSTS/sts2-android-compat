@@ -1,6 +1,7 @@
 using System;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Nodes;
 
 namespace STS2Mobile.Patches;
@@ -52,6 +53,16 @@ internal static class PowerSavingBackgrounds
         if (ClassDB.ClassExists(sprite) && ClassDB.ClassHasMethod(sprite, skinning))
             ClassDB.ClassCallStatic(sprite, skinning).Dispose();
         PatchHelper.Log($"Power saving enabled: ambient interpolation, reduced effects, native texture reduction={available}.");
+    }
+
+    // NGame._Ready is too early to know whether another mod reads the root
+    // viewport. The first menu is the existing post-mod art install boundary.
+    internal static void EnableStockLayers()
+    {
+        if (!PerformanceGameBuild.IsCompatible(typeof(NGame).Assembly) || ModManager.IsRunningModded() ||
+            RenderingServer.GetCurrentRenderingMethod() != "gl_compatibility") return;
+        using var enable = new StringName("_sts2_enable_stock_layers");
+        if (Names.EngineObject.HasMethod(enable)) Names.EngineObject.Call(enable).Dispose();
     }
 
     internal static bool IsStock(string path)
@@ -108,6 +119,7 @@ internal static class PowerSavingBackgrounds
         var layers = new Layers();
         layers.Visit(root, root);
         PowerSavingScenery.Prepare(root);
+        PowerWorldLayers.Prepare(root);
     }
 
     internal static bool Standard(GpuParticles2D emitter)

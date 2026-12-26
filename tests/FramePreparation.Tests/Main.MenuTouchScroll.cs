@@ -219,6 +219,8 @@ namespace MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext
     {
         public static ActiveScreenContext Instance { get; } = new();
         public NMainMenu Current;
+        public event System.Action Updated;
+        public void Update() => Updated?.Invoke();
         public bool IsCurrent(NMainMenu menu) => menu == Current;
     }
 }

@@ -37,6 +37,8 @@ public static partial class ShaderCompatibilityPatches
         InstallPowerScreens(harmony);
         PowerMapDrawings.Apply(harmony);
         PowerCardIntent.Apply(harmony);
+        PowerCardFaces.Apply(harmony);
+        PowerUnderlay.Apply(harmony);
         PatchHelper.Patch(harmony, typeof(NCombatRoom), nameof(Node._Ready),
             postfix: PatchHelper.Method(typeof(ShaderCompatibilityPatches), nameof(ObserveCombatEffects)));
         var orbs = typeof(NGame).Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Orbs.NOrbVfx");

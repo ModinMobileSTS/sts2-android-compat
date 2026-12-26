@@ -39,6 +39,7 @@ public static partial class ShaderCompatibilityPatches
     {
         if (_pendingSpine is not { } harmony) return;
         _pendingSpine = null;
+        PowerSavingBackgrounds.EnableStockLayers();
         InstallPowerArt(harmony);
         var ready = AccessTools.DeclaredMethod(typeof(NCreatureVisuals), nameof(Node._Ready), Type.EmptyTypes);
         if (ready?.ReturnType != typeof(void) || Harmony.GetPatchInfo(ready)?.Owners.Count > 0) return;

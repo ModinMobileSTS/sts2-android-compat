@@ -154,9 +154,13 @@ Current implementation (`STS2AndroidPortCompat`):
   mods. The matching Android engine can downsample large scenery, effect and
   Spine textures before upload. OpenGL ES can combine adjacent compatible
   attachments without skipping poses, changing slot order or retiming events.
-  With the paired runtime, eligible weighted meshes use GPU skinning. Complex
-  joints, clipped meshes, deformations and custom materials use CPU skinning.
-  Plain scenery layers can be cached; active room actors stay live. See the
+  With the paired runtime, weighted meshes use GPU skinning when their work
+  outweighs a separate draw. Complex joints, clipped meshes, deformations and
+  custom materials use CPU skinning. On OpenGL ES, supported Underdocks fights
+  render distant scenery separately at 75% size, normally at 24 Hz. Actors,
+  card values and UI remain live. Paused single-player rooms can reuse a still
+  image behind overlays, and stationary grid cards can reuse their portrait
+  and frame. Close the overlay or move a card to restore live drawing. See the
   launcher's native build notes for Spine licensing and optional GPU tests.
 - The same shader-compatibility switch enables a narrow Android/Maleoon workaround
   only with the actual `gl_compatibility` renderer. At `NEnergyCounter.Create()`

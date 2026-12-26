@@ -30,6 +30,7 @@ internal static class CombatSpineVisibility
     private static class Mode
     {
         internal static readonly StringName Get = "get_update_mode", Set = "set_update_mode";
+        internal static readonly StringName Snapshot = "_sts2_combat_snapshot";
     }
     private static readonly ConditionalWeakTable<Node2D, Watch> Watching = new();
     private static AccessTools.FieldRef<NCreature, CreatureAnimator> _animator;
@@ -125,7 +126,15 @@ internal static class CombatSpineVisibility
         }
 
         private void Enter() { _outside = false; Refresh(); }
-        private void Leave() { _outside = true; Refresh(); }
+        private void Leave()
+        {
+            // PowerUnderlay removes the captured canvas from the live viewport.
+            // Its notifiers exit without moving. Don't leave characters asleep
+            // until the frame *after* the overlay closes.
+            if (NCombatRoom.Instance?.HasMeta(Mode.Snapshot) == true) return;
+            _outside = true;
+            Refresh();
+        }
 
         private void Refresh()
         {

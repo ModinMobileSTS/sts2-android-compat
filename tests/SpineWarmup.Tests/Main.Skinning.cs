@@ -7,26 +7,30 @@ public partial class Main
 {
     // Author a weighted grid in memory so we can test the real Spine parser,
     // retained influences, two poses, culling, tint and off-ramp, without game art.
-    private static string WeightedGrid(bool wide)
+    private static object GridMesh(int cols, bool mirror, Action<List<float>, int, float, float> weights)
     {
         var uv = new List<float>();
-        var mirroredUv = new List<float>();
         var vertices = new List<float>();
         var indices = new List<int>();
-        const int cols = 9;
         for (int y = 0; y <= 6; y++)
         for (int x = 0; x < cols; x++)
         {
-            float u = x / 8f, v = y / 6f;
+            float u = x / (cols - 1f), v = y / 6f;
             int i = y * cols + x;
-            uv.AddRange([u, v]);
-            mirroredUv.AddRange([1 - u, v]);
-            // Distinct bone-local coordinates, arranged to recover a 48x36 rectangle.
-            float px = u * 48 - 24, py = 18 - v * 36;
-            vertices.AddRange([4, 1, px, py, wide ? 0.40f : 0.495f,
-                2, px - 10, py, 0.3f, 3, px + 10, py, 0.2f, 0, px, py, wide ? 0.1f : 0.005f]);
+            uv.AddRange([mirror ? 1 - u : u, v]);
+            weights(vertices, i, u * 48 - 24, 18 - v * 36);
             if (x < cols - 1 && y < 6) indices.AddRange([i, i + 1, i + cols, i + 1, i + cols + 1, i + cols]);
         }
+        return new { type = "mesh", path = "tile", uvs = uv, triangles = indices, vertices, hull = 4 };
+    }
+
+    private static string WeightedGrid(bool wide)
+    {
+        const int cols = 9;
+        // Distinct bone-local coordinates, arranged to recover a 48x36 rectangle.
+        void Weights(List<float> vertices, int i, float px, float py) =>
+            vertices.AddRange([4, 1, px, py, wide ? 0.40f : 0.495f,
+                2, px - 10, py, 0.3f, 3, px + 10, py, 0.2f, 0, px, py, wide ? 0.1f : 0.005f]);
         var shift = new float[cols * 7 * 4 * 2];
         for (int i = 0; i < shift.Length; i += 2) shift[i] = 10;
         return System.Text.Json.JsonSerializer.Serialize(new {
@@ -34,11 +38,9 @@ public partial class Main
             bones = new object[] { new { name = "root" }, new { name = "a", parent = "root" },
                 new { name = "b", parent = "root", x = 10 }, new { name = "c", parent = "root", x = -10 } },
             slots = new[] { new { name = "body", bone = "root", attachment = "tile" } },
-            skins = new[] { new { name = "default", attachments = new { body = new { tile = new {
-                type = "mesh", path = "tile", uvs = uv, triangles = indices, vertices, hull = 4
-            }, mirror = new {
-                type = "mesh", path = "tile", uvs = mirroredUv, triangles = indices, vertices, hull = 4
-            } } } } },
+            skins = new[] { new { name = "default", attachments = new { body = new {
+                tile = GridMesh(cols, false, Weights), mirror = GridMesh(cols, true, Weights)
+            } } } },
             events = new { strike = new { } },
             animations = new { attack = new {
                 bones = new { a = new { translate = new[] { new { time = 0, x = 0 }, new { time = 1, x = 80 } } } },
@@ -183,6 +185,103 @@ public partial class Main
             finally { sprite.Free(); }
         }
         GD.Print("PASS: actual weighted Spine CPU/GPU pose pixels, three influences, excessive weight fallback, events, tint and material override.");
+        await CheckSkinningBalance();
+    }
+
+    private static string BalanceGrid()
+    {
+        var bones = new List<object> { new { name = "root" } };
+        for (int i = 1; i <= 9; i++) bones.Add(new { name = $"joint{i}", parent = "root" });
+        object Mesh(int influences, int palette, int cols = 9, bool mirror = false) =>
+            GridMesh(cols, mirror, (vertices, i, x, y) => {
+                vertices.Add(influences);
+                for (int j = 0; j < influences; j++)
+                    vertices.AddRange([1 + (i + j) % palette, x, y, 1f / influences]);
+            });
+        return System.Text.Json.JsonSerializer.Serialize(new {
+            skeleton = new { hash = "balance", spine = "4.2.0" }, bones,
+            slots = new object[] { new { name = "clip", bone = "root" }, new { name = "left", bone = "root" },
+                new { name = "body", bone = "root", attachment = "tile" }, new { name = "right", bone = "root" } },
+            skins = new object[] {
+                new { name = "default", attachments = new {
+                    clip = new { half = new { type = "clipping", end = "body", vertexCount = 4,
+                        vertices = new[] { -26, -22, -26, 22, 0, 22, 0, -22 } } },
+                    left = new { tile = new { path = "tile", width = 8, height = 8, x = -36 } },
+                    right = new { tile = new { path = "tile", width = 8, height = 8, x = 36 } },
+                    body = new { tile = Mesh(2, 2), rigid = Mesh(1, 1), spread = Mesh(2, 9),
+                        triple = Mesh(3, 3), dense = Mesh(2, 2, 17) }
+                } },
+                new { name = "flipped", attachments = new { body = new { tile = Mesh(2, 2, mirror: true) } } }
+            }
+        });
+    }
+
+    private async Task CheckSkinningBalance()
+    {
+        string path = ProjectSettings.GlobalizePath("user://spine-warmup-fixture/balance.spjson");
+        WriteFixture(path, BalanceGrid());
+        using var file = Instantiate<Resource>("SpineSkeletonFileResource");
+        Require(file.Call("load_from_file", path).AsInt32() == (int)Error.Ok, "Load weighted batch fixture.");
+        using var data = Instantiate<Resource>("SpineSkeletonDataResource");
+        data.Call("set_atlas_res", _atlas);
+        data.Call("set_skeleton_file_res", file);
+        var sprite = Instantiate<Node2D>("SpineSprite");
+        sprite.Position = new Vector2(250, 96);
+        sprite.Call("set_update_mode", 2);
+        sprite.Call("set_skeleton_data_res", data);
+        AddChild(sprite);
+        try
+        {
+            var skeleton = CallObject(sprite, "get_skeleton");
+            void Attach(string slot, string name) => skeleton.Call("set_attachment", slot, name);
+            void Clear(string slot) => CallObject(skeleton, "find_slot", slot).Call("set_attachment", default(Variant));
+            async Task Check(bool gpu, string reason, bool flipped = false, bool clipped = false)
+            {
+                sprite.Call("update_skeleton", 0f);
+                var material = sprite.GetChild<CanvasItem>(2).Material;
+                Require(gpu ? material is ShaderMaterial : material is CanvasItemMaterial, $"Wrong path: {reason}.");
+                using var frame = await Capture();
+                var left = frame.GetPixel(231, 96);
+                var right = frame.GetPixel(269, 96);
+                Require(left.G > 0.7f && (clipped ? right.G < 0.1f : right.G > 0.7f &&
+                    (flipped ? right.G - left.G : left.G - right.G) > 0.1f),
+                    $"Stale first frame: {reason}, left={left}, right={right}.");
+            }
+
+            await Check(true, "isolated weighted mesh");
+            Attach("right", "tile");
+            await Check(false, "one following ordinary slot");
+            Clear("right");
+            Attach("left", "tile");
+            await Check(false, "one preceding ordinary slot");
+            Attach("body", "triple");
+            await Check(true, "more influences at the same vertex count");
+            Attach("right", "tile");
+            await Check(false, "two stream edges");
+            Attach("body", "dense");
+            await Check(true, "dense mesh between ordinary slots");
+            Clear("left");
+            Clear("right");
+            Attach("body", "rigid");
+            await Check(false, "same topology with one influence");
+            Attach("body", "spread");
+            await Check(false, "same weight count spread over more bones");
+            Attach("body", "tile");
+            await Check(true, "return to a compact palette");
+            Attach("clip", "half");
+            await Check(false, "active CPU clip", clipped: true);
+            Clear("clip");
+            skeleton.Call("set_scale_x", -1f);
+            await Check(true, "unclip into mirrored pose", flipped: true);
+            skeleton.Call("set_scale_x", 1f);
+            skeleton.Call("set_skin_by_name", "flipped");
+            skeleton.Call("set_slots_to_setup_pose");
+            await Check(true, "same-size skin replacement", flipped: true);
+            sprite.Call("set_skeleton_data_res", data);
+            await Check(true, "rebuilt skeleton and private meshes");
+            GD.Print("PASS: weighted path balance, live left/right stream edges, clipping, mirrored skin and respawn pixels.");
+        }
+        finally { sprite.Free(); }
     }
 
     // Optional local reference. Instantiate just the skeleton data, never a game scene or its scripts.

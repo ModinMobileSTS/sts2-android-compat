@@ -234,7 +234,7 @@ namespace MegaCrit.Sts2.Core.Multiplayer.Game
         public IReadOnlyList<object> CurrentRelics { get; }
     }
 
-    public sealed class RunManager
+    public sealed partial class RunManager
     {
         public static RunManager Instance { get; set; } = new RunManager();
         public TreasureRoomRelicSynchronizer TreasureRoomRelicSynchronizer { get; set; }

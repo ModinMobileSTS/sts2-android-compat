@@ -26,7 +26,7 @@ namespace MegaCrit.Sts2.Core.Assets
 
 namespace MegaCrit.Sts2.Core.Nodes.Cards
 {
-    public partial class NCard : Node
+    public partial class NCard : Control
     {
         private void Reload() { }
     }
@@ -56,7 +56,7 @@ namespace MegaCrit.Sts2.Core.Nodes.Vfx
 }
 namespace MegaCrit.Sts2.Core.Nodes.Rooms
 {
-    public partial class NCombatRoom : Node
+    public partial class NCombatRoom : Control
     {
         public static NCombatRoom Instance;
         public Control CombatVfxContainer { get; private set; }

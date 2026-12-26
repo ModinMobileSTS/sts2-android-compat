@@ -27,6 +27,9 @@ internal static class PowerSavingScenery
         _effective = effectiveSize;
     }
 
+    internal static Vector2I EffectiveSize(Rid viewport, Vector2I nativeSize) =>
+        viewport == _window && nativeSize == _attachment ? _effective : nativeSize;
+
     internal static void Prepare(Node root)
     {
         if (root is not Control { SceneFilePath: Directory + "overgrowth_background.tscn" } background ||
@@ -277,7 +280,7 @@ internal static class PowerSavingScenery
         private void BeforeDraw()
         {
             if (_closed) return;
-            var size = _viewRid == _window && _native == _attachment ? _effective : _native;
+            var size = EffectiveSize(_viewRid, _native);
             if (size.X is < 2 or > 4096 || size.Y is < 2 or > 4096 || (long)size.X * size.Y > 5 * 1024 * 1024 || !CanShow())
             {
                 Present(false);

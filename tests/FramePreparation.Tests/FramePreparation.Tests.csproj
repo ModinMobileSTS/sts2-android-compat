@@ -14,6 +14,8 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" Link="ShaderCompatibilityPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerParticles*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" Link="PowerSavingEffects.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerMapDrawings.cs" Link="PowerMapDrawings.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerCardIntent.cs" Link="PowerCardIntent.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingArt.cs" Link="PowerSavingArt.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingUi.cs" Link="PowerSavingUi.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/PowerSavingScreens.cs" Link="PowerSavingScreens.cs" />

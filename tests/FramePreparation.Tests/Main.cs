@@ -30,7 +30,11 @@ public partial class Main : Node
                 var menu = new MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu();
                 game.AddChild(menu);
                 menu.Free();
+                await CheckPowerSavingLights(game);
+                await CheckPowerSavingScenery(game);
                 await CheckPowerPrograms(game);
+                await CheckPowerCardIntent(game);
+                await CheckPowerMapDrawings(harmony, game);
                 GetTree().Quit();
                 return;
             }
@@ -57,6 +61,8 @@ public partial class Main : Node
             await CheckFloorParticles(harmony, game);
             CheckOriginalSpineShader(game);
             await CheckPowerPrograms(game);
+            await CheckPowerCardIntent(game);
+            await CheckPowerMapDrawings(harmony, game);
             GD.Print("PASS: native Godot shader lifecycle/isolation, render replicas, VFX reuse, runtime resource budgets/failure recovery and font restoration.");
             GetTree().Quit();
         }

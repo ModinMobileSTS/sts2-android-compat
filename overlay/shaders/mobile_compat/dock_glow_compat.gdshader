@@ -14,6 +14,13 @@ varying vec4 water_uv;
 varying float light_y;
 
 void vertex() {
+	// Coverage vanishes outside 0.14..0.74. Leave a guard on both
+	// edges and move the full sprite UV with the centered quad. Its
+	// local half-height is independent of the uploaded texture size.
+	if (!use_art_alpha) {
+		UV.y = mix(0.125, 0.75, UV.y);
+		VERTEX.y = (2.0 * UV.y - 1.0) * abs(VERTEX.y);
+	}
 	// Both moving fields use the same water texture in these layers.
 	vec2 local_uv = UV * light_uv.xy + light_uv.zw;
 	light_y = local_uv.y;

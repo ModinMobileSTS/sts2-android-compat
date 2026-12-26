@@ -231,6 +231,8 @@ Current implementation (`STS2AndroidPortCompat`):
   button hidden. Regression coverage lives in `tests/MobileReactionButton.Tests`.
 - `AndroidInputCompatPatches` bridges Android back-button, two-finger inspect
   right-click, and trigger-axis controller compatibility into original input.
+  Each Android Back gesture cancels or pauses once, including rapid consecutive
+  gestures. Keyboard Escape keeps its original bindings and press/release events.
 - `ExtendedMultiplayerRoomPatches` keeps the original multiplayer synchronizers
   authoritative while extending client room UI beyond the four prebuilt slots:
   treasure rooms create and lay out one holder per synchronized relic, use a

@@ -332,8 +332,10 @@ and timers without playing cards, granting rewards or purchasing an item.
 `tests/MobileHotPath.Tests` exercises all five production consumers with packaged
 Harmony, in both default and `-p:LegacyIntent=true` shapes.
 
-`Patches/AndroidInputCompatPatches.cs` maps Android Back to game cancel/pause,
-while physical Escape retains the game's real, rebindable press/release path.
+`Patches/AndroidInputCompatPatches.cs` maps each Android Back gesture or button
+press to one cancel/pause, even if a physics tick separates the key event and
+window request. Rapid presses remain independent, and physical Escape retains
+the game's real, rebindable press/release path.
 It also emits touch-marked right-clicks for two-finger inspect when
 `mobile_two_finger_inspect` is enabled and normalizes trigger-axis controller
 input on Android. Automatic touch/keyboard-mouse policy requires the current

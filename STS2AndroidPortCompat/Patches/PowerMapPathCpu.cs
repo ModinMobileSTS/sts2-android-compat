@@ -118,9 +118,9 @@ internal static class PowerMapPathCpu
             _compatible = compatible;
             _dots = new TextureRect[paths.GetChildCount(true)];
             _invalidate = Stop;
-            // A drawing input is added directly to MapScreen. A share borrows TheMap
-            // into another viewport, exiting the original tree before the capture.
-            screen.ChildOrderChanged += Stop;
+            // A new drawing tool enters MapScreen directly. Removal of the
+            // opening banner does not affect the Paths subtree or its order.
+            screen.ChildEnteredTree += ScreenChildAdded;
             screen.VisibilityChanged += Stop;
             map.ChildOrderChanged += Stop;
             map.ItemRectChanged += Suspend;
@@ -139,9 +139,11 @@ internal static class PowerMapPathCpu
             RS.FramePreDraw += Draw;
         }
 
+        private void ScreenChildAdded(Node child) => Stop();
+
         private void Focus(Control control)
         {
-            if (control == _screen || _screen.IsAncestorOf(control)) Stop();
+            if (control == _screen || _screen.IsAncestorOf(control)) Suspend();
         }
 
         private void Draw()
@@ -258,7 +260,7 @@ internal static class PowerMapPathCpu
             _current = null;
             RS.FramePreDraw -= Draw;
             Suspend();
-            _screen.ChildOrderChanged -= Stop;
+            _screen.ChildEnteredTree -= ScreenChildAdded;
             _screen.VisibilityChanged -= Stop;
             _map.ChildOrderChanged -= Stop;
             _map.ItemRectChanged -= Suspend;

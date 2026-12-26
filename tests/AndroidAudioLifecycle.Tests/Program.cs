@@ -80,6 +80,7 @@ internal static class Program
         if (music.Paused) throw new Exception("disabled optimization paused music");
         handler._Notification(Node.NotificationApplicationResumed);
         PowerOptimizationPolicy.StockOnly = true;
+        Engine.Audio.Route.Types = new[] { 1, 2, 18 };
         handler._Notification(Node.NotificationApplicationFocusOut);
         if (music.Paused) throw new Exception("focus loss alone paused music");
         handler._Notification(Node.NotificationApplicationPaused);
@@ -106,8 +107,14 @@ internal static class Program
         MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress = true;
         Preserve("active combat");
         MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress = false;
-        Engine.Audio.Route.Types = new[] { 2, 8 };
+        Engine.Audio.Route.Types = new[] { 18 };
+        Preserve("telephony alone does not prove a built-in media route");
+        Engine.Audio.Route.Types = new[] { 2, 18, 8 };
         Preserve("Bluetooth output");
+        Engine.Audio.Route.Types = new[] { 18, 2, 4 };
+        Preserve("wired headphones");
+        Engine.Audio.Route.Types = new[] { 2, 0 };
+        Preserve("device disappeared during enumeration");
         Engine.Audio.Route.Types = Array.Empty<int>();
         Preserve("device list unavailable");
         Engine.Audio.Route.Types = new[] { 2 };

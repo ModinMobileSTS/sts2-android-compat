@@ -78,14 +78,19 @@ internal static class AndroidAudioCpuPatches
         var devices = shim.Call("getDevices", 2); // AudioManager.GET_DEVICES_OUTPUTS
         if (devices.VariantType != Variant.Type.PackedInt32Array)
             return false;
-        var ids = devices.AsInt32Array();
-        foreach (int id in ids)
+        bool builtIn = false;
+        foreach (int id in devices.AsInt32Array())
         {
             var type = shim.Call("getDeviceType", id);
+            if (type.VariantType != Variant.Type.Int) return false;
+            // Android also lists the modem's TYPE_TELEPHONY transmit port on
+            // phones with no accessories. It is not a media playback device.
+            int kind = type.AsInt32();
+            if (kind == 18) continue;
             // TYPE_BUILTIN_EARPIECE, TYPE_BUILTIN_SPEAKER, TYPE_BUILTIN_SPEAKER_SAFE
-            if (type.VariantType != Variant.Type.Int || type.AsInt32() is not (1 or 2 or 24))
-                return false;
+            if (kind is not (1 or 2 or 24)) return false;
+            builtIn = true;
         }
-        return ids.Length != 0;
+        return builtIn;
     }
 }

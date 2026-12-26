@@ -87,7 +87,12 @@ public partial class Main
             edited.Material = blend;
             await Open(false, "unknown blend");
             edited.Material = null;
+            var banner = new Control();
+            screen.AddChild(banner);
             await Open(ExpectPowerSaving, "stock paths");
+            banner.Free();
+            await RenderWarmupFrame();
+            Require(PowerMapPathCpu.Cached == ExpectPowerSaving, "Removing the opening banner discarded the path drawing.");
             Compare(stock);
             using (var press = new InputEventMouseButton { Pressed = true, Position = new Vector2(16, 16), ButtonIndex = MouseButton.Left })
             {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Text;
 using Godot;
 using HarmonyLib;
@@ -19,7 +20,17 @@ internal static class FloorParticlePatches
     private const string Vfx = "res://scenes/vfx/vfx_";
     private const string Sand = Vfx + "sandy_impact.tscn";
 
-    private sealed record Emitter(NodePath Name, string Material, int Shape, bool Scale, bool Alpha);
+    private sealed record Emitter(NodePath Name, string Material, int Shape, bool Scale, bool Alpha)
+    {
+        // One material per approved subresource, never a node or a live particle system.
+        internal ShaderMaterial Copy;
+        internal ulong SourceId, RootId, ParticleId;
+    }
+
+    private static bool _approvedBuild;
+    private static NCombatRoom _room;
+    private static StringName[] _uniforms;
+    private static MethodInfo[] _guarded;
     private static readonly Dictionary<string, Emitter[]> Scenes = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, Emitter> Materials = new(StringComparer.Ordinal);
     private static Harmony _harmony;
@@ -29,6 +40,8 @@ internal static class FloorParticlePatches
     // Construct native names only after NGame is ready.
     private static class Names
     {
+        internal static readonly NodePath[] Rock = ["smoke", "spark", "rock"],
+            Slime = ["Flash", "clumps", "droplets"], Dust = ["ash_dust", "impact_puffs", "floating_puffs", "rock"];
         internal static readonly StringName Slots = "use_tex_param", Shape = "emission_shape",
             Initial = "has_initial_ramp", Emission = "use_emission_curve", Limiter = "use_limiter_curve",
             UseColor = "use_color_ramp", UseAlpha = "use_alpha_curve",
@@ -37,7 +50,8 @@ internal static class FloorParticlePatches
 
     internal static void Apply(Harmony harmony)
     {
-        if (PerformanceGameBuild.Series(typeof(NGame).Assembly) is not (114 or 115)) return;
+        _approvedBuild = PerformanceGameBuild.Series(typeof(NGame).Assembly) is 114 or 115;
+        if (!_approvedBuild) return;
         _harmony = harmony;
         PatchHelper.Patch(harmony, typeof(NGame), nameof(NGame._Ready),
             postfix: PatchHelper.Method(typeof(FloorParticlePatches), nameof(Install)));
@@ -193,11 +207,113 @@ internal static class FloorParticlePatches
         _source = null;
     }
 
+    private static MethodInfo[] GuardedMethods()
+    {
+        var methods = new List<MethodInfo>();
+        const BindingFlags declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        foreach (var method in typeof(NVfxParticleSystem).GetMethods(declared | BindingFlags.Instance))
+            if (method.Name is "_Ready" or "TryPlayParticles" or "AfterExpired") methods.Add(method);
+        var commands = typeof(NGame).Assembly.GetType("MegaCrit.Sts2.Core.Commands.VfxCmd");
+        if (commands == null) return Array.Empty<MethodInfo>();
+        foreach (var method in commands.GetMethods(declared | BindingFlags.Static))
+            if (method.Name.StartsWith("Play", StringComparison.Ordinal)) methods.Add(method);
+        return methods.ToArray();
+    }
+
+    private static bool CanRetain(Node root, NodePath[] children)
+    {
+        if (!PowerOptimizationPolicy.StockForBuild(_approvedBuild) || root.GetChildCount(true) != children.Length ||
+            NCombatRoom.Instance is not { } room || !GodotObject.IsInstanceValid(room) ||
+            !room.IsAncestorOf(root) || room.IsQueuedForDeletion()) return false;
+        _guarded ??= GuardedMethods();
+        if (_guarded.Length == 0) return false;
+        foreach (var method in _guarded)
+            if (Harmony.GetPatchInfo(method) is { } patches)
+                foreach (var owner in patches.Owners)
+                    if (owner != _harmony.Id) return false;
+        for (int i = 0; i < children.Length; ++i)
+        {
+            if (root.GetNodeOrNull<GpuParticles2D>(children[i]) is not { } particle || particle.Owner != root ||
+                particle.GetIndex(true) != i || particle.GetChildCount(true) != 0 || Scripted(particle)) return false;
+        }
+        if (_room != room)
+        {
+            ReleaseCopies();
+            _room = room;
+            room.TreeExiting += ReleaseCopies;
+        }
+        return true;
+    }
+
+    private static void ReleaseCopies()
+    {
+        if (GodotObject.IsInstanceValid(_room)) _room.TreeExiting -= ReleaseCopies;
+        _room = null;
+        foreach (var spec in Materials.Values) spec.Copy = null;
+    }
+
+    // ShaderMaterial.SetShaderParameter doesn't emit Changed. Compare every uniform
+    // of the reduced program, including both arrays and the exact texture objects.
+    private static bool Matches(ShaderMaterial source, ShaderMaterial copy, Shader variant)
+    {
+        if (!GodotObject.IsInstanceValid(copy) || copy.Shader != variant || copy.GetReferenceCount() != 1 ||
+            copy.ResourcePath.Length != 0 || copy.ResourceLocalToScene || Scripted(copy)) return false;
+        if (_uniforms == null)
+        {
+            using var uniforms = variant.GetShaderUniformList();
+            if (uniforms.Count != 77) return false; // 97 original uniforms minus 20 discarded samplers.
+            _uniforms = new StringName[uniforms.Count];
+            using var key = Variant.From("name");
+            for (int i = 0; i < uniforms.Count; i++)
+            {
+                using var entry = uniforms[i];
+                using var info = entry.AsGodotDictionary();
+                using var name = info[key];
+                _uniforms[i] = name.AsStringName();
+            }
+        }
+        foreach (var name in _uniforms)
+        {
+            using var a = source.GetShaderParameter(name);
+            using var b = copy.GetShaderParameter(name);
+            if (a.VariantType != b.VariantType) return false;
+            if (a.VariantType == Variant.Type.Array)
+            {
+                using var left = a.AsGodotArray();
+                using var right = b.AsGodotArray();
+                if (!left.RecursiveEqual(right)) return false;
+                continue;
+            }
+            bool same = a.VariantType switch
+            {
+                Variant.Type.Nil => true,
+                Variant.Type.Bool => a.AsBool() == b.AsBool(),
+                Variant.Type.Int => a.AsInt64() == b.AsInt64(),
+                Variant.Type.Float => a.AsDouble() == b.AsDouble(),
+                Variant.Type.Vector2 => a.AsVector2() == b.AsVector2(),
+                Variant.Type.Vector3 => a.AsVector3() == b.AsVector3(),
+                Variant.Type.Vector4 => a.AsVector4() == b.AsVector4(),
+                Variant.Type.Color => a.AsColor() == b.AsColor(),
+                Variant.Type.Object => a.AsGodotObject() == b.AsGodotObject(),
+                _ => false
+            };
+            if (!same) return false;
+        }
+        return true;
+    }
+
     private static void BeforeEmission(Node __instance)
     {
         string scene = __instance.SceneFilePath;
         if (!Scenes.TryGetValue(scene, out var emitters)
             || __instance.GetType() != (scene == Treasure ? typeof(NTreasureRoom) : typeof(NVfxParticleSystem))) return;
+        bool retain = scene switch
+        {
+            Vfx + "rock_shatter.tscn" => CanRetain(__instance, Names.Rock),
+            Vfx + "slime_impact.tscn" => CanRetain(__instance, Names.Slime),
+            Sand => CanRetain(__instance, Names.Dust),
+            _ => false
+        };
         foreach (var spec in emitters)
         {
             var node = __instance.GetNodeOrNull<GpuParticles2D>(spec.Name);
@@ -205,8 +321,25 @@ internal static class FloorParticlePatches
                 || !node.OneShot || node.Emitting || node.ProcessMaterial is not ShaderMaterial original
                 || original.ResourcePath != spec.Material || original.Shader is not { ResourcePath: ShaderPath } source
                 || Resolve(original, source, spec) is not { } variant) continue;
-            var copy = (ShaderMaterial)original.Duplicate();
-            copy.Shader = variant;
+            // A detach, QueueFree or Finished signal alone never ends ownership.
+            // Overlapping hits use the original allocation path, without eviction.
+            bool available = retain && !original.ResourceLocalToScene && (spec.Copy == null ||
+                (!GodotObject.IsInstanceIdValid(spec.RootId) && !GodotObject.IsInstanceIdValid(spec.ParticleId)));
+            ShaderMaterial copy;
+            if (available && spec.SourceId == original.GetInstanceId() && Matches(original, spec.Copy, variant))
+                copy = spec.Copy;
+            else
+            {
+                copy = (ShaderMaterial)original.Duplicate();
+                copy.Shader = variant;
+            }
+            if (available)
+            {
+                spec.Copy = copy;
+                spec.SourceId = original.GetInstanceId();
+                spec.RootId = __instance.GetInstanceId();
+                spec.ParticleId = node.GetInstanceId();
+            }
             node.ProcessMaterial = copy;
         }
     }

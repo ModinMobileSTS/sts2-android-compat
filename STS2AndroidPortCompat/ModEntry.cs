@@ -107,7 +107,7 @@ public static class ModEntry
         });
 
         ApplyPatchGroup("Android ambient particle safety", () => AndroidParticlePreprocessPatches.Apply(_harmony));
-        ApplyPatchGroup("Android power saving", () => PowerSavingBackgrounds.Apply(_harmony));
+        ApplyPatchGroup("Android power optimization", () => PowerSavingBackgrounds.Apply(_harmony));
 
         ApplyPatchGroup("Android input policy", () => MobileInputPolicyPatches.Apply(_harmony));
         ApplyPatchGroup("Android targeting cursor", () => TouchInputPatches.ApplyCursorFix(_harmony));

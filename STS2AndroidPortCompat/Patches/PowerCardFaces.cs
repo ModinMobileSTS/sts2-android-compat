@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards;
@@ -19,7 +20,8 @@ internal static class PowerCardFaces
     private const string Grid = "res://scenes/cards/holders/grid_card_holder.tscn";
     private const string Atlases = "res://images/atlases/";
     private const int MaxPixels = 2 * 1024 * 1024; // 8 MiB RGBA8 across all screens.
-    private static bool? _stock;
+    private const string GridScene = "res://scenes/cards/card_grid.tscn";
+    private static bool? _stock, _stockGrid;
     private static ulong _submissionFrame = ulong.MaxValue;
     private static bool _modded;
     private static int _submitted, _pixels;
@@ -49,8 +51,12 @@ internal static class PowerCardFaces
 
     private static void Enter(Node __instance)
     {
-        if (__instance is Control card && card.GetType() == typeof(NCard) && card.GetParent() is NGridCardHolder &&
-            (_stock ??= KnownScenes())) Observe(card);
+        if (__instance is not Control card || card.GetType() != typeof(NCard) || card.GetParent() is not NGridCardHolder holder ||
+            !(_stock ??= KnownScenes())) return;
+        if (_stockGrid != true && holder.GetParent()?.GetParent()?.SceneFilePath == GridScene &&
+            !(_stockGrid ??= PowerSavingBackgrounds.IsStock(GridScene) && FileAccess.FileExists(GridScene) &&
+                FileAccess.GetSha256(GridScene) == "3f5ccdeddfc128ac12dfb28516dda10bb21b6852ce9055e3b27469b5cbca7c54")) return;
+        Observe(card);
     }
 
     private static bool Native(GodotObject item)
@@ -119,11 +125,162 @@ internal static class PowerCardFaces
         return value.VariantType == Variant.Type.Float ? value.AsSingle() : float.NaN;
     }
 
+    private static Vector3 Tint(ShaderMaterial material) =>
+        new(Uniform(material, Names.H), Uniform(material, Names.S), Uniform(material, Names.V));
+
+    private static bool BeginFrame()
+    {
+        var frame = Engine.GetProcessFrames();
+        if (frame != _submissionFrame)
+        {
+            _submissionFrame = frame;
+            _submitted = 0;
+            _modded = ModManager.IsRunningModded();
+        }
+        return !_modded;
+    }
+
+    private static bool PlainView(Viewport view) => !view.GuiSnapControlsToPixels && !view.Snap2DTransformsToPixel &&
+        !view.Snap2DVerticesToPixel && !view.UseHdr2D && view.Msaa2D == Viewport.Msaa.Disabled &&
+        view.CanvasItemDefaultTextureFilter == Viewport.DefaultCanvasItemTextureFilter.Linear &&
+        view.CanvasItemDefaultTextureRepeat == Viewport.DefaultCanvasItemTextureRepeat.Disabled;
+
+    private static bool PlainParent(CanvasItem item) => item.Modulate == Colors.White && !item.YSortEnabled &&
+        item.TextureFilter == CanvasItem.TextureFilterEnum.ParentNode && item.TextureRepeat == CanvasItem.TextureRepeatEnum.ParentNode;
+
+    // Grid reflow and recycling change the scroll container's children. During a
+    // drag even the offscreen holders share the moving transform: retire once,
+    // then do no per-card work until the whole projection is stationary again.
+    private sealed class Page
+    {
+        private readonly record struct Stamp(uint Version, string Language, Transform2D Scroll,
+            Transform2D Canvas, Vector2I Native, Vector2I Size);
+        private static readonly Dictionary<Control, Page> Pages = new();
+        private readonly List<Face> _faces = new();
+        private readonly List<CanvasItem> _parents;
+        private readonly Dictionary<ShaderMaterial, Vector3> _tints = new();
+        private readonly Control _scroll, _grid;
+        private readonly Viewport _view;
+        private readonly Rid _viewRid;
+        private uint _version;
+        private Stamp _stamp;
+        private bool _active;
+
+        internal static Page Join(Face face, List<CanvasItem> parents)
+        {
+            // CardContainer -> NCard -> NGridCardHolder -> ScrollContainer -> CardGrid.
+            // Keep rewards and nonstandard hosts on the independent face path.
+            if (parents.Count < 5 || parents[3] is not Control scroll || parents[4] is not Control grid ||
+                scroll.GetType() != typeof(Control)) return null;
+            if (!Pages.TryGetValue(scroll, out var page))
+            {
+                var type = grid.GetType();
+                if (type.Assembly != typeof(NGame).Assembly || type.FullName is not ("MegaCrit.Sts2.Core.Nodes.Cards.NCardGrid" or
+                    "MegaCrit.Sts2.Core.Nodes.Screens.CardLibrary.NCardLibraryGrid") || grid.SceneFilePath != GridScene ||
+                    scroll.Owner != grid || scroll.Name != "ScrollContainer" || !Native(scroll)) return null;
+                page = new Page(scroll, grid, parents.GetRange(3, parents.Count - 3));
+                Pages.Add(scroll, page);
+            }
+            if (page._faces.Count >= 64) return null;
+            parents.RemoveRange(3, parents.Count - 3);
+            page._faces.Add(face);
+            page.Changed();
+            return page;
+        }
+
+        private Page(Control scroll, Control grid, List<CanvasItem> parents)
+        {
+            _scroll = scroll;
+            _grid = grid;
+            _parents = parents;
+            _view = scroll.GetViewport();
+            _viewRid = _view.GetViewportRid();
+            scroll.ThemeChanged += Changed;
+            scroll.ChildOrderChanged += Changed;
+            scroll.Resized += Changed;
+            grid.Resized += Changed;
+            scroll.ScriptChanged += Close;
+            grid.ScriptChanged += Close;
+            RS.FramePreDraw += Draw;
+        }
+
+        internal void Leave(Face face)
+        {
+            _faces.Remove(face);
+            Changed();
+            if (_faces.Count != 0) return;
+            RS.FramePreDraw -= Draw;
+            _scroll.ThemeChanged -= Changed;
+            _scroll.ChildOrderChanged -= Changed;
+            _scroll.Resized -= Changed;
+            _grid.Resized -= Changed;
+            _scroll.ScriptChanged -= Close;
+            _grid.ScriptChanged -= Close;
+            Pages.Remove(_scroll);
+        }
+
+        private void Close()
+        {
+            while (_faces.Count > 0) _faces[^1].Close();
+        }
+
+        private void Changed() => _version++;
+
+        private void Retire()
+        {
+            if (!_active) return;
+            _active = false;
+            foreach (var face in _faces) face.Invalidate();
+        }
+
+        // Stock pools share a frame material. Uniform edits don't send Changed,
+        // so deduplicate within one draw only, never between frames.
+        internal Vector3 FrameTint(ShaderMaterial material)
+        {
+            if (!_tints.TryGetValue(material, out var tint)) _tints.Add(material, tint = Tint(material));
+            return tint;
+        }
+
+        private bool Eligible()
+        {
+            if (!_scroll.IsVisibleInTree() || _scroll.Owner != _grid || _scroll.ClipChildren != CanvasItem.ClipChildrenMode.Only ||
+                _scroll.Material != null || _grid.Material != null || _scroll.HasConnections(CanvasItem.SignalName.Draw) ||
+                _grid.HasConnections(CanvasItem.SignalName.Draw) || !PlainView(_view)) return false;
+            foreach (var parent in _parents)
+                if (!PlainParent(parent)) return false;
+            return true;
+        }
+
+        private void Draw()
+        {
+            if (_faces.Count == 0) return;
+            if (!BeginFrame()) { Close(); return; }
+            if (!Eligible()) { Retire(); return; }
+            var native = (Vector2I)(_view.GetVisibleRect().Size * _view.GetStretchTransform().Scale.Abs()).Round();
+            var size = PowerSavingScenery.EffectiveSize(_viewRid, native);
+            var stamp = new Stamp(_version, LocManager.Instance?.Language, _scroll.GetGlobalTransform(),
+                _scroll.GetViewportTransform(), native, size);
+            if (_stamp != stamp || native.X < 2 || native.Y < 2 || size.X < 2 || size.Y < 2)
+            {
+                _stamp = stamp;
+                Retire();
+                return;
+            }
+            _active = true;
+            // A failed capture can unregister its own face. The renderer budget
+            // remains shared across pages, detached holders and reward screens.
+            for (int i = _faces.Count - 1; i >= 0; --i) _faces[i].Draw(stamp.Canvas, native, size);
+            _tints.Clear();
+        }
+    }
+
     private sealed class Face
     {
         private readonly Control _holder, _body;
+        private readonly Page _page;
         private readonly CanvasGroup _group;
         private readonly TextureRect _portrait, _ancient, _frame;
+        private (TextureRect First, TextureRect Second, TextureRect Third, TextureRect Fourth) _covers;
         private readonly List<CanvasItem> _parents;
         private readonly Viewport _view;
         private readonly Rid _viewRid;
@@ -153,11 +310,12 @@ internal static class PowerCardFaces
             body.TreeExiting += Close;
             body.VisibilityChanged += Invalidate;
             body.ScriptChanged += Close;
-            body.ChildOrderChanged += Invalidate;
+            body.ChildOrderChanged += Reordered;
             Watch(group);
             Watch(portrait);
             Watch(frame);
-            RS.FramePreDraw += Draw;
+            _page = Page.Join(this, parents);
+            if (_page == null) RS.FramePreDraw += Draw;
         }
 
         private void Watch(CanvasItem item)
@@ -176,7 +334,13 @@ internal static class PowerCardFaces
             item.VisibilityChanged -= Invalidate;
         }
 
-        private void Invalidate()
+        private void Reordered()
+        {
+            _covers = default;
+            Invalidate();
+        }
+
+        internal void Invalidate()
         {
             _stable = false;
             Release();
@@ -197,13 +361,14 @@ internal static class PowerCardFaces
             if (_shader != null) _shader.Changed -= Changed;
         }
 
-        private void Close()
+        internal void Close()
         {
-            RS.FramePreDraw -= Draw;
+            if (_page == null) RS.FramePreDraw -= Draw;
+            else _page.Leave(this);
             _body.TreeExiting -= Close;
             _body.VisibilityChanged -= Invalidate;
             _body.ScriptChanged -= Close;
-            _body.ChildOrderChanged -= Invalidate;
+            _body.ChildOrderChanged -= Reordered;
             Unwatch(_group);
             Unwatch(_portrait);
             Unwatch(_frame);
@@ -239,7 +404,7 @@ internal static class PowerCardFaces
                 }
             }
             if (!_approved) return false;
-            var tint = new Vector3(Uniform(material, Names.H), Uniform(material, Names.S), Uniform(material, Names.V));
+            var tint = _page?.FrameTint(material) ?? Tint(material);
             if (!tint.IsFinite()) return false;
             if (_tint != tint)
             {
@@ -258,48 +423,57 @@ internal static class PowerCardFaces
             !item.FlipH && !item.FlipV && item.StretchMode == TextureRect.StretchModeEnum.KeepAspectCentered &&
             item.GetTransform() == new Transform2D(0, position);
 
+        private bool Uncovered()
+        {
+            // Older revisions include a fourth Ancient layer. A rarity glow can
+            // shift both indices, but not without ChildOrderChanged. Keep testing
+            // live visibility without querying the same children every draw.
+            if (_covers.First == null)
+            {
+                int start = _group.GetIndex(), count = _frame.GetIndex() - start - 1;
+                if (count is not (3 or 4) || _body.GetChild(start + 1) is not TextureRect first ||
+                    _body.GetChild(start + 2) is not TextureRect second || _body.GetChild(start + 3) is not TextureRect third) return false;
+                var fourth = count == 4 ? _body.GetChild(start + 4) as TextureRect : null;
+                if (count == 4 && fourth == null) return false;
+                _covers = (first, second, third, fourth);
+            }
+            return !_covers.First.Visible && !_covers.Second.Visible && !_covers.Third.Visible && _covers.Fourth?.Visible != true;
+        }
+
         private bool Eligible()
         {
-            if (!_portrait.IsVisibleInTree() || !_frame.IsVisibleInTree() || _ancient.Visible || _group.Material != null ||
-                _portrait.Material != null ||
-                _view.GuiSnapControlsToPixels || _view.Snap2DTransformsToPixel || _view.Snap2DVerticesToPixel ||
-                _view.UseHdr2D || _view.Msaa2D != Viewport.Msaa.Disabled ||
-                _view.CanvasItemDefaultTextureFilter != Viewport.DefaultCanvasItemTextureFilter.Linear ||
-                _view.CanvasItemDefaultTextureRepeat != Viewport.DefaultCanvasItemTextureRepeat.Disabled ||
+            // These local properties can change without a notification (a hover,
+            // reassigned model, custom draw or material). Never memoize them by page.
+            if (_ancient.Visible || _group.Material != null || _portrait.Material != null ||
+                (_page == null && !PlainView(_view)) ||
                 !Plain(_group) || _group.GetTransform() != Transform2D.Identity ||
                 !Still(_portrait, new Vector2(-125, -168)) || !Still(_frame, new Vector2(-150, -211)) ||
                 _portrait.Size != new Vector2(250, 190) || _frame.Size != new Vector2(300, 422)) return false;
-            int start = _group.GetIndex(), end = _frame.GetIndex();
-            if (end - start is not (4 or 5)) return false;
-            // Older revisions include a fourth Ancient layer. Glow effects
-            // inserted ahead of Highlight move both indices together.
-            for (int i = start + 1; i < end; i++)
-                if (_body.GetChild(i) is not TextureRect { Visible: false }) return false;
+            if (!Uncovered()) return false;
             foreach (var parent in _parents)
-                if (parent.Modulate != Colors.White || parent.YSortEnabled || parent.TextureFilter != CanvasItem.TextureFilterEnum.ParentNode ||
-                    parent.TextureRepeat != CanvasItem.TextureRepeatEnum.ParentNode) return false;
+                if (!PlainParent(parent) || (_page != null && (parent.TopLevel || parent.HasConnections(CanvasItem.SignalName.Draw)))) return false;
             return Approved();
         }
 
         private void Draw()
         {
-            if (!_body.IsVisibleInTree() || !_portrait.Visible || !_frame.Visible || _holder.Scale != new Vector2(0.8f, 0.8f))
+            if (!_body.IsVisibleInTree()) { Invalidate(); return; }
+            if (!BeginFrame()) { Close(); return; }
+            var native = (Vector2I)(_view.GetVisibleRect().Size * _view.GetStretchTransform().Scale.Abs()).Round();
+            var size = PowerSavingScenery.EffectiveSize(_viewRid, native);
+            if (native.X < 2 || native.Y < 2 || size.X < 2 || size.Y < 2) { Invalidate(); return; }
+            Draw(_body.GetViewportTransform(), native, size);
+        }
+
+        internal void Draw(Transform2D canvas, Vector2I native, Vector2I size)
+        {
+            if (!_target.IsValid && (Targets >= 24 || _submitted >= 2 && _stable)) return;
+            if (!_portrait.IsVisibleInTree() || !_frame.IsVisibleInTree() || _holder.Scale != new Vector2(0.8f, 0.8f))
             {
                 Invalidate();
                 return;
             }
-            var frame = Engine.GetProcessFrames();
-            if (frame != _submissionFrame)
-            {
-                _submissionFrame = frame;
-                _submitted = 0;
-                _modded = ModManager.IsRunningModded();
-            }
-            if (_modded) { Close(); return; }
-            var native = (Vector2I)(_view.GetVisibleRect().Size * _view.GetStretchTransform().Scale.Abs()).Round();
-            var size = PowerSavingScenery.EffectiveSize(_viewRid, native);
-            if (native.X < 2 || native.Y < 2 || size.X < 2 || size.Y < 2) { Invalidate(); return; }
-            var projection = _body.GetViewportTransform() * _body.GetGlobalTransform();
+            var projection = canvas * _body.GetGlobalTransform();
             if (native != size) projection = projection.Scaled((Vector2)size / native);
             if (_projection != projection)
             {

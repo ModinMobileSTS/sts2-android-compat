@@ -20,6 +20,7 @@ public static class AndroidAudioLifecyclePatches
         public bool Focused = true;
         public bool WindowFocused = true;
         public bool Muted;
+        public bool MuteSubmitted;
     }
 
     public static void Apply(Harmony harmony)
@@ -57,6 +58,8 @@ public static class AndroidAudioLifecyclePatches
     {
         if (OS.GetName() != "Android")
             return true;
+        if (what == Node.NotificationApplicationResumed || what == Node.NotificationExitTree)
+            AndroidAudioCpuPatches.Resume();
         if (what != Node.NotificationApplicationPaused && what != Node.NotificationApplicationResumed
             && what != Node.NotificationApplicationFocusOut && what != Node.NotificationApplicationFocusIn
             && what != Node.NotificationWMWindowFocusOut && what != Node.NotificationWMWindowFocusIn)
@@ -103,12 +106,17 @@ public static class AndroidAudioLifecyclePatches
                     game.DebugAudio.SetMasterAudioVolume(0f);
                     // Studio volume writes are queued; submit before Android stops frame updates.
                     Engine.GetSingleton("FmodServer").Call("update");
+                    state.MuteSubmitted = true;
                     PatchHelper.Log("Android background audio: muted immediately.");
                 }
+                // A notification shade or a window-focus change alone is not suspension.
+                if (what == Node.NotificationApplicationPaused && state.MuteSubmitted && saves.PrefsSave?.MuteInBackground == true)
+                    AndroidAudioCpuPatches.Suspend();
             }
             else if (state.Muted)
             {
                 // Restore the latest user setting, including edits made while in the launcher.
+                state.MuteSubmitted = false;
                 float volume = saves.SettingsSave.VolumeMaster;
                 game.AudioManager.SetMasterVol(volume);
                 game.DebugAudio.SetMasterAudioVolume(volume);

@@ -22,6 +22,8 @@
     <Compile Include="../../STS2AndroidPortCompat/Patches/RitsuHookFilter.cs" Link="RitsuHookFilter.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatSpineVisibility.cs" Link="CombatSpineVisibility.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/HandAnimationSteps.cs" Link="HandAnimationSteps.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerTweenCpu.cs" Link="PowerTweenCpu.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/PowerTextCpu.cs" Link="PowerTextCpu.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/EpochFilterPatches.cs" Link="EpochFilterPatches.cs" />
     <Reference Include="0Harmony" Condition="Exists('$(HarmonyReferenceDir)/0Harmony.dll')">
       <HintPath>$(HarmonyReferenceDir)/0Harmony.dll</HintPath>

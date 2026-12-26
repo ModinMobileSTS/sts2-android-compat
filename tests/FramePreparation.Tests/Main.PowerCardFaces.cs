@@ -4,12 +4,22 @@ using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using STS2Mobile.Android;
 using STS2Mobile.Patches;
+
+namespace MegaCrit.Sts2.Core.Localization
+{
+    public sealed class LocManager
+    {
+        public static LocManager Instance { get; } = new();
+        public string Language { get; set; } = "eng";
+    }
+}
 
 namespace MegaCrit.Sts2.Core.Nodes.Cards.Holders
 {
@@ -18,6 +28,8 @@ namespace MegaCrit.Sts2.Core.Nodes.Cards.Holders
 
 namespace MegaCrit.Sts2.Core.Nodes.Cards
 {
+    public partial class NCardGrid : Control { }
+
     public partial class NCard
     {
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -179,11 +191,63 @@ public partial class Main
             await CheckChange("pooled re-entry into clipped grid");
             scroll.RemoveChild(holder);
             Require(PowerCardFaces.Targets == 0 && frame.Visible && group.Visible, "Card exit did not release its cache.");
-            GD.Print($"PASS: real grid card layers, saving={ExpectPowerSaving}, PCK={HasPowerPack}, objects={live}->{steady}, tint, art, texts, hover, resize and reuse.");
+            view.RemoveChild(scroll);
+            var grid = new NCardGrid { Size = view.Size, SceneFilePath = "res://scenes/cards/card_grid.tscn" };
+            view.AddChild(grid);
+            scroll.Name = "ScrollContainer";
+            grid.AddChild(scroll);
+            scroll.Owner = grid;
+            Attach(scroll);
+            var peer = AddPeer(scroll);
+            await CheckPage("initial page");
+            material.SetShaderParameter("v", 0.7f);
+            await CheckPage("shared frame tint");
+            scroll.Position += new Vector2(0, -18.5f);
+            await CheckPage("scroll");
+            scroll.MoveChild(holder, 1);
+            await CheckPage("reorder");
+            var cover = body.GetNode<TextureRect>("Lock");
+            cover.Show();
+            await RenderWarmupFrame();
+            Require(PowerCardFaces.Targets == (ExpectPowerSaving ? 1 : 0), "Visible cover was hidden by a static face.");
+            cover.Hide();
+            await Settle();
+            int coverIndex = cover.GetIndex();
+            body.MoveChild(cover, 0);
+            await Settle();
+            Require(PowerCardFaces.Targets == (ExpectPowerSaving ? 1 : 0), "Invalid layer order reused an old face.");
+            body.MoveChild(cover, coverIndex);
+            await Settle();
+            Require(PowerCardFaces.Targets == (ExpectPowerSaving ? 2 : 0), "Restored layers did not retire the invalid order.");
+            scroll.Theme = new Theme();
+            await CheckPage("theme");
+            LocManager.Instance.Language = "zhs";
+            await CheckPage("locale");
+            int observed = 0;
+            void ObserveDraw() => observed++;
+            scroll.Draw += ObserveDraw;
+            scroll.QueueRedraw();
+            await Settle();
+            Require(observed > 0 && PowerCardFaces.Targets == 0, "External grid draw observer reused the page.");
+            scroll.Draw -= ObserveDraw;
+            await CheckPage("observer detached");
+            peer.Scale = Vector2.One;
+            await RenderWarmupFrame();
+            Require(PowerCardFaces.Targets == (ExpectPowerSaving ? 1 : 0), "Hover did not isolate the enlarged card.");
+            scroll.RemoveChild(holder);
+            Require(PowerCardFaces.Targets == 0, "Pooled card retained a page target.");
+            peer.Scale = holder.Scale;
+            Attach(scroll);
+            await CheckPage("pooled card re-entry");
+            ModManager.Modded = true;
+            await RenderWarmupFrame();
+            Require(PowerCardFaces.Targets == 0, "Late MOD left a cached card visible.");
+            GD.Print($"PASS: real grid card layers, saving={ExpectPowerSaving}, PCK={HasPowerPack}, objects={live}->{steady}, shared grid, tint, art, texts, hover, resize and reuse.");
         }
         finally
         {
             ModManager.Modded = false;
+            LocManager.Instance.Language = "eng";
             holder.Free();
             view.Free();
             AndroidSettingsBridge.Enabled = enabled;
@@ -193,8 +257,35 @@ public partial class Main
         T Add<T>(Node parent, T node) where T : Node
         {
             parent.AddChild(node);
-            node.Owner = card;
+            node.Owner = parent is NCard ? parent : parent.Owner;
             return node;
+        }
+        NGridCardHolder AddPeer(Control scroll)
+        {
+            var peer = new NGridCardHolder { SceneFilePath = holder.SceneFilePath, Scale = holder.Scale,
+                Position = holder.Position + new Vector2(165, 0) };
+            var other = new NCard { SceneFilePath = card.SceneFilePath };
+            peer.AddChild(other);
+            var container = Add(other, new Control { Name = "CardContainer" });
+            var canvas = Add(container, new CanvasGroup { Name = "PortraitCanvasGroup", FitMargin = 1, ClearMargin = 1 });
+            Add(canvas, new TextureRect { Name = "Portrait", Position = portrait.Position, Size = portrait.Size,
+                ExpandMode = portrait.ExpandMode, StretchMode = portrait.StretchMode, Texture = portrait.Texture });
+            Add(canvas, new TextureRect { Name = "AncientPortrait", Visible = false });
+            foreach (string name in new[] { "AncientBorder", "AncientTextBg", "Lock" }) Add(container, new TextureRect { Name = name, Visible = false });
+            Add(container, new TextureRect { Name = "Frame", Position = frame.Position, Size = frame.Size,
+                ExpandMode = frame.ExpandMode, StretchMode = frame.StretchMode, Texture = frame.Texture, Material = material });
+            scroll.AddChild(peer);
+            if (!HasPowerPack) PowerCardFaces.Observe(other);
+            return peer;
+        }
+        async Task CheckPage(string reason)
+        {
+            await RenderWarmupFrame();
+            Require(PowerCardFaces.Targets == 0, "Stale page after " + reason);
+            using var first = view.GetTexture().GetImage();
+            await Settle();
+            Require(PowerCardFaces.Targets == (ExpectPowerSaving ? 2 : 0), "Page not rebuilt after " + reason);
+            Compare(first);
         }
         void Attach(Node parent = null)
         {

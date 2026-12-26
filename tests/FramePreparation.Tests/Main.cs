@@ -15,6 +15,7 @@ public partial class Main : Node
         try
         {
             CheckOriginalContracts();
+            CheckPowerOptimizationPolicy();
             var harmony = new Harmony("sts2.frame-preparation.native-tests");
             // Exercise mobile gating while keeping node/material/rendering operations native.
             harmony.Patch(AccessTools.Method(typeof(OS), nameof(OS.GetName)), prefix: new HarmonyMethod(typeof(Main), nameof(MobilePlatform)));
@@ -72,11 +73,16 @@ public partial class Main : Node
     private async Task CheckPowerRendering(Harmony harmony, NGame game)
     {
         await CheckPowerPrograms(game);
+        CheckPowerShaderWarmupCpu();
         await CheckPowerCardIntent(game);
         await CheckPowerMapDrawings(harmony, game);
         await CheckPowerWorldLayers(harmony, game);
         await CheckPowerCardFaces(harmony, game);
         await CheckPowerUnderlay(harmony, game);
+        CheckPowerHandCpu(game);
+        await CheckPowerTweenCpu(game);
+        CheckPowerIntentCpu(harmony);
+        await CheckPowerMapPathCpu(game);
     }
 
     private static string _testPlatform = "Android";

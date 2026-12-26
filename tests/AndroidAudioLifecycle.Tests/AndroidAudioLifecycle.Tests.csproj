@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../STS2AndroidPortCompat/Patches/AndroidAudioLifecyclePatches.cs" Link="AndroidAudioLifecyclePatches.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/AndroidAudioCpuPatches.cs" Link="AndroidAudioCpuPatches.cs" />
     <Reference Include="0Harmony"><HintPath>$(HarmonyReferenceDir)/0Harmony.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="MonoMod.Core" Condition="Exists('$(HarmonyReferenceDir)/MonoMod.Core.dll')"><HintPath>$(HarmonyReferenceDir)/MonoMod.Core.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="MonoMod.Utils" Condition="Exists('$(HarmonyReferenceDir)/MonoMod.Utils.dll')"><HintPath>$(HarmonyReferenceDir)/MonoMod.Utils.dll</HintPath><Private>true</Private></Reference>

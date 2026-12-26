@@ -9,6 +9,14 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Vfx.Utilities;
 using STS2Mobile.Patches;
 
+namespace MegaCrit.Sts2.Core.Commands
+{
+    public static class VfxCmd
+    {
+        public static void PlayVfx(Node container, Node effect) => container.AddChild(effect);
+    }
+}
+
 namespace MegaCrit.Sts2.Core.Nodes.Rooms
 {
     public partial class NTreasureRoom : Control
@@ -23,7 +31,7 @@ namespace MegaCrit.Sts2.Core.Nodes.Vfx.Utilities
     public partial class NVfxParticleSystem : Node2D
     {
         public Material ProcessAtReady;
-        public override void _Ready() => ProcessAtReady = GetChild<GpuParticles2D>(0).ProcessMaterial;
+        public override void _Ready() => ProcessAtReady = (GetNodeOrNull<GpuParticles2D>("rock") ?? GetChild<GpuParticles2D>(0)).ProcessMaterial;
     }
 }
 
@@ -43,6 +51,7 @@ public partial class Main
         Require(scan != null && live != null && scan != live, "Expected separate private and live floor shader resources.");
         // The test assembly is deliberately not a supported game MVID.
         AccessTools.Field(typeof(FloorParticlePatches), "_harmony").SetValue(null, harmony);
+        AccessTools.Field(typeof(FloorParticlePatches), "_approvedBuild").SetValue(null, true);
         AccessTools.Method(typeof(FloorParticlePatches), "Install").Invoke(null, null);
         Shader shared = null;
         int count = 0;
@@ -94,11 +103,71 @@ public partial class Main
                     CheckRejectedFloorMaterials(material);
                 }
                 root.Free();
+                if (effect == "rock_shatter") CheckFloorCopies(game, scene, material);
                 count++;
             }
         }
         Require(count == 9, $"Expected nine original floor emitters, found {count}.");
         GD.Print("PASS: nine original floor emitters, one three-sampler program, isolated pre-emission copies and unsupported material exclusions.");
+    }
+
+    private static void CheckFloorCopies(NGame game, string scene, ShaderMaterial original)
+    {
+        var room = NCombatRoom.Instance = new NCombatRoom();
+        game.AddChild(room);
+        NVfxParticleSystem Play()
+        {
+            var root = new NVfxParticleSystem { SceneFilePath = scene };
+            foreach (string name in new[] { "smoke", "spark", "rock" })
+            {
+                var particle = new GpuParticles2D { Name = name, Emitting = false, OneShot = true };
+                if (name == "rock") particle.ProcessMaterial = original;
+                root.AddChild(particle);
+                particle.Owner = root;
+            }
+            MegaCrit.Sts2.Core.Commands.VfxCmd.PlayVfx(room, root);
+            return root;
+        }
+        ShaderMaterial Hit()
+        {
+            var root = Play();
+            var material = (ShaderMaterial)root.ProcessAtReady;
+            root.Free();
+            return material;
+        }
+        try
+        {
+            var first = Play();
+            var initial = (ShaderMaterial)first.ProcessAtReady;
+            Require(initial != original && Hit() != initial, "Concurrent floor impacts shared a process material.");
+            room.RemoveChild(first);
+            Require(Hit() != initial, "Detaching an impact must not release its material.");
+            first.Free();
+            var next = Hit();
+            Require((next == initial) == ExpectPowerSaving, "Completed floor material reuse did not follow power saving.");
+            next.SetShaderParameter("color_value", Colors.Magenta);
+            var restored = Hit();
+            using var tint = restored.GetShaderParameter("color_value");
+            Require(restored != next && tint.AsColor() != Colors.Magenta, "A prior hit leaked its tint.");
+            using var texture = new CurveTexture { Curve = new Curve() };
+            original.SetShaderParameter("scale_curve", texture);
+            var changed = Hit();
+            using var actual = changed.GetShaderParameter("scale_curve");
+            Require(changed != restored && actual.AsGodotObject() == texture, "A changed curve was silently ignored.");
+            MegaCrit.Sts2.Core.Modding.ModManager.Modded = true;
+            try { Require(Hit() != changed, "A modded game must not lease a floor material."); }
+            finally { MegaCrit.Sts2.Core.Modding.ModManager.Modded = false; }
+            var foreign = new Harmony("frame-tests.foreign-floor-factory");
+            var factory = AccessTools.DeclaredMethod(typeof(MegaCrit.Sts2.Core.Commands.VfxCmd), "PlayVfx");
+            foreign.Patch(factory, prefix: new HarmonyMethod(typeof(Main), nameof(ForeignReady)));
+            try { Require(Hit() != changed, "A foreign VFX factory must opt out."); }
+            finally { foreign.Unpatch(factory, HarmonyPatchType.All, foreign.Id); }
+            room.Free();
+            room = NCombatRoom.Instance = new NCombatRoom();
+            game.AddChild(room);
+            Require(Hit() != changed, "Floor impact copies crossed a room boundary.");
+        }
+        finally { room.Free(); NCombatRoom.Instance = null; }
     }
 
     private static ShaderMaterial FloorMaterial(Shader shader, string path, string block)

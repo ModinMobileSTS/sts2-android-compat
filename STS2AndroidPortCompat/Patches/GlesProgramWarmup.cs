@@ -136,7 +136,8 @@ internal sealed class GlesProgramWarmup
             int total = paths.Count;
             string scope = _scope.Select(paths);
             PatchHelper.Log($"GLES startup scope: required={paths.Count} external={total - paths.Count} elapsed_ms={Time.GetTicksMsec() - start}");
-            string fingerprint = Fingerprint(gpu, contentContext, scope);
+            using var combat = _scoped && engine.HasMethod(_owner) ? PowerShaderWarmupCpu.Select(engine) : null;
+            string fingerprint = Fingerprint(gpu, contentContext, combat == null ? scope : scope + ":combat-v1");
             if (_scoped && PreloadPolicy.LearningEnabled && fingerprint != null)
             {
                 _drain = "_sts2_gles_drain_misses";
@@ -152,7 +153,7 @@ internal sealed class GlesProgramWarmup
             screen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在准备着色器...", "Preparing shaders..."),
                 AndroidStartupLoadingScreen.Localize("正在扫描场景、材质和着色器", "Scanning scenes, materials and shaders"), 0f);
             var pass = new GlesProgramWarmup();
-            await pass.RunAsync("startup", paths, screen, true);
+            await pass.RunAsync("startup", paths, screen, true, combat: combat);
             bool recorded = pass._failed == 0 && fingerprint != null &&
                 await Task.Run(() => GlesWarmupRecord.Publish(root, fingerprint, pass._files));
             PatchHelper.Log($"GLES precompile done: persisted={recorded} elapsed_ms={Time.GetTicksMsec() - start} {Stats()}");
@@ -292,7 +293,7 @@ internal sealed class GlesProgramWarmup
         _engine == null ? Task.CompletedTask : new GlesProgramWarmup().RunAsync("targeted", paths, null, false, limit, active);
 
     private async Task RunAsync(string phase, IReadOnlyCollection<string> paths, AndroidStartupLoadingScreen screen, bool startup,
-        ulong limit = ulong.MaxValue, Func<bool> active = null)
+        ulong limit = ulong.MaxValue, Func<bool> active = null, StringName combat = null)
     {
         bool Expired() => active != null && (Time.GetTicksUsec() >= limit || !active());
         if (Expired()) return;
@@ -334,6 +335,7 @@ internal sealed class GlesProgramWarmup
                 {
                     using var materials = source.AsGodotArray();
                     bool needsFlush = false;
+                    bool checkCombat = combat != null && path is PowerShaderWarmupCpu.Card or PowerShaderWarmupCpu.Bar;
                     for (int i = 0; i < materials.Count; i += 2)
                     {
                         if (Expired()) return;
@@ -358,6 +360,20 @@ internal sealed class GlesProgramWarmup
                         {
                             needsFlush |= resource is CanvasItemMaterial;
                             Visit(resource, uses);
+                            if (checkCombat && resource is ShaderMaterial anchor)
+                            {
+                                if (Time.GetTicksUsec() >= deadline) await Yield();
+                                if (PowerShaderWarmupCpu.Match(path, anchor, InputOwner))
+                                {
+                                    checkCombat = false;
+                                    using var trace = FrameTrace.Measure("gles.prepare", path);
+                                    using var prepared = _engine.Call(combat, anchor.Shader.GetRid(), path == PowerShaderWarmupCpu.Bar);
+                                    string file = prepared.AsString();
+                                    bool accepted = !string.IsNullOrEmpty(file);
+                                    if (accepted) _files.Add(file);
+                                    PatchHelper.Log($"GLES combat program: prepared={accepted} {path}");
+                                }
+                            }
                         }
                         if (i + 2 < materials.Count && Time.GetTicksUsec() >= deadline && !Expired()) await Yield();
                     }

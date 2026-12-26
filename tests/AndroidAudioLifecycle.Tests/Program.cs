@@ -64,6 +64,7 @@ internal static class Program
         handler._Notification(Node.NotificationApplicationResumed);
         Gain(0.6f, "initialized output restores normally");
 
+        CheckBackgroundMusic();
         handler = Reset();
         OS.Platform = "Windows";
         handler._Notification(Node.NotificationWMWindowFocusOut);
@@ -71,9 +72,57 @@ internal static class Program
         Console.WriteLine("PASS: immediate silence, notification ordering, preference changes, zero volume, startup and platform isolation.");
     }
 
+    private static void CheckBackgroundMusic()
+    {
+        var handler = Reset();
+        var music = Engine.Audio.Music;
+        handler._Notification(Node.NotificationApplicationPaused);
+        if (music.Paused) throw new Exception("disabled optimization paused music");
+        handler._Notification(Node.NotificationApplicationResumed);
+        PowerOptimizationPolicy.StockOnly = true;
+        handler._Notification(Node.NotificationApplicationFocusOut);
+        if (music.Paused) throw new Exception("focus loss alone paused music");
+        handler._Notification(Node.NotificationApplicationPaused);
+        handler._Notification(Node.NotificationApplicationPaused);
+        if (!music.Paused) throw new Exception("background pause not submitted before frame suspension");
+        PowerOptimizationPolicy.StockOnly = false;
+        handler._Notification(Node.NotificationApplicationResumed);
+        if (music.Paused) throw new Exception("policy change orphaned our pause");
+        Gain(0f, "resume before focus must not unmute");
+        handler._Notification(Node.NotificationApplicationFocusIn);
+        Gain(0.6f, "foreground volume after music suspension");
+
+        PowerOptimizationPolicy.StockOnly = true;
+        void Preserve(string reason, bool expected = false)
+        {
+            handler._Notification(Node.NotificationApplicationPaused);
+            if (music.Paused != expected) throw new Exception("changed playback on pause: " + reason);
+            handler._Notification(Node.NotificationApplicationResumed);
+            if (music.Paused != expected) throw new Exception("changed playback on resume: " + reason);
+        }
+        SaveManager.Instance.PrefsSave.MuteInBackground = false;
+        Preserve("user allows background audio");
+        SaveManager.Instance.PrefsSave.MuteInBackground = true;
+        MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress = true;
+        Preserve("active combat");
+        MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress = false;
+        Engine.Audio.Route.Types = new[] { 2, 8 };
+        Preserve("Bluetooth output");
+        Engine.Audio.Route.Types = Array.Empty<int>();
+        Preserve("device list unavailable");
+        Engine.Audio.Route.Types = new[] { 2 };
+        music.Path = "bus:/master/sfx";
+        Preserve("unexpected bus");
+        music.Path = "bus:/master/music";
+        music.PendingPause = music.Paused = true;
+        Preserve("pre-existing pause", true);
+    }
+
     private static NMuteInBackgroundHandler Reset()
     {
         OS.Platform = "Android";
+        Engine.Audio = new FmodServer();
+        PowerOptimizationPolicy.StockOnly = false;
         SaveManager.Instance = new SaveManager();
         NGame.Instance = new NGame();
         return new NMuteInBackgroundHandler();

@@ -18,9 +18,10 @@ internal static class HandAnimationSteps
     [ThreadStatic] private static bool _installing;
     private static MethodInfo[] _dependencies;
     private static Func<Node, SceneTree> _getTree;
+    private static PowerTweenCpu _frames;
     private static bool _disabled;
 
-    internal static bool TryInstall(Harmony harmony)
+    internal static bool TryInstall(Harmony harmony, Func<bool> stockPower = null)
     {
         var holder = typeof(NHandCardHolder);
         // 0.103 already awaits ProcessFrame directly. There is no helper task to remove.
@@ -45,6 +46,7 @@ internal static class HandAnimationSteps
                 Blocked(AccessTools.DeclaredMethod(holder, "SetTarget" + target))) return false;
             moves.Add(move);
         }
+        _frames = PowerTweenCpu.TryCreate(stockPower);
         try
         {
             _installing = true;
@@ -148,6 +150,13 @@ internal static class HandAnimationSteps
         if (token.IsCancellationRequested) return Task.CompletedTask;
         var tree = _getTree(node);
         if (tree == null) return token.CancelAsync();
+        if (_frames?.Reserve(node, tree) is { } frame)
+        {
+            // The normal state-1 resume still owns token, tree and hitbox checks.
+            state = 1;
+            builder.AwaitOnCompleted(ref frame, ref machine);
+            return null;
+        }
 
         // ProcessFrame carries no arguments; the stock GetResult only returns
         // the discarded array. The signal connection itself roots the awaiter.

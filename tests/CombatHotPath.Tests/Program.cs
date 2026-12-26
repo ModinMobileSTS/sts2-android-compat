@@ -20,7 +20,7 @@ using STS2Mobile.Patches;
 
 namespace CombatHotPathTests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int Main(string[] args)
     {
@@ -47,6 +47,7 @@ internal static class Program
 #endif
         CombatQueriesTest.Run();
         if (args is ["--queries-only"]) return 0;
+        CheckPowerTextCpu(sts2);
         CheckGlesWarmupRecord();
         CheckShaderLearning();
         var harmony = new Harmony("sts2.pool-signal.strategy-test");

@@ -138,7 +138,11 @@ Current implementation (`STS2AndroidPortCompat`):
   deferred replacement. Cell-fade parameters and time continue to reach the same
   copy, including when compatibility is enabled after cells were already revealed.
   Native pixel regression coverage is in `tests/FramePreparation.Tests`.
-- The separate experimental power saving switch defaults to on when absent.
+- **Power optimization** uses the existing `android_power_saving_mode` setting and defaults to on when absent.
+  With a matching engine, it also reduces repeated CPU work in text, cards,
+  drawing, animations, resource reads and audio. Dynamic effects and game logic
+  keep their timing; unrecognized and modded inputs use the original paths
+  where a fast path requires stock content.
   The launch snapshot respects a saved opt-out. It reduces background particles, fog, lights, selected impact
   sparks and screen distortion without changing the frame cap or viewport.
   The pack matches stock shader bodies and their included helpers across game

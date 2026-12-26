@@ -153,7 +153,7 @@ public static class LifecycleAndPerformancePatches
             }
             try
             {
-                if (HandAnimationSteps.TryInstall(harmony))
+                if (HandAnimationSteps.TryInstall(harmony, static () => PowerOptimizationPolicy.StockOnly))
                     PatchHelper.Log("Hand animation frame waits inlined.");
             }
             catch (Exception error)
@@ -198,6 +198,18 @@ public static class LifecycleAndPerformancePatches
                 Install(HandBatchPatches.Install);
                 Install(CombatSpineVisibility.Install);
 #endif
+            }
+
+            // Wait until the game has registered its mods and the original hand
+            // animation helpers have been checked for third-party patches.
+            if (OS.GetName() == "Android" && PowerOptimizationPolicy.StockOnly)
+            {
+                Install(PowerHandCpu.Apply);
+#if STS2_TARGET_1130
+                Install(PowerIntentCpu.Apply);
+                Install(PowerMapPathCpu.Apply);
+#endif
+                Install(static _ => PowerTextCpu.Enable());
             }
 
             void Install(Action<Harmony> install)

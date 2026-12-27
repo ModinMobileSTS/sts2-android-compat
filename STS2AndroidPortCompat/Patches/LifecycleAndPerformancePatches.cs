@@ -204,6 +204,7 @@ public static class LifecycleAndPerformancePatches
             // animation helpers have been checked for third-party patches.
             if (OS.GetName() == "Android" && PowerOptimizationPolicy.StockOnly)
             {
+                Install(PowerAudioCpu.Apply);
                 Install(PowerHandCpu.Apply);
 #if STS2_TARGET_1130
                 Install(PowerIntentCpu.Apply);

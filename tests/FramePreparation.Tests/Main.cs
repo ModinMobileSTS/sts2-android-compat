@@ -73,6 +73,7 @@ public partial class Main : Node
     private async Task CheckPowerRendering(Harmony harmony, NGame game)
     {
         await CheckPowerPrograms(game);
+        await CheckPowerAudio(harmony, game);
         CheckPowerShaderWarmupCpu();
         await CheckPowerCardIntent(game);
         await CheckPowerMapDrawings(harmony, game);

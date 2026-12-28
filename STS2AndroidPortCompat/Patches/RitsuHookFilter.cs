@@ -32,17 +32,37 @@ internal static class RitsuHookFilter
             var owner = patch.PatchMethod.DeclaringType;
             if (owner?.FullName != "STS2RitsuLib.Performance.Patches.HookListenerIndexPatches+IterateHookListenersCardsPatch") continue;
             var runtime = owner.Assembly;
-            if (!Supported(runtime.GetName()) || runtime.GetType("STS2RitsuLib.RitsuLibFramework")?
+            var identity = runtime.GetName();
+            if (!Supported(identity))
+            {
+                PatchHelper.Log($"Skipping RitsuLib listener filter: unsupported runtime {identity.Name} {identity.Version}.");
+                return;
+            }
+            if (runtime.GetType("STS2RitsuLib.RitsuLibFramework")?
                     .GetProperty("IsActive", BindingFlags.Static | BindingFlags.Public)?.GetValue(null) is not true) return;
-            bool installed = TryInstall(harmony, runtime.GetType("STS2RitsuLib.Performance.ModelHookIndex"));
-            PatchHelper.Log(installed ? "RitsuLib static listener filter fallback enabled." :
-                "Skipping RitsuLib listener filter: incompatible or patched index.");
+            if (!TryInstall(harmony, runtime.GetType("STS2RitsuLib.Performance.ModelHookIndex")))
+            {
+                PatchHelper.Log($"Skipping RitsuLib listener filter: incompatible or patched index ({identity.Version}).");
+                return;
+            }
+
+            // Report the initial blocker once, not on every pile query. Never log under DetourGate.
+            var guard = _guard;
+            int count;
+            Assembly pending;
+            lock (guard.Gate)
+            {
+                count = guard.Pending.Count;
+                pending = count == 1 ? guard.Pending.First() : null;
+            }
+            PatchHelper.Log($"RitsuLib static listener filter fallback enabled. runtime={identity.Version} pending_at_install={count}" +
+                (pending == null ? "" : $" assembly={pending.GetName().Name} dynamic={pending.IsDynamic}"));
             return;
         }
     }
 
     internal static bool Supported(AssemblyName name) => name.Name == "STS2-RitsuLib.Runtime" &&
-        name.Version is { Major: 0, Minor: 6, Build: >= 17 and <= 24 or 26, Revision: 0 };
+        name.Version is { Major: 0, Minor: 6, Build: >= 17 and <= 24 or 26 or 27, Revision: 0 };
 
     internal static bool TryInstall(Harmony harmony, Type index)
     {

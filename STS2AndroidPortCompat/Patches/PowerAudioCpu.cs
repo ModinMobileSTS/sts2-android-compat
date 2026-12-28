@@ -9,12 +9,14 @@ using MegaCrit.Sts2.Core.TestSupport;
 namespace STS2Mobile.Patches;
 
 // Keep FmodManager's command, callback and bank pump at its original cadence.
-// Touch neither the stream/mixer configuration nor any playing event.
+// No changes to sampling, buffer sizes, voice thresholds or event timing.
 internal static class PowerAudioCpu
 {
     private const string Proxy = "res://src/gdscript/audio_manager_proxy.gd";
     private const string Bytecode = Proxy + "c";
     private const string Remap = Proxy + ".remap";
+    private const string Master = "res://banks/desktop/Master.bank";
+    private static readonly StringName Playback = "_sts2_audible_v1";
     private static readonly StringName Play = "try_play";
     private static readonly StringName SpeakerSignal = "android_silent_speaker";
     private static readonly Callable SpeakerCallback = Callable.From<int>(SpeakerChanged);
@@ -46,7 +48,11 @@ internal static class PowerAudioCpu
             ClassDB.ClassHasMethod("FmodBus", "get_mute") && ClassDB.ClassHasMethod("FmodBus", "set_mute") &&
             ClassDB.ClassHasMethod("FmodBus", "get_paused") && ClassDB.ClassHasMethod("FmodBus", "get_path") &&
             ClassDB.ClassHasMethod("FmodBus", "is_valid"))
+        {
             WatchSpeaker(Engine.GetSingleton("GodotMixerHost"));
+            if (_speaker != null && server.HasMethod(Playback) && KnownMaster())
+                _helper.Call("enable_playback").Dispose();
+        }
     }
 
     // The proxy is a compiled resource on desktop exports. Don't bypass a
@@ -55,6 +61,10 @@ internal static class PowerAudioCpu
         FileAccess.FileExists(Bytecode) && FileAccess.FileExists(Remap) &&
         FileAccess.GetSha256(Bytecode) == "4fc30d10a67bd68d1ba57bc4bf214218fb8b6375e2df60341b86f960f094f1bb" &&
         FileAccess.GetSha256(Remap) == "1c923c319eaf9fd5b4c72a4a85364214b915f11738f991d99ec1c269e2825e13";
+
+    internal static bool KnownMaster() => PowerSavingBackgrounds.IsStock(Master) && FileAccess.FileExists(Master) &&
+        FileAccess.GetSha256(Master) is "0afe1edff5da95d47baae598b26fb6fc54e650da3c9c4d77085b9ed020697b9a" or
+            "72c36be037f4e2ea329f0b8270b4d4bee2f2e43382427be6c8cb607ff130dfd5";
 
     internal static void Install(Harmony harmony, GodotObject server, Node proxy, Node2D listener)
     {
@@ -142,6 +152,15 @@ internal static class PowerAudioCpu
         var audio: Object
         var pinned := false
         var muted_bus: Object
+        var playback := false
+
+        func enable_playback():
+            playback = audio._sts2_audible_v1(true)
+
+        func release_playback():
+            if playback and is_instance_valid(audio):
+                audio._sts2_audible_v1(false)
+            playback = false
 
         func attach_audio(server: Object, proxy: Node) -> bool:
             audio = server
@@ -188,12 +207,15 @@ internal static class PowerAudioCpu
             print("Android mixer: silent speaker, master bus mute requested.")
 
         func _notification(what):
+            if what == NOTIFICATION_EXIT_TREE:
+                release_playback()
             if muted_bus != null and (what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT):
                 speaker_silent(false)
             if pinned and (what == NOTIFICATION_EXIT_TREE or (what == NOTIFICATION_TRANSFORM_CHANGED and global_transform != Transform2D.IDENTITY)):
                 unpin()
 
         func retire():
+            release_playback()
             speaker_silent(false)
             unpin()
             audio = null

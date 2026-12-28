@@ -49,6 +49,10 @@ public partial class Main
         var listener: Node
         signal android_silent_speaker(value)
         var watching := false
+        var direct := false
+        func _sts2_audible_v1(value):
+            direct = value
+            return direct
         var muted := false
         var mute_writes := 0
         var paused := false
@@ -92,6 +96,7 @@ public partial class Main
     private async Task CheckPowerAudio(Harmony harmony, NGame game)
     {
         if (HasPowerPack) Require(PowerAudioCpu.KnownProxy(), "Unexpected stock audio proxy bytecode or remap");
+        if (HasPowerPack) Require(PowerAudioCpu.KnownMaster(), "Unexpected original master bank");
         using var script = new GDScript { SourceCode = AudioSink };
         Require(script.Reload() == Error.Ok, "Audio sink failed to compile");
         var manager = NAudioManager.Instance = new NAudioManager();
@@ -197,18 +202,21 @@ public partial class Main
             sink.Set("locked", false);
             Attach();
             PowerAudioCpu.WatchSpeaker(sink);
+            listener.GetChild(0, true).Call("enable_playback").Dispose();
             Speaker(1);
+            Require(sink.Get("direct").AsBool(), "Silent-speaker mode detached normal playback");
             ModManager.Modded = true;
             manager.PlayOneShot(click, 1f);
-            Require(!Muted(), "Late MOD inherited the foreground mute");
+            Require(!Muted() && !sink.Get("direct").AsBool(), "Late MOD inherited the foreground mute or DSP state");
             Require(!Locked() && manager.Fallbacks == 3 && Count("starts") == 3, "Late MOD did not restore original dispatch and tracking");
             ModManager.Modded = false;
             Remove();
             Attach();
             PowerAudioCpu.WatchSpeaker(sink);
+            listener.GetChild(0, true).Call("enable_playback").Dispose();
             Speaker(1);
             proxy.Free();
-            Require(!Muted() && !Locked(), "Proxy teardown left a mixer mute or listener lock");
+            Require(!Muted() && !Locked() && !sink.Get("direct").AsBool(), "Proxy teardown left a mixer mute, DSP change or listener lock");
             GD.Print("PASS: mixer silence ownership, wake, lifecycle and late MOD release.");
             GD.Print("PASS: foreground FMOD gain, release, bank, listener ownership and MOD fallback.");
         }

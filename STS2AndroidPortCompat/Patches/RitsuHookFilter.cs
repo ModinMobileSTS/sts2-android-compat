@@ -29,20 +29,13 @@ internal static class RitsuHookFilter
         foreach (var patch in patches.Transpilers)
         {
             if (patch.owner != "com.ritsukage.sts2-RitsuLib.framework-core") continue;
-            var owner = patch.PatchMethod.DeclaringType;
-            if (owner?.FullName != "STS2RitsuLib.Performance.Patches.HookListenerIndexPatches+IterateHookListenersCardsPatch") continue;
-            var runtime = owner.Assembly;
-            var identity = runtime.GetName();
-            if (!Supported(identity))
-            {
-                PatchHelper.Log($"Skipping RitsuLib listener filter: unsupported runtime {identity.Name} {identity.Version}.");
-                return;
-            }
+            var runtime = patch.PatchMethod.Module.Assembly;
             if (runtime.GetType("STS2RitsuLib.RitsuLibFramework")?
-                    .GetProperty("IsActive", BindingFlags.Static | BindingFlags.Public)?.GetValue(null) is not true) return;
+                    .GetProperty("IsActive", BindingFlags.Static | BindingFlags.Public)?.GetValue(null) is not true) continue;
+            var version = runtime.GetName().Version;
             if (!TryInstall(harmony, runtime.GetType("STS2RitsuLib.Performance.ModelHookIndex")))
             {
-                PatchHelper.Log($"Skipping RitsuLib listener filter: incompatible or patched index ({identity.Version}).");
+                PatchHelper.Log($"Skipping RitsuLib listener filter: incompatible or patched index ({version}).");
                 return;
             }
 
@@ -55,20 +48,16 @@ internal static class RitsuHookFilter
                 count = guard.Pending.Count;
                 pending = count == 1 ? guard.Pending.First() : null;
             }
-            PatchHelper.Log($"RitsuLib static listener filter fallback enabled. runtime={identity.Version} pending_at_install={count}" +
+            PatchHelper.Log($"RitsuLib static listener filter fallback enabled. runtime={version} pending_at_install={count}" +
                 (pending == null ? "" : $" assembly={pending.GetName().Name} dynamic={pending.IsDynamic}"));
             return;
         }
     }
 
-    internal static bool Supported(AssemblyName name) => name.Name == "STS2-RitsuLib.Runtime" &&
-        name.Version is { Major: 0, Minor: 6, Build: >= 17 and <= 24 or 26 or 27, Revision: 0 };
-
     internal static bool TryInstall(Harmony harmony, Type index)
     {
         var filter = index?.GetMethod("CanFilterQuery", Static);
-        if (filter == null || filter.ReturnType != typeof(bool) || filter.ContainsGenericParameters ||
-            filter.GetParameters() is not [{ ParameterType: { IsValueType: true, Name: "HookQueryFilter" } }] ||
+        if (filter?.ReturnType != typeof(bool) || filter.ContainsGenericParameters ||
             Harmony.GetPatchInfo(filter)?.Owners.Count > 0) return false;
         var refresh = index.GetMethod("RefreshDynamicAssemblies", Static, Type.EmptyTypes);
         var scan = index.GetMethod("ScanAssemblyForCapabilities", Static, [typeof(Assembly)]);
@@ -78,7 +67,8 @@ internal static class RitsuHookFilter
         if (refresh?.ReturnType != typeof(void) || scan?.ReturnType != typeof(void) ||
             gate?.FieldType != typeof(Lock) || !gate.IsInitOnly || pending?.FieldType != typeof(HashSet<Assembly>) ||
             !pending.IsInitOnly || flag?.FieldType != typeof(int) || Harmony.GetPatchInfo(refresh) != null ||
-            Harmony.GetPatchInfo(scan) != null || !Recognized(PatchProcessor.GetOriginalInstructions(filter), refresh, flag)) return false;
+            Harmony.GetPatchInfo(scan) != null || !Recognized(PatchProcessor.GetOriginalInstructions(filter), refresh, flag) ||
+            !ScansDynamicOnly(refresh, scan)) return false;
 
         var guard = new Guard((Lock)gate.GetValue(null), (HashSet<Assembly>)pending.GetValue(null), refresh, scan);
         try
@@ -91,21 +81,59 @@ internal static class RitsuHookFilter
         finally { _installing = null; }
     }
 
-    // Require the original Volatile.Read(ref flag) != 0 -> return false branch
-    // after the refresh. Never infer the meaning of a bit from its name alone.
+    // Match the work we'd skip, not the release number. A refresh that also
+    // retries static failures or publishes other state must run even if blocked.
+    private static bool ScansDynamicOnly(MethodInfo refresh, MethodInfo scan)
+    {
+        var source = refresh.DeclaringType.GetField("_dynamicAssemblies", Static);
+        if (source?.FieldType != typeof(Assembly[])) return false;
+        bool loaded = false, scanned = false;
+        foreach (var op in PatchProcessor.GetOriginalInstructions(refresh))
+        {
+            if (op.operand is not MemberInfo member) continue;
+            if (op.LoadsField(source, true) || op.LoadsField(source)) loaded = true;
+            else if (loaded && op.Calls(scan)) scanned = true;
+            else if (member.DeclaringType != typeof(Volatile) || member.Name != nameof(Volatile.Read)) return false;
+        }
+        var getTypes = typeof(Assembly).GetMethod(nameof(Assembly.GetTypes), Type.EmptyTypes);
+        return scanned && PatchProcessor.GetOriginalInstructions(scan).Any(op => op.Calls(getTypes));
+    }
+
+    // The scan must precede the incomplete-index rejection. Other checks and
+    // callbacks between them are immaterial: none of them will be skipped.
     private static bool Recognized(List<CodeInstruction> code, MethodInfo refresh, FieldInfo flag)
     {
         int call = code.FindIndex(c => c.Calls(refresh));
-        int read = code.FindIndex(c => c.LoadsField(flag, true));
-        if (call < 0 || call != code.FindLastIndex(c => c.Calls(refresh)) || read <= call || read + 2 >= code.Count ||
-            !code[read + 1].Calls(typeof(Volatile).GetMethod(nameof(Volatile.Read), [typeof(int).MakeByRefType()])) ||
-            (code[read + 2].opcode != OpCodes.Brtrue_S && code[read + 2].opcode != OpCodes.Brtrue) ||
-            code[read + 2].operand is not Label reject) return false;
-        int target = code.FindIndex(c => c.labels.Contains(reject));
-        return target > read && target + 1 < code.Count && code[target].LoadsConstant(0) && code[target + 1].opcode == OpCodes.Ret;
+        int read = code.FindIndex(c => c.LoadsField(flag, true) || c.LoadsField(flag));
+        if (call < 0 || read <= call || call != code.FindLastIndex(c => c.Calls(refresh)) ||
+            code[call].blocks.Count != 0 || code[call + 1].blocks.Count != 0) return false;
+
+        int Next(int i)
+        {
+            while (i < code.Count && code[i].opcode == OpCodes.Nop) ++i;
+            return i;
+        }
+        int test = Next(read + 1);
+        if (code[read].LoadsField(flag, true))
+        {
+            if (test >= code.Count || !code[test].Calls(typeof(Volatile).GetMethod(nameof(Volatile.Read), [typeof(int).MakeByRefType()]))) return false;
+            test = Next(test + 1);
+        }
+        if (test >= code.Count) return false;
+        var branch = code[test];
+        int reject;
+        if (branch.opcode == OpCodes.Brtrue || branch.opcode == OpCodes.Brtrue_S)
+            reject = code.FindIndex(c => c.labels.Contains((Label)branch.operand));
+        else if (branch.opcode == OpCodes.Brfalse || branch.opcode == OpCodes.Brfalse_S)
+            reject = test + 1;
+        else return false;
+        if (reject <= read) return false;
+        reject = Next(reject);
+        int ret = Next(reject + 1);
+        return ret < code.Count && code[reject].LoadsConstant(0) && code[ret].opcode == OpCodes.Ret;
     }
 
-    private static IEnumerable<CodeInstruction> GuardRefresh(IEnumerable<CodeInstruction> instructions, MethodBase original)
+    private static IEnumerable<CodeInstruction> GuardRefresh(IEnumerable<CodeInstruction> instructions, MethodBase original, ILGenerator generator)
     {
         // A subsequent Harmony owner rebuilding this method gets the untouched body.
         if (!Equals(original, _installing)) return instructions;
@@ -114,11 +142,12 @@ internal static class RitsuHookFilter
         var refresh = index.GetMethod("RefreshDynamicAssemblies", Static, Type.EmptyTypes);
         int call = code.FindIndex(c => c.Calls(refresh));
         var flag = index.GetField("_hasUninspectedCapabilityAssembly", Static);
-        int read = code.FindIndex(c => c.LoadsField(flag, true));
+        var resume = generator.DefineLabel();
+        code[call + 1].labels.Add(resume);
         code.InsertRange(call, [
             new CodeInstruction(OpCodes.Ldsflda, flag).MoveLabelsFrom(code[call]),
             CodeInstruction.Call(typeof(RitsuHookFilter), nameof(AlreadyBlocked)),
-            new CodeInstruction(OpCodes.Brtrue, code[read + 2].operand)
+            new CodeInstruction(OpCodes.Brtrue, resume)
         ]);
         return code;
     }

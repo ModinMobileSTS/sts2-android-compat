@@ -190,9 +190,10 @@ Current implementation (`STS2AndroidPortCompat`):
   serializes settings, including an explicit `false`. A later launch must not
   silently re-enable compatibility because the PC serializer omitted this key.
   Consumer round-trip: `tests/AndroidSettingsMerge.Tests`.
-- With low-level optimizations on, RitsuLib 0.6.17–0.6.24, 0.6.26 and 0.6.27 avoid
-  rescanning dynamic assemblies when an incomplete static assembly already requires the full combat
-  listener list. Playability, costs and MOD callbacks are still evaluated live.
+- With low-level optimizations on, the RitsuLib combat fix recognizes the redundant
+  dynamic scan and the original rejection path, not a list of release numbers.
+  It skips the scan only when an incomplete static assembly already requires the
+  full listener list. Playability, costs and MOD callbacks are still evaluated live.
   For the recovery and patch-conflict regression, run `tests/CombatHotPath.Tests`
   in a fresh process with `--ritsu <variant/STS2-RitsuLib.Runtime.dll> <game-reference-dir>`
   using a trusted extracted release with its `shared/` directory intact.

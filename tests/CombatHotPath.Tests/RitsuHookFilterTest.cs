@@ -33,16 +33,105 @@ internal static class RitsuHookFilterTest
             return null;
         };
         var runtime = AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
-        var identity = runtime.GetName();
-        if (!RitsuHookFilter.Supported(identity)) throw new Exception($"Unexpected test assembly: {identity}");
-        identity.Version = new Version(99, 0, 0, 0);
-        if (RitsuHookFilter.Supported(identity)) throw new Exception("Unknown MOD release accepted");
+        CheckQueryChanges();
         var index = runtime.GetType("STS2RitsuLib.Performance.ModelHookIndex", true);
         var query = runtime.GetType("STS2RitsuLib.Performance.HookQueryFilter", true);
         var ctor = query.GetConstructors(AccessTools.all).Single(c => !c.IsStatic);
         var active = ctor.Invoke([Activator.CreateInstance(ctor.GetParameters()[0].ParameterType), null, false]);
         AccessTools.Method(typeof(RitsuHookFilterTest), nameof(Exercise)).MakeGenericMethod(query).Invoke(null, [index, active]);
         Console.WriteLine($"PASS: {runtime.GetName()} {Path.GetFileName(variant)} dynamic discovery, recovery, thread isolation and late MODs.");
+    }
+
+    private readonly record struct Query(bool Active);
+
+    // A new callback after the scan must still run, even when filtering is blocked.
+    private static class TrackedIndex
+    {
+        private static readonly Lock DetourGate = new();
+        private static readonly HashSet<Assembly> PartialLoadAssemblies = [typeof(Program).Assembly];
+        private static Assembly[] _dynamicAssemblies = [AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Tracked"), AssemblyBuilderAccess.Run)];
+        private static int _hasUninspectedCapabilityAssembly = 1;
+        internal static int Checked, Scanned;
+
+        internal static bool CanFilterQuery(Query query)
+        {
+            RefreshDynamicAssemblies();
+            ++Checked;
+            if (Volatile.Read(ref _hasUninspectedCapabilityAssembly) != 0 || !query.Active) return false;
+            return true;
+        }
+
+        private static void RefreshDynamicAssemblies()
+        {
+            foreach (var assembly in Volatile.Read(ref _dynamicAssemblies)) ScanAssemblyForCapabilities(assembly);
+        }
+
+        private static void ScanAssemblyForCapabilities(Assembly assembly)
+        {
+            ++Scanned;
+            _ = assembly.GetTypes();
+        }
+
+        internal static void Recover()
+        {
+            lock (DetourGate)
+            {
+                PartialLoadAssemblies.Clear();
+                Volatile.Write(ref _hasUninspectedCapabilityAssembly, 0);
+            }
+        }
+    }
+
+    // A changed refresh that can resolve pending static assemblies must run.
+    private static class RecoveringIndex
+    {
+        private static readonly Lock DetourGate = new();
+        private static readonly HashSet<Assembly> PartialLoadAssemblies = [typeof(Program).Assembly];
+        private static Assembly[] _dynamicAssemblies = [];
+        private static int _hasUninspectedCapabilityAssembly = 1;
+
+        internal static bool CanFilterQuery(Query query)
+        {
+            if (!query.Active) return false;
+            RefreshDynamicAssemblies();
+            if (Volatile.Read(ref _hasUninspectedCapabilityAssembly) != 0 || !query.Active) return false;
+            return true;
+        }
+
+        private static void RefreshDynamicAssemblies()
+        {
+            foreach (var assembly in Volatile.Read(ref _dynamicAssemblies)) ScanAssemblyForCapabilities(assembly);
+            lock (DetourGate)
+            {
+                PartialLoadAssemblies.Clear();
+                Volatile.Write(ref _hasUninspectedCapabilityAssembly, 0);
+            }
+        }
+
+        private static void ScanAssemblyForCapabilities(Assembly assembly) => _ = assembly.GetTypes();
+    }
+
+    private static void CheckQueryChanges()
+    {
+        var harmony = new Harmony("test.ritsu.recovery");
+        try
+        {
+            Func<Query, bool> Install(Type index)
+            {
+                RitsuHookFilter.TryInstall(harmony, index);
+                return AccessTools.Method(index, "CanFilterQuery").CreateDelegate<Func<Query, bool>>();
+            }
+
+            var tracked = Install(typeof(TrackedIndex));
+            if (tracked(new(true)) || TrackedIndex.Checked != 1 || TrackedIndex.Scanned != 0)
+                throw new Exception("Blocked query must skip only the redundant scan");
+            TrackedIndex.Recover();
+            if (!tracked(new(true)) || TrackedIndex.Checked != 2 || TrackedIndex.Scanned != 1)
+                throw new Exception("Dynamic discovery did not resume after recovery");
+            if (!Install(typeof(RecoveringIndex))(new(true)))
+                throw new Exception("Skipped static assembly recovery in a changed refresh");
+        }
+        finally { harmony.UnpatchAll(harmony.Id); }
     }
 
     private static void Exercise<T>(Type index, T active) where T : struct

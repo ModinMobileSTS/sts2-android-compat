@@ -16,6 +16,9 @@ internal static class PowerAudioCpu
     private const string Bytecode = Proxy + "c";
     private const string Remap = Proxy + ".remap";
     private static readonly StringName Play = "try_play";
+    private static readonly StringName SpeakerSignal = "android_silent_speaker";
+    private static readonly Callable SpeakerCallback = Callable.From<int>(SpeakerChanged);
+    private static GodotObject _speaker;
     private static Node2D _helper;
     private static Node _proxy;
     private static bool _reported;
@@ -39,6 +42,11 @@ internal static class PowerAudioCpu
             !server.HasMethod("create_event_instance") || !ClassDB.ClassHasMethod("FmodEvent", "set_volume") ||
             !ClassDB.ClassHasMethod("FmodEvent", "start") || !ClassDB.ClassHasMethod("FmodEvent", "release")) return;
         Install(harmony, server, proxy, listener);
+        if (_helper != null && Engine.HasSingleton("GodotMixerHost") && server.HasMethod("get_bus") &&
+            ClassDB.ClassHasMethod("FmodBus", "get_mute") && ClassDB.ClassHasMethod("FmodBus", "set_mute") &&
+            ClassDB.ClassHasMethod("FmodBus", "get_paused") && ClassDB.ClassHasMethod("FmodBus", "get_path") &&
+            ClassDB.ClassHasMethod("FmodBus", "is_valid"))
+            WatchSpeaker(Engine.GetSingleton("GodotMixerHost"));
     }
 
     // The proxy is a compiled resource on desktop exports. Don't bypass a
@@ -75,8 +83,32 @@ internal static class PowerAudioCpu
         PatchHelper.Log($"Android foreground audio: plain SFX enabled, static listener={locked.AsBool()}.");
     }
 
+    internal static void WatchSpeaker(GodotObject host)
+    {
+        if (_speaker != null || !host.HasSignal(SpeakerSignal) || host.Connect(SpeakerSignal, SpeakerCallback) != Error.Ok) return;
+        _speaker = host;
+        host.Call("watchSpeaker", true).Dispose();
+    }
+
+    private static void SpeakerChanged(int silent)
+    {
+        if (_helper == null) return;
+        if (ModManager.IsRunningModded())
+        {
+            _helper.Call("retire").Dispose();
+            return;
+        }
+        _helper.Call("speaker_silent", silent == 1).Dispose();
+    }
+
     private static void Detach()
     {
+        if (GodotObject.IsInstanceValid(_speaker))
+        {
+            _speaker.Disconnect(SpeakerSignal, SpeakerCallback);
+            _speaker.Call("watchSpeaker", false).Dispose();
+        }
+        _speaker = null;
         _helper = null;
         _proxy = null;
     }
@@ -109,6 +141,7 @@ internal static class PowerAudioCpu
         extends Node2D
         var audio: Object
         var pinned := false
+        var muted_bus: Object
 
         func attach_audio(server: Object, proxy: Node) -> bool:
             audio = server
@@ -136,11 +169,32 @@ internal static class PowerAudioCpu
             if is_instance_valid(audio) and audio.get_listener_number() > 0 and audio.get_object_attached_to_listener(0) == get_parent() and audio.get_listener_lock(0):
                 audio.set_listener_lock(0, false)
 
+        # Muting the bus virtualizes silent voices without pausing the event
+        # clock, editing the player's gain, or reopening the output device.
+        func speaker_silent(silent: bool):
+            if not silent:
+                if is_instance_valid(muted_bus) and muted_bus.is_valid():
+                    muted_bus.set_mute(false)
+                    print("Android mixer: released silent speaker mute.")
+                muted_bus = null
+                return
+            if muted_bus != null or not is_instance_valid(audio):
+                return
+            var bus = audio.get_bus("bus:/master")
+            if bus == null or not bus.is_valid() or bus.get_path() != "bus:/master" or bus.get_mute() or bus.get_paused():
+                return
+            bus.set_mute(true)
+            muted_bus = bus
+            print("Android mixer: silent speaker, master bus mute requested.")
+
         func _notification(what):
+            if muted_bus != null and (what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT):
+                speaker_silent(false)
             if pinned and (what == NOTIFICATION_EXIT_TREE or (what == NOTIFICATION_TRANSFORM_CHANGED and global_transform != Transform2D.IDENTITY)):
                 unpin()
 
         func retire():
+            speaker_silent(false)
             unpin()
             audio = null
             queue_free()

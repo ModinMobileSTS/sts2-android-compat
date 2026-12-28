@@ -45,8 +45,24 @@ public partial class Main
     // Exercise the actual script and Harmony field injection against a local
     // event sink. The renderer fixture must not open an Android audio device.
     private const string AudioSink = """
-        extends Node
+        extends RefCounted
         var listener: Node
+        signal android_silent_speaker(value)
+        var watching := false
+        var muted := false
+        var mute_writes := 0
+        var paused := false
+        var live := true
+        var path := "bus:/master"
+        func watchSpeaker(enable): watching = enable
+        func get_bus(_path): return self
+        func is_valid(): return live
+        func get_path(): return path
+        func get_mute(): return muted
+        func get_paused(): return paused
+        func set_mute(value):
+            mute_writes += 1
+            muted = value
         var locked := false
         var writes := 0
         var present := true
@@ -81,12 +97,11 @@ public partial class Main
         var manager = NAudioManager.Instance = new NAudioManager();
         var proxy = new Node { Name = "Proxy" };
         var listener = new Node2D();
-        var sink = new Node();
+        using var sink = new RefCounted();
         sink.SetScript(script);
         sink.Set("listener", listener);
         manager.AddChild(proxy);
         manager.AddChild(listener);
-        manager.AddChild(sink);
         game.AddChild(manager);
         var plain = AccessTools.DeclaredMethod(typeof(NAudioManager), "PlayOneShot", [typeof(string), typeof(float)]);
         var keyed = AccessTools.DeclaredMethod(typeof(NAudioManager), "PlayOneShot", [typeof(string), typeof(Dictionary<string, float>), typeof(float)]);
@@ -119,6 +134,34 @@ public partial class Main
             await Frame();
             await Frame();
             Require(Locked() && Count("writes") == 1, "Static listener not retained across frames");
+            PowerAudioCpu.WatchSpeaker(sink);
+            void Speaker(int silent) => sink.EmitSignal("android_silent_speaker", silent);
+            bool Muted() => sink.Get("muted").AsBool();
+            Require(sink.Get("watching").AsBool(), "No speaker subscription");
+            sink.Set("muted", true);
+            Speaker(1);
+            Speaker(0);
+            Require(Muted() && Count("mute_writes") == 0, "Cleared someone else's mute");
+            sink.Set("muted", false);
+            sink.Set("path", "bus:/master/music");
+            Speaker(1);
+            sink.Set("path", "bus:/master");
+            sink.Set("paused", true);
+            Speaker(1);
+            sink.Set("paused", false);
+            sink.Set("live", false);
+            Speaker(1);
+            Require(!Muted() && Count("mute_writes") == 0, "Wrong, paused or unloaded bus was changed");
+            sink.Set("live", true);
+            Speaker(1);
+            Speaker(1);
+            Require(Muted() && Count("mute_writes") == 1, "Did not acquire exactly one master bus mute");
+            Speaker(-1);
+            Require(!Muted() && Count("mute_writes") == 2, "Unknown output kept the game silent");
+            Speaker(1);
+            listener.GetChild(0, true).Notification((int)Node.NotificationApplicationPaused);
+            Require(!Muted() && Count("mute_writes") == 4, "Foreground mute leaked into a background pause");
+            Speaker(1);
             manager.PlayOneShot(click, 0f);
             Require(sink.Get("heard").AsSingle() == 0 && Count("releases") == 1, "Silent sample warmup became audible or was dropped");
             manager.PlayOneShot(click, .375f);
@@ -145,6 +188,7 @@ public partial class Main
             listener.Position = Vector2.Zero;
             Remove();
             Attach();
+            Require(!Muted() && !sink.Get("watching").AsBool(), "Mixer subscription survived observer removal");
             Require(Locked(), "Could not exercise listener ownership change");
             sink.Set("listener", proxy);
             Remove();
@@ -152,14 +196,20 @@ public partial class Main
             sink.Set("listener", listener);
             sink.Set("locked", false);
             Attach();
+            PowerAudioCpu.WatchSpeaker(sink);
+            Speaker(1);
             ModManager.Modded = true;
             manager.PlayOneShot(click, 1f);
+            Require(!Muted(), "Late MOD inherited the foreground mute");
             Require(!Locked() && manager.Fallbacks == 3 && Count("starts") == 3, "Late MOD did not restore original dispatch and tracking");
             ModManager.Modded = false;
             Remove();
             Attach();
+            PowerAudioCpu.WatchSpeaker(sink);
+            Speaker(1);
             proxy.Free();
-            Require(!Locked(), "Proxy teardown left the listener locked");
+            Require(!Muted() && !Locked(), "Proxy teardown left a mixer mute or listener lock");
+            GD.Print("PASS: mixer silence ownership, wake, lifecycle and late MOD release.");
             GD.Print("PASS: foreground FMOD gain, release, bank, listener ownership and MOD fallback.");
         }
         finally

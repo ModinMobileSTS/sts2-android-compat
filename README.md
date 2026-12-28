@@ -243,6 +243,9 @@ Current implementation (`STS2AndroidPortCompat`):
   button hidden. Regression coverage lives in `tests/MobileReactionButton.Tests`.
 - `AndroidInputCompatPatches` bridges Android back-button, two-finger inspect
   right-click, and trigger-axis controller compatibility into original input.
+  LT/RT release correctly even when Android reports half-scale at rest. The
+  game handles the bindings in both input modes; the right stick stays separate.
+  Button-only L2/R2 controllers also need the updated launcher.
   Each Android Back gesture cancels or pauses once, including rapid consecutive
   gestures. Keyboard Escape keeps its original bindings and press/release events.
 - `ExtendedMultiplayerRoomPatches` keeps the original multiplayer synchronizers

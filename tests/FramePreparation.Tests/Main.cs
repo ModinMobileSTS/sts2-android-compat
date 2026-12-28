@@ -14,6 +14,12 @@ public partial class Main : Node
     {
         try
         {
+            await CheckControllerTriggers();
+            if (Array.IndexOf(OS.GetCmdlineUserArgs(), "--triggers-only") >= 0)
+            {
+                GetTree().Quit();
+                return;
+            }
             CheckOriginalContracts();
             CheckPowerOptimizationPolicy();
             var harmony = new Harmony("sts2.frame-preparation.native-tests");

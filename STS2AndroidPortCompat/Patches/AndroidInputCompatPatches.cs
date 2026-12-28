@@ -9,7 +9,6 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
-using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using STS2Mobile.Android;
@@ -18,10 +17,6 @@ namespace STS2Mobile.Patches;
 
 public static class AndroidInputCompatPatches
 {
-    private const float TriggerPressThreshold = 0.55f;
-    private const float TriggerReleaseThreshold = 0.35f;
-    private static readonly FieldInfo ControllerMap = typeof(NInputManager).GetField("_controllerInputMap", BindingFlags.NonPublic | BindingFlags.Instance);
-
     // OS identity and feature tags are fixed for the running game. Initialize
     // only from the game thread, never during early patch registration.
     private static class Platform
@@ -37,7 +32,6 @@ public static class AndroidInputCompatPatches
             MobileBackAction = "back_button";
         }
     }
-    private static readonly Dictionary<(int Device, StringName Action), bool> TriggerStates = new();
     private static readonly Dictionary<int, TouchPointState> ActiveTouchPoints = new();
     private static readonly HashSet<int> SuppressedSecondaryTouchIndices = new();
     private static AndroidBackDispatch _backDispatch;
@@ -50,13 +44,14 @@ public static class AndroidInputCompatPatches
         PatchHelper.Patch(harmony, typeof(NGame), "_Ready", postfix: PatchHelper.Method(typeof(AndroidInputCompatPatches), nameof(GameReadyPostfix)));
         PatchHelper.Patch(harmony, typeof(NGame), "_Notification", prefix: PatchHelper.Method(typeof(AndroidInputCompatPatches), nameof(GameNotificationPrefix)));
         PatchHelper.Patch(harmony, typeof(NGame), "_Input", prefix: PatchHelper.Method(typeof(AndroidInputCompatPatches), nameof(InputPrefix)));
-        PatchHelper.Patch(harmony, typeof(NInputManager), "_UnhandledInput", prefix: PatchHelper.Method(typeof(AndroidInputCompatPatches), nameof(UnhandledInputPrefix)));
     }
 
     public static void GameEnterTreePostfix(NGame __instance)
     {
         _backDispatch = default;
         ConfigureMobileBackHandling(__instance);
+        if (Platform.Android)
+            AndroidTriggerBindings.Configure(Controller.leftTrigger, Controller.rightTrigger);
     }
 
     public static void GameReadyPostfix(NGame __instance)
@@ -104,20 +99,6 @@ public static class AndroidInputCompatPatches
         catch (Exception exception)
         {
             PatchHelper.Log($"Android input _Input compat failed: {exception.Message}");
-        }
-        return true;
-    }
-
-    public static bool UnhandledInputPrefix(NInputManager __instance, InputEvent inputEvent)
-    {
-        try
-        {
-            if (inputEvent is InputEventJoypadMotion motion && Platform.Android)
-                HandleControllerMotion(__instance, motion);
-        }
-        catch (Exception exception)
-        {
-            PatchHelper.Log($"Android controller compat dispatch failed: {exception.Message}");
         }
         return true;
     }
@@ -173,49 +154,6 @@ public static class AndroidInputCompatPatches
         DispatchMegaInput(MegaInput.cancel, false);
         DispatchMegaInput(MegaInput.pauseAndBack, false);
         GD.Print("[AndroidInput] dispatched Android Back as Escape/cancel");
-    }
-
-    private static void HandleControllerMotion(NInputManager inputManager, InputEventJoypadMotion motion)
-    {
-        var axis = motion.Axis;
-        if (axis is not (JoyAxis.TriggerLeft or JoyAxis.TriggerRight or JoyAxis.RightX or JoyAxis.RightY)) return;
-        int device = motion.Device;
-        float value = motion.AxisValue;
-        if (axis == JoyAxis.TriggerLeft || axis == JoyAxis.TriggerRight)
-        {
-            var action = axis == JoyAxis.TriggerLeft ? Controller.leftTrigger : Controller.rightTrigger;
-            bool pressed = value >= (GetTriggerState(device, action) ? TriggerReleaseThreshold : TriggerPressThreshold);
-            DispatchTrigger(inputManager, device, action, pressed);
-            return;
-        }
-        // Both decisions precede dispatch; ParseInputEvent may reenter this hook.
-        bool left = value <= -(GetTriggerState(device, Controller.leftTrigger) ? TriggerReleaseThreshold : TriggerPressThreshold);
-        bool right = value >= (GetTriggerState(device, Controller.rightTrigger) ? TriggerReleaseThreshold : TriggerPressThreshold);
-        DispatchTrigger(inputManager, device, Controller.leftTrigger, left);
-        DispatchTrigger(inputManager, device, Controller.rightTrigger, right);
-    }
-
-    private static void DispatchTrigger(NInputManager inputManager, int device, StringName action, bool pressed)
-    {
-        if (!UpdateTriggerState(device, action, pressed) ||
-            ControllerMap?.GetValue(inputManager) is not Dictionary<StringName, StringName> map) return;
-        foreach (var item in map)
-            if (item.Value == action) DispatchMegaInput(item.Key, pressed);
-    }
-
-    private static bool GetTriggerState(int device, StringName action)
-    {
-        return TriggerStates.TryGetValue((device, action), out var value) && value;
-    }
-
-    private static bool UpdateTriggerState(int device, StringName action, bool nextPressed)
-    {
-        var current = GetTriggerState(device, action);
-        if (current == nextPressed)
-            return false;
-        TriggerStates[(device, action)] = nextPressed;
-        GD.Print($"[AndroidController] Compatible trigger device={device} action={action} pressed={nextPressed}");
-        return true;
     }
 
     private static void DispatchMegaInput(StringName action, bool pressed)

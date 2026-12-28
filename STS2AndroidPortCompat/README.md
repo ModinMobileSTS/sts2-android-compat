@@ -347,8 +347,12 @@ press to one cancel/pause, even if a physics tick separates the key event and
 window request. Rapid presses remain independent, and physical Escape retains
 the game's real, rebindable press/release path.
 It also emits touch-marked right-clicks for two-finger inspect when
-`mobile_two_finger_inspect` is enabled and normalizes trigger-axis controller
-input on Android. Automatic touch/keyboard-mouse policy requires the current
+`mobile_two_finger_inspect` is enabled. `AndroidTriggerBindings` keeps the
+Android trigger rest value of 0.5 below the game's press threshold, for both
+direct and `raw_*` bindings. The game alone translates those actions, including
+rebinds. Do not synthesize hotkeys from the right stick. Run
+`FramePreparation.Tests -- --triggers-only` to check both layouts.
+Automatic touch/keyboard-mouse policy requires the current
 APK and full compat; offline bootstrap does not contain these interaction patches.
 
 The launcher's **Peripheral controls (PC mode)** switch takes effect on the

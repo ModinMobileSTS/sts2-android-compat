@@ -23,6 +23,7 @@ namespace STS2Mobile.Patches;
 
 internal static class FirstRunCodeWarmup
 {
+    private static bool _started;
     private static CombatJitPlan _activePlan;
     private static LearnedJitProfile _profile;
     private static readonly ModelWarmupDependencies Dependencies = new(typeof(PowerModel), typeof(OrbCmd));
@@ -96,7 +97,10 @@ internal static class FirstRunCodeWarmup
 
     internal static async Task StartAsync(AndroidStartupLoadingScreen screen, Func<string> contentContext)
     {
-        if (_activePlan != null) return;
+        // Main-thread, once per process, including a failed launch. A later
+        // menu must not rediscover and retry a resource-starved plan.
+        if (_started) return;
+        _started = true;
         if (!CombatJitPlan.Supported())
         {
             PatchHelper.Log("Combat JIT skipped: runtime does not support code preparation.");
@@ -105,6 +109,7 @@ internal static class FirstRunCodeWarmup
 
         var assembly = typeof(AssetLoadingSession).Assembly;
         CombatJitPlan plan;
+        LearnedJitProfile profile = null;
         ulong start = Time.GetTicksUsec();
         try
         {
@@ -116,10 +121,10 @@ internal static class FirstRunCodeWarmup
             {
                 try
                 {
-                    _profile = new LearnedJitProfile(Path.Combine(AppPaths.DataDir, "launcher", LearnedJitProfile.FileName),
+                    profile = new LearnedJitProfile(Path.Combine(AppPaths.DataDir, "launcher", LearnedJitProfile.FileName),
                         contentContext(), assembly.ManifestModule.ModuleVersionId);
-                    string status = await Task.Run(_profile.Load);
-                    PatchHelper.Log($"Combat JIT profile: {status} entries={_profile.Count}");
+                    string status = await Task.Run(profile.Load);
+                    PatchHelper.Log($"Combat JIT profile: {status} entries={profile.Count}");
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
                 {
@@ -129,7 +134,6 @@ internal static class FirstRunCodeWarmup
 
             screen?.SetStatus(AndroidStartupLoadingScreen.Localize("正在准备战斗代码...", "Preparing combat code..."),
                 AndroidStartupLoadingScreen.Localize("正在索引核心方法", "Indexing core methods"), 0f);
-            var profile = _profile;
             plan = await Task.Run(() =>
             {
                 var result = ManagedRuntime.IsMono ? new CombatJitPlan(assembly, patched, mods)
@@ -140,6 +144,11 @@ internal static class FirstRunCodeWarmup
             if (plan.Count == 0) return;
             QueueCompat(plan);
         }
+        catch (Exception error) when (error is OutOfMemoryException or TaskSchedulerException { InnerException: OutOfMemoryException })
+        {
+            PatchHelper.Log("Combat JIT discovery skipped: insufficient memory.");
+            return;
+        }
         catch (Exception error) when (error is TypeLoadException or ReflectionTypeLoadException or FileNotFoundException
             or FileLoadException or BadImageFormatException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
@@ -147,9 +156,11 @@ internal static class FirstRunCodeWarmup
             return;
         }
 
-        _activePlan = plan;
         var workers = plan.StartBackground();
-        PatchHelper.Log($"Combat JIT plan: discovered={plan.Count} startup_budget={plan.StartupBudget} total_budget={plan.TotalBudget} workers={workers.Length} {plan.Coverage} elapsed_ms={(Time.GetTicksUsec() - start) / 1000}");
+        if (plan.Cancelled) return;
+        _activePlan = plan;
+        _profile = profile;
+        PatchHelper.Log($"Combat JIT plan: discovered={plan.Count} startup_budget={plan.StartupBudget} total_budget={plan.TotalBudget} workers={workers.Count} {plan.Coverage} elapsed_ms={(Time.GetTicksUsec() - start) / 1000}");
 #if STS2_TARGET_1130 || STS2_TARGET_1110
         // Do not freeze the game's resolver or run a synthetic save. Mods may
         // still attach converters while the options are writable.
@@ -324,7 +335,7 @@ internal static class FirstRunCodeWarmup
         if (_activePlan == null || _profile == null) return;
         var profile = _profile;
         _profile = null;
-        _ = LearnAsync(profile, _activePlan.GameAnchor);
+        if (!_activePlan.Cancelled) _ = LearnAsync(profile, _activePlan.GameAnchor);
     }
 
     private static async Task LearnAsync(LearnedJitProfile profile, RuntimeMethodHandle anchor)
@@ -338,7 +349,7 @@ internal static class FirstRunCodeWarmup
             if (ManagedRuntime.IsMono) profile.Begin(anchor);
             PatchHelper.Log($"Combat JIT learning: {LearnedJitProfile.FileName} rank={(core == null ? "compile_time" : "native_bytes")}");
             bool logged = false;
-            while (GodotObject.IsInstanceValid(tree))
+            while (!_activePlan.Cancelled && GodotObject.IsInstanceValid(tree))
             {
                 var timer = tree.CreateTimer(5, ignoreTimeScale: true);
                 await tree.ToSignal(timer, SceneTreeTimer.SignalName.Timeout);

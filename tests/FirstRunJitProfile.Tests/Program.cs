@@ -344,10 +344,10 @@ internal static partial class Program
         return 0;
     }
 
-    private static void Join(Thread[] workers)
+    private static void Join(CombatJitPlan.Workers workers)
     {
-        foreach (var worker in workers)
-            if (!worker.Join(TimeSpan.FromSeconds(60))) throw new TimeoutException("JIT workers did not finish");
+        if (workers.First?.Join(TimeSpan.FromSeconds(60)) == false || workers.Second?.Join(TimeSpan.FromSeconds(60)) == false)
+            throw new TimeoutException("JIT workers did not finish");
     }
 
     private static int _initializations, _initThread;
@@ -408,6 +408,7 @@ internal static partial class Program
         var plan = ManagedRuntime.IsMono ? new CombatJitPlan(game, patched)
             : new CombatJitPlan(game, patched, null, CombatJitPlan.CoreStartupBudget, CombatJitPlan.CoreTotalBudget);
         RunWorkers(game, plan, patched);
+        ExerciseWorkerFailures(game);
     }
 
     private static void CheckMonoSamples(LearnedJitProfile profile, string path)
@@ -459,7 +460,7 @@ internal static partial class Program
         if (targeted <= 0 || targeted > CombatJitPlan.RoomBudget || plan.ScannedOwners != room.Count)
             throw new InvalidOperationException("Room selection failed after startup exhausted");
         for (int i = 0; i < 6; i++)
-            if (plan.EnqueueOwners(room, true).Length != 0) throw new InvalidOperationException("Room owner rescanned");
+            if (plan.EnqueueOwners(room, true).Count != 0) throw new InvalidOperationException("Room owner rescanned");
         var pool = game.GetTypes().Where(t => t.Namespace == Core + "Models.Cards" && !t.IsNested).Take(124).ToHashSet();
         start = Stopwatch.GetTimestamp();
         var poolWorkers = plan.EnqueueOwners(pool, false);
@@ -475,7 +476,7 @@ internal static partial class Program
         var last = cap.EnqueueOwners(room, true);
         Join(first); Join(during); Join(last);
         if (cap.BackgroundAttempted != cap.TotalBudget || cap.BackgroundCompiled != cap.TotalBudget || cap.ScannedOwners != 0 ||
-            cap.TryTake(out _) || cap.EnqueueOwners(pool, false).Length != 0 || cap.StartBackground().Length != 0)
+            cap.TryTake(out _) || cap.EnqueueOwners(pool, false).Count != 0 || cap.StartBackground().Count != 0)
             throw new InvalidOperationException("Concurrent ceiling leaked pending work or owner state");
         Console.WriteLine($"{(ManagedRuntime.IsMono ? "Mono" : "CoreCLR")} JIT ok: foreground={requested}, startup={startup}, room={targeted}, pool={broad}, cap={cap.BackgroundAttempted}/{cap.TotalBudget}, room_submit_ms={roomMs:F3}, pool_submit_ms={poolMs:F3}");
     }

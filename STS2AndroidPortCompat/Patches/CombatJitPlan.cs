@@ -24,6 +24,10 @@ internal sealed class CombatJitPlan
     internal const int PoolBudget = 500;
     internal const int RoomBudget = 200;
     internal readonly record struct Work(RuntimeMethodHandle Handle, int Token, bool Observer = false);
+    internal readonly record struct Workers(Thread First, Thread Second)
+    {
+        internal int Count => First == null ? 0 : Second == null ? 1 : 2;
+    }
 
     // Fill from both ends so even a large stock pool cannot hide the selected
     // mod character. Mods go first but can use at most half of this batch.
@@ -48,7 +52,8 @@ internal sealed class CombatJitPlan
     private readonly Assembly _game;
     private readonly JitModScope _mods;
     private HashSet<(Module, int)> _patched;
-    private bool _selecting;
+    private bool _selecting, _singleWorker;
+    private volatile bool _cancelled;
     private int _workers, _compiled, _attempted, _startupAttempts, _modAttempts;
     private int _learned, _dispatchers, _startupEdges, _observers, _observerEdges, _firstPlay;
 
@@ -65,6 +70,9 @@ internal sealed class CombatJitPlan
         ModBudget = Math.Min(1000, totalBudget / 5);
     }
 
+    internal int ProcessorCount { private get; init; } = Environment.ProcessorCount;
+    internal Func<ThreadStart, Thread> CreateThread { private get; init; } = static run => new Thread(run);
+    internal Action<Thread> StartThread { private get; init; } = static thread => thread.Start();
     internal int StartupBudget { get; private set; }
     internal int TotalBudget { get; private set; }
     internal int ModBudget { get; }
@@ -75,7 +83,8 @@ internal sealed class CombatJitPlan
     internal int StartupAttempts => Volatile.Read(ref _startupAttempts);
     internal int BackgroundCompiled => Volatile.Read(ref _compiled);
     internal int BackgroundAttempted => Volatile.Read(ref _attempted);
-    internal bool Exhausted => BackgroundAttempted >= TotalBudget;
+    internal bool Cancelled => _cancelled;
+    internal bool Exhausted => Cancelled || BackgroundAttempted >= TotalBudget;
     internal int ScannedOwners { get { lock (_gate) return _scanned.Count; } }
     internal string Coverage => $"dispatchers={_dispatchers} learned={_learned} edges={_startupEdges} patched={Patched} observers={_observers} observer_edges={_observerEdges} first_play={_firstPlay}";
     // Attempts include the last jobs *before* they publish code. Awaiting an
@@ -305,7 +314,7 @@ internal sealed class CombatJitPlan
 
     internal bool EnqueueCompat(MethodInfo method)
     {
-        if (IsPatched(method) || method.ContainsGenericParameters || !FirstRunJitProfile.HasManagedBody(method)) return false;
+        if (Exhausted || IsPatched(method) || method.ContainsGenericParameters || !FirstRunJitProfile.HasManagedBody(method)) return false;
         _startup.Enqueue(new(method.MethodHandle, method.MetadataToken), (0, Count++));
         return true;
     }
@@ -377,7 +386,7 @@ internal sealed class CombatJitPlan
             {
                 while (_selecting) Monitor.Wait(_gate);
                 job = default;
-                if (_attempted == TotalBudget) return false;
+                if (Exhausted) return false;
                 // Live hand > room > learned > compat > character/act > remaining core.
                 if (_hand.Count == 0 && _rooms.Count == 0 && _startup.TryPeek(out _, out var priority) &&
                     (priority.Rank <= 0 || _pools.Count == 0))
@@ -431,9 +440,9 @@ internal sealed class CombatJitPlan
             {
                 lock (_gate)
                 {
-                    if (selected?.Count > 0) _pending.Add(owner, selected);
                     _selecting = false;
                     Monitor.PulseAll(_gate);
+                    if (!Cancelled && selected?.Count > 0) _pending.Add(owner, selected);
                 }
             }
         }
@@ -443,7 +452,7 @@ internal sealed class CombatJitPlan
     {
         lock (_gate)
         {
-            if (_attempted == TotalBudget) return false;
+            if (Exhausted) return false;
             Selection batch = null;
             foreach (Type owner in owners)
             {
@@ -465,7 +474,7 @@ internal sealed class CombatJitPlan
     {
         lock (_gate)
         {
-            if (_attempted == TotalBudget || (_scanned.Contains(owner) && !_pending.ContainsKey(owner) && !_selecting) ||
+            if (Exhausted || (_scanned.Contains(owner) && !_pending.ContainsKey(owner) && !_selecting) ||
                 !Allows(owner.Assembly) || _hand.Count >= 32 || !_drawn.Add(owner)) return false;
             var batch = new Selection(1, 32);
             if (owner.Assembly == _game) batch.StockEnd = 1;
@@ -476,29 +485,55 @@ internal sealed class CombatJitPlan
         }
     }
 
-    internal Thread[] EnqueueOwners(HashSet<Type> owners, bool room) =>
-        QueueOwners(owners, room) ? StartBackground() : Array.Empty<Thread>();
+    internal Workers EnqueueOwners(HashSet<Type> owners, bool room) =>
+        QueueOwners(owners, room) ? StartBackground() : default;
 
-    internal Thread[] StartBackground()
+    internal Workers StartBackground()
     {
-        lock (_gate) return StartWorkersLocked();
+        lock (_gate)
+        {
+            if (_workers != 0 || Exhausted || !HasWorkLocked()) return default;
+            Thread first = null, second = null;
+            try
+            {
+                long start = Stopwatch.GetTimestamp();
+                ThreadStart run = () => CompileRemaining(start);
+                first = LaunchLocked(run, "STS2 JIT 1");
+                if (!_singleWorker && _hand.Count == 0 && ProcessorCount >= 8)
+                    second = LaunchLocked(run, "STS2 JIT 2");
+            }
+            catch (Exception error) when (error is OutOfMemoryException or ThreadStartException { InnerException: OutOfMemoryException })
+            {
+                // Keep a live compiler, but never retry the missing slot on
+                // every new room or draw. No compiler means no future work.
+                _singleWorker = true;
+                Console.Error.WriteLine(first == null
+                    ? "[STS2Mobile] Combat JIT disabled: insufficient memory to start a worker."
+                    : "[STS2Mobile] Combat JIT limited to one worker: insufficient memory for a second.");
+            }
+            finally
+            {
+                if (_workers == 0)
+                {
+                    _cancelled = true;
+                    ReleaseLocked();
+                }
+            }
+            return new(first, second);
+        }
     }
 
-    private Thread[] StartWorkersLocked()
+    private Thread LaunchLocked(ThreadStart run, string name)
     {
-        if (_workers != 0 || !HasWorkLocked()) return Array.Empty<Thread>();
-        _workers = _hand.Count == 0 && Environment.ProcessorCount >= 8 ? 2 : 1;
-        var threads = new Thread[_workers];
-        long start = Stopwatch.GetTimestamp();
-        for (int i = 0; i < threads.Length; i++)
-        {
-            threads[i] = new Thread(() => CompileRemaining(start))
-            {
-                Name = $"STS2 JIT {i + 1}", IsBackground = true, Priority = ThreadPriority.BelowNormal
-            };
-            threads[i].Start();
-        }
-        return threads;
+        var thread = CreateThread(run);
+        thread.Name = name;
+        thread.IsBackground = true;
+        thread.Priority = ThreadPriority.BelowNormal;
+        StartThread(thread);
+        // TryTake and retirement need this same lock, so even a fast worker
+        // cannot leave before its successful Start has been accounted for.
+        _workers++;
+        return thread;
     }
 
     private bool HasWorkLocked() => _hand.Count != 0 || _rooms.Count != 0 || _pools.Count != 0 || _startup.Count != 0;
@@ -509,18 +544,29 @@ internal sealed class CombatJitPlan
         int compiled = 0;
         while (true)
         {
-            while (TryTake(out var job))
-                if (Compile(job.Handle)) compiled++;
+            try
+            {
+                while (TryTake(out var job))
+                    if (Compile(job.Handle)) compiled++;
+            }
+            catch (OutOfMemoryException)
+            {
+                // The other compiler may still be expanding an owner outside
+                // the lock. Only the last worker can release its metadata.
+                _cancelled = true;
+            }
             lock (_gate)
             {
                 // Retire under the same lock as submissions. A late selection
                 // must either wake this cohort or start the next one.
-                if (HasWorkLocked()) continue;
+                if (!Cancelled && HasWorkLocked()) continue;
                 _compiled += compiled;
                 if (--_workers != 0) return;
+                if (Cancelled) ReleaseLocked();
                 break;
             }
         }
-        Console.Error.WriteLine($"[STS2Mobile] Background combat JIT complete: startup={StartupAttempts}/{StartupBudget} mods={ModAttempts}/{ModBudget} attempted={BackgroundAttempted} compiled={BackgroundCompiled} total_budget={TotalBudget} nice_applied={nice} elapsed_ms={(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds}");
+        Console.Error.WriteLine(Cancelled ? "[STS2Mobile] Combat JIT cancelled: insufficient memory during preparation." :
+            $"[STS2Mobile] Background combat JIT complete: startup={StartupAttempts}/{StartupBudget} mods={ModAttempts}/{ModBudget} attempted={BackgroundAttempted} compiled={BackgroundCompiled} total_budget={TotalBudget} nice_applied={nice} elapsed_ms={(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds}");
     }
 }

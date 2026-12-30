@@ -32,6 +32,12 @@ public partial class Main : Node
             var game = new NGame();
             AddChild(game);
             await Frame();
+            if (Array.IndexOf(OS.GetCmdlineUserArgs(), "--scale-only") >= 0)
+            {
+                await CheckReducedGameScale(harmony);
+                GetTree().Quit();
+                return;
+            }
             if (Array.IndexOf(OS.GetCmdlineUserArgs(), "--power-only") >= 0)
             {
                 var menu = new MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu();

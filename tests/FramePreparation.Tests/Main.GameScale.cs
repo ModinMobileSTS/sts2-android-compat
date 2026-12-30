@@ -19,6 +19,7 @@ public partial class Main
         try
         {
             window.ContentScaleMode = Window.ContentScaleModeEnum.CanvasItems;
+            await CheckAncientScale(window);
             window.ContentScaleAspect = Window.ContentScaleAspectEnum.Keep;
             window.ContentScaleSize = new Vector2I(1920, 1080);
             window.ContentScaleFactor = 0.8f;
@@ -98,8 +99,6 @@ public partial class Main
             foreach (var size in new[] { new Vector2I(1920, 1080), new(2400, 1080), new(1680, 1260), new(2580, 1080), new(1527, 982) })
             {
                 window.ContentScaleSize = size;
-                float aspect = (float)size.X / size.Y;
-                var eventOffset = aspect < 1.5f ? new Vector2(-140, 110) : aspect > 2.2f ? new Vector2(330, 40) : new Vector2(0, 40);
                 foreach (float factor in new[] { 1f, 0.9f, 0.8f, 0.7f, 0.5f, 1.1f, 0.8f, 1f })
                 {
                     back.Move(true);
@@ -120,10 +119,13 @@ public partial class Main
                     inspect.Advance(0.3);
                     Require((toggle.GetRect().GetCenter() - card.Position).IsEqualApprox(new Vector2(0, 482)), "Card slid away from View Upgrades.");
                     if (factor < 1) CheckBackgrounds();
-                    else Require(bg.Position.IsEqualApprox(center + new Vector2(-960, -516)) && portrait.Position.IsEqualApprox(new Vector2(-388, -80))
-                        && still.Position.IsEqualApprox(center + new Vector2(-1348, -620)) && ancient.Position.IsEqualApprox(eventOffset)
-                        && Mathf.IsEqualApprox(ancient.Scale.X, aspect < 1.5f || aspect > 2.2f ? 1f : 0.89f),
-                        "Normal scale must restore authored offsets and aspect compensation.");
+                    else
+                    {
+                        var stock = NAncientBgContainer.Framing(ancient.Size);
+                        Require(bg.Position.IsEqualApprox(center + new Vector2(-960, -516)) && portrait.Position.IsEqualApprox(new Vector2(-388, -80))
+                            && still.Position.IsEqualApprox(center + new Vector2(-1348, -620)) && ancient.Position.IsEqualApprox(stock.Position)
+                            && ancient.Scale.IsEqualApprox(stock.Scale), "Normal scale must restore authored offsets and aspect compensation.");
+                    }
                 }
             }
             window.ContentScaleAspect = Window.ContentScaleAspectEnum.Expand;

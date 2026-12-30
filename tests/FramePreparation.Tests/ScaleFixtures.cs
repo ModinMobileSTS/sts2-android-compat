@@ -29,20 +29,40 @@ namespace MegaCrit.Sts2.Core.Nodes.Screens
 {
     public partial class NAncientBgContainer : Control
     {
+        internal bool BypassFirstCallback;
+
         public override void _Ready()
         {
-            GetTree().Root.SizeChanged += OnWindowChange;
-            OnWindowChange();
+            GetTree().Root.Connect(Viewport.SignalName.SizeChanged, Callable.From(OnWindowChange));
+            if (BypassFirstCallback) RestoreStock();
+            else OnWindowChange();
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
         private void OnWindowChange()
         {
             PivotOffset = Size * 0.5f;
-            // Exercise the two extreme framings in addition to the 16:9 one.
-            float ratio = Size.X / Size.Y;
-            Position = ratio < 1.5f ? new Vector2(-140, 110) : ratio > 2.2f ? new Vector2(330, 40) : new Vector2(0, 40);
-            Scale = ratio < 1.5f || ratio > 2.2f ? Vector2.One : Vector2.One * 0.89f;
+            (Position, Scale) = Framing(Size);
+        }
+
+        // Simulate the same writes without passing through the patched method.
+        internal void RestoreStock()
+        {
+            PivotOffset = Size * 0.5f;
+            (Position, Scale) = Framing(Size);
+        }
+
+        internal static (Vector2 Position, Vector2 Scale) Framing(Vector2 size)
+        {
+            float ratio = Mathf.Clamp(size.X / size.Y, 1.3333f, 2.3333f);
+            var normal = new Vector2(0, 40);
+            var scale = Vector2.One * 0.89f;
+            if (ratio < 1.7777f)
+            {
+                float weight = Mathf.InverseLerp(1.3333f, 1.7777f, ratio);
+                return (new Vector2(-140, 110).Lerp(normal, weight), Vector2.One.Lerp(scale, weight));
+            }
+            float wide = Mathf.InverseLerp(1.7777f, 2.3333f, ratio);
+            return (normal.Lerp(new Vector2(330, 40), wide), scale.Lerp(Vector2.One, wide));
         }
     }
 
@@ -78,6 +98,27 @@ namespace MegaCrit.Sts2.Core.Nodes.Screens
         }
 
         public void Advance(double seconds) => _openTween.CustomStep(seconds);
+    }
+}
+
+namespace MegaCrit.Sts2.Core.Nodes.Events
+{
+    public partial class NAncientEventLayout : Control
+    {
+        private Control _background;
+
+        internal void Mount(Control background)
+        {
+            _background = background;
+            InitializeVisuals();
+        }
+
+        protected virtual void InitializeVisuals()
+        {
+            var container = GetNode<Control>("%AncientBgContainer");
+            while (container.GetChildCount() != 0) container.GetChild(0).Free();
+            container.AddChild(_background);
+        }
     }
 }
 

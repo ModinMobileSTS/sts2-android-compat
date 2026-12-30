@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net$(NETCoreAppMaximumVersion)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PredefinedCulturesOnly>false</PredefinedCulturesOnly>
+    <HarmonyReferenceDir Condition="'$(HarmonyReferenceDir)' == '' And '$(TargetFramework)' == 'net9.0'">$(MSBuildThisFileDirectory)../../../.agent/runtime-reference/android/assets/dotnet_bcl</HarmonyReferenceDir>
+    <HarmonyReferenceDir Condition="'$(HarmonyReferenceDir)' == ''">$(MSBuildThisFileDirectory)../../../android/assets/dotnet_bcl</HarmonyReferenceDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../STS2AndroidPortCompat/Patches/InvariantPluralPatches.cs" Link="InvariantPluralPatches.cs" />
+    <Reference Include="$(HarmonyReferenceDir)/0Harmony.dll" />
+    <Reference Include="$(HarmonyReferenceDir)/MonoMod.*.dll;$(HarmonyReferenceDir)/Mono.Cecil*.dll" />
+    <PackageReference Include="SmartFormat" Version="3.3.0" ExcludeAssets="compile" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

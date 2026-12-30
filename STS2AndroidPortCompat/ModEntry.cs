@@ -64,6 +64,7 @@ public static class ModEntry
         _harmony = new Harmony("com.sts2mobile");
         PatchHelper.Log($"DIAG Harmony instance created id=com.sts2mobile assembly={typeof(Harmony).Assembly.FullName} location={SafeAssemblyLocation(typeof(Harmony).Assembly)}");
 
+        ApplyPatchGroup("SmartFormat plural localization", () => InvariantPluralPatches.Apply(_harmony));
         ApplyPatchGroup("Critical platform patches", () => PlatformPatches.Apply(_harmony));
         ApplyPatchGroup("Critical save path patches", () => SavePathPatches.Apply(_harmony));
         ApplyPatchGroup("Asynchronous save file writes", () => AsyncSavePatches.Apply(_harmony));

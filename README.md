@@ -8,6 +8,14 @@ Current implementation (`STS2AndroidPortCompat`):
 
 - `ModEntry` exposes the same unmanaged entrypoints used by the reference
   launcher (`InitializeGodotSharp`, `Apply`).
+- `InvariantPluralPatches` restores language-specific plural forms in cards,
+  relics and other formatted text on CoreCLR without ICU. It leaves normal
+  culture data, custom plural rules and explicit language choices intact.
+  Run `LD_PRELOAD=libgcc_s.so.1 dotnet run --project tests/InvariantPlural.Tests`
+  on Linux with .NET 11 and the launcher's staged Harmony assemblies, or
+  with .NET 9 and matching `-p:HarmonyReferenceDir=...` references.
+  Repeat with `-p:InvariantGlobalization=false` for the ICU path.
+  The test uses the public SmartFormat 3.3.0 package, not game assets.
 - `PlatformPatches` disables desktop Steam/Sentry/platform paths.
 - `RunHistoryPatches` keeps persisted `PlatformType.Steam` run histories readable
   without loading desktop `steam_api64`: only history-screen identity lookups use

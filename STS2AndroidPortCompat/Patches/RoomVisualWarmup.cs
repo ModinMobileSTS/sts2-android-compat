@@ -13,14 +13,6 @@ namespace STS2Mobile.Patches;
 // all previews and their opaque cover are gone before the transition resumes.
 internal static class RoomVisualWarmup
 {
-    private static readonly string[] StandardHits =
-    [
-        "res://scenes/vfx/hit_spark_vfx.tscn",
-        "res://scenes/vfx/vfx_attack_slash.tscn",
-        "res://scenes/vfx/vfx_attack_blunt.tscn",
-        "res://scenes/vfx/vfx_damage_num.tscn",
-    ];
-
     internal static async Task RunAsync(NCombatRoom room, IReadOnlyCollection<string> paths, Func<bool> active, ulong deadline)
     {
         bool Current() => active() && room.Mode == CombatRoomMode.ActiveCombat;
@@ -37,7 +29,7 @@ internal static class RoomVisualWarmup
             // cached MOD sprite. The caller has already filtered the room plan.
             var scenes = paths.Where(path => (!WarmAssetPolicy.StockRoot(path) || path.Contains("orb", StringComparison.OrdinalIgnoreCase))
                 && (path.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".scn", StringComparison.OrdinalIgnoreCase)));
-            foreach (string path in scenes.Concat(StandardHits).Concat(paths).Distinct(StringComparer.Ordinal))
+            foreach (string path in scenes.Concat(WarmAssetPolicy.StandardHits).Concat(paths).Distinct(StringComparer.Ordinal))
             {
                 if (!render.Active) return;
                 try

@@ -585,6 +585,7 @@ public static class LifecycleAndPerformancePatches
 
         PinWarmAssets(paths.Where(PreloadManager.Cache.ContainsKey), "common combat effects");
         PatchHelper.Log($"Optimized VFX cache complete: discovered={paths.Count:N0} loaded={loaded:N0} cached={cached:N0} failed={failed:N0} elapsed_ms={Time.GetTicksMsec() - started}");
+        await VulkanParticleWarmup.PrepareAsync(loadingScreen, WarmAssetPolicy.StandardHits);
     }
 
     private static async Task RunSerializedAndroidPreloadAsync(AndroidStartupLoadingScreen loadingScreen)

@@ -27,15 +27,19 @@ internal static class WarmAssetPolicy
         "res://images/powers/shrink_power.png"
     };
 
-    internal static readonly HashSet<string> CombatEffects = new(StringComparer.Ordinal)
-    {
+    internal static readonly string[] StandardHits =
+    [
         "res://scenes/vfx/hit_spark_vfx.tscn",
-        "res://scenes/vfx/vfx_damage_num.tscn",
-        "res://scenes/vfx/vfx_thought_bubble.tscn",
         "res://scenes/vfx/vfx_attack_slash.tscn",
         "res://scenes/vfx/vfx_attack_blunt.tscn",
-        "res://scenes/vfx/vfx_block.tscn",
+        "res://scenes/vfx/vfx_damage_num.tscn",
         "res://scenes/vfx/block_spark_vfx.tscn",
+    ];
+
+    internal static readonly HashSet<string> CombatEffects = new(StandardHits, StringComparer.Ordinal)
+    {
+        "res://scenes/vfx/vfx_thought_bubble.tscn",
+        "res://scenes/vfx/vfx_block.tscn",
         "res://scenes/vfx/vfx_block_broken.tscn",
         "res://scenes/vfx/power_applied_vfx.tscn",
         "res://scenes/vfx/power_removed_vfx.tscn",

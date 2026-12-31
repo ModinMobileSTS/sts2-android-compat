@@ -334,6 +334,9 @@ Current implementation (`STS2AndroidPortCompat`):
   In optimized single-player transitions, add shared resources for the current run
   and temporary resources for the actual room after normal eviction. Extra work
   yields after eight loads or 2 ms and stops admitting work at its wall deadline.
+  On Vulkan, the effects cache prepares the particle materials for common hits
+  and blocks while the startup screen is visible. This includes nested defaults
+  and overrides, without spawning emitters or changing shared materials.
   With the effects cache enabled, draw isolated Spine poses and native material
   replicas behind an opaque cover before handing back control. Never run a scene
   constructor or a gameplay callback to preview an effect. Prepare menu essentials

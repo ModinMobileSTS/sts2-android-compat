@@ -35,6 +35,7 @@
     <EmbeddedResource Include="../../overlay/shaders/mobile_compat/hsv_compat.gdshader" LogicalName="hsv_compat" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/FloorParticlePatches.cs" Link="FloorParticlePatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" Link="RenderReplicaWarmup.cs" />
+    <Compile Include="../../STS2AndroidPortCompat/Patches/VulkanParticleWarmup.cs" Link="VulkanParticleWarmup.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" Link="CombatVfxPoolPatches.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/CardInterop.cs" Link="CardInterop.cs" />
     <Compile Include="../../STS2AndroidPortCompat/Patches/RuntimeAssetLoadingPatches.cs" Link="RuntimeAssetLoadingPatches.cs" />

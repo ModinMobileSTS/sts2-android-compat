@@ -28,6 +28,7 @@ public partial class Main
             await CheckFrameMasks(viewport);
             await CheckSteadyFrame(viewport);
             await CheckRenderWarmupOffTree(viewport);
+            CheckImpactMaterials();
             await CheckAnimatedReplica(viewport);
             CheckRenderWarmupInheritance();
             CheckRenderWarmupProcessMaterial();
@@ -244,6 +245,62 @@ public partial class Main
             "Serialized sprite_frames must contribute the selected clip without instantiating the scene.");
         await drawing;
         Require(session.Drawn == 1 && session.Surface.GetChildCount() == 0, "The serialized frame must be drawn once and released.");
+    }
+
+    private static void CheckImpactMaterials()
+    {
+        const string child = "user://frame_preparation_render_warmup_child.tscn";
+        const string effect = "user://frame_preparation_render_warmup_impact.tscn";
+        const string marker = WarmupProbePrefix + "impact_init";
+        Engine.Singleton.RemoveMeta(marker);
+        try
+        {
+            using (var file = FileAccess.Open(child, FileAccess.ModeFlags.Write))
+                file.StoreString("""
+                    [gd_scene format=3]
+                    [sub_resource type="ParticleProcessMaterial" id="base"]
+                    particle_flag_disable_z = true
+                    spread = 10.0
+                    [node name="Emitter" type="GPUParticles2D"]
+                    process_material = SubResource("base")
+                    """);
+            using (var file = FileAccess.Open(effect, FileAccess.ModeFlags.Write))
+                file.StoreString($$"""
+                    [gd_scene format=3]
+                    [ext_resource type="PackedScene" path="{{child}}" id="child"]
+                    [sub_resource type="GDScript" id="probe"]
+                    script/source = "extends Node2D\nfunc _init():\n    Engine.set_meta('{{marker}}', true)\n"
+                    [sub_resource type="ParticleProcessMaterial" id="override"]
+                    particle_flag_disable_z = true
+                    spread = 20.0
+                    [sub_resource type="ParticleProcessMaterial" id="normalize"]
+                    [sub_resource type="ParticleProcessMaterial" id="private"]
+                    particle_flag_disable_z = true
+                    resource_local_to_scene = true
+                    [node name="Impact" type="Node2D"]
+                    script = SubResource("probe")
+                    [node name="First" parent="." instance=ExtResource("child")]
+                    process_material = SubResource("override")
+                    [node name="Second" parent="." instance=ExtResource("child")]
+                    process_material = SubResource("override")
+                    [node name="Unnormalized" type="GPUParticles2D" parent="."]
+                    process_material = SubResource("normalize")
+                    [node name="Local" type="GPUParticles2D" parent="."]
+                    process_material = SubResource("private")
+                    """);
+            using var scene = ResourceLoader.Load<PackedScene>(effect, cacheMode: ResourceLoader.CacheMode.IgnoreDeep);
+            var pass = new VulkanParticleWarmup();
+            var particles = pass.Collect(scene).ToArray();
+            Require(particles.Select(p => p.Spread).Order().SequenceEqual(new[] { 10f, 20f }) && !pass.Collect(scene).Any(),
+                "Both the nested default and its override must warm once, not local or unnormalized materials.");
+            Require(!Engine.Singleton.HasMeta(marker), "Gathering impact materials ran a scene constructor.");
+        }
+        finally
+        {
+            DirAccess.RemoveAbsolute(child);
+            DirAccess.RemoveAbsolute(effect);
+            Engine.Singleton.RemoveMeta(marker);
+        }
     }
 
     private async Task CheckRenderWarmupOffTree(SubViewport viewport)

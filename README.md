@@ -163,7 +163,8 @@ Current implementation (`STS2AndroidPortCompat`):
   bursts and secondary accents. Some drifting motes and flashes use simpler
   motion. Game-driven completion, coin and healing amounts are not scaled.
   It also simplifies selected decorative effects on Spine characters, including
-  mods. The matching Android engine can downsample large scenery, effect and
+  mods. Dark flames such as the Necrobinder's and Osty's keep both moving
+  distortion layers. The matching Android engine can downsample large scenery, effect and
   Spine textures before upload. OpenGL ES can combine adjacent compatible
   attachments without skipping poses, changing slot order or retiming events.
   With the paired runtime, weighted meshes use GPU skinning when their work

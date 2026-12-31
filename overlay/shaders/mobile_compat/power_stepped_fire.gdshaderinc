@@ -62,13 +62,7 @@ void fragment() {
 		float b = textureLod(Noise2Texture, flow_uv.zw, 0.0).b;
 		float mask = textureLod(NoiseMask, mask_uv, 0.0).b;
 		float light = shape * (a * b * gain_cutoff.x + (InvertNoiseMask ? 1.0 - mask : mask));
-#ifdef DARK_CORE
-		// Only the colour band runs backwards. Coverage still grows with light.
-		vec2 bands = smoothstep(vec2(0.0), vec2(1.0), (vec2(light, 1.0 - light) - vec2(OuterStep.x, InnerColorStep.x)) * ramp_scale);
-		COLOR = vec4(OuterColor.rgb * (InnerColor.rgb + bands.y), bands.x);
-#else
 		vec2 bands = smoothstep(vec2(0.0), vec2(1.0), (light - vec2(OuterStep.x, InnerColorStep.x)) * ramp_scale);
 		COLOR = vec4(OuterColor.rgb + InnerColor.rgb * bands.y, bands.x);
-#endif
 	}
 }

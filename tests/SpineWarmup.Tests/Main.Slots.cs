@@ -56,7 +56,56 @@ public partial class Main
                 Require(end.GetPixel(250, 96).G > 0.7 && end.GetPixel(282, 96).B > 0.7 && strikes == 1 && completed == 1,
                     "Restoring ordinary slots must preserve animation completion and final pose.");
             GD.Print("PASS: live Spine overlapping slots, 120 Hz pose steps, hit event, alpha reappearance, custom material and completion.");
+            if (Array.IndexOf(OS.GetCmdlineUserArgs(), "--gpu-skinning") >= 0) CheckManagedAnimationEvents(data);
         }
         finally { sprite.Free(); }
+    }
+
+    private void CheckManagedAnimationEvents(Resource data)
+    {
+        // GodotObject arguments, unlike raw Variants, leave native peers for GC.
+        // Keep them live across skeleton replacement, just as a delayed consumer can.
+        var sprite = Instantiate<Node2D>("SpineSprite");
+        sprite.Call("set_update_mode", 2);
+        sprite.Call("set_skeleton_data_res", data);
+        AddChild(sprite);
+        try
+        {
+            int resets = 0, starts = 0, hits = 0;
+            GodotObject entry = null, hit = null;
+            sprite.Connect(InvalidationSignal, Callable.From(() => resets++));
+            sprite.Connect("animation_started", Callable.From<GodotObject, GodotObject, GodotObject>((_, _, track) =>
+            {
+                starts++;
+                entry = track;
+            }));
+            sprite.Connect("animation_event", Callable.From<GodotObject, GodotObject, GodotObject, GodotObject>((_, _, _, e) =>
+            {
+                hits++;
+                hit = e;
+            }));
+            for (int pass = 0; pass < 2; pass++)
+            {
+                if (pass != 0) sprite.Call("set_skeleton_data_res", data);
+                var state = CallObject(sprite, "get_animation_state");
+                for (int i = 0; i < 64; i++)
+                {
+                    state.Call("set_animation", "attack", false, 0).Dispose();
+                    sprite.Call("update_skeleton", 0.3f);
+                    if (i % 16 == 15) GC.Collect(0);
+                }
+                Require(starts == (pass + 1) * 64 && hits == starts && resets == pass &&
+                    Math.Abs(entry.Call("get_track_time").AsSingle() - 0.3f) < 0.0001f &&
+                    Math.Abs(hit.Call("get_time").AsSingle() - 0.25f) < 0.0001f,
+                    "Managed callbacks lost a start, hit or track after collection or skeleton replacement.");
+                Require(Connections(sprite, InvalidationSignal) == 1,
+                    "Collectible animation arguments must not own signal connections on a live sprite.");
+                GC.KeepAlive(entry);
+                GC.KeepAlive(hit);
+            }
+        }
+        finally { sprite.Free(); }
+        ForceGc();
+        GD.Print("PASS: managed animation events survive GC, skeleton replacement and late wrapper release.");
     }
 }

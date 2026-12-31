@@ -12,7 +12,6 @@ public static partial class ShaderCompatibilityPatches
 {
     private const string MobileShaders = "res://shaders/mobile_compat/";
     private const string FlatFire = MobileShaders + "stepped_fire_flat_compat.gdshader";
-    private const string DarkFire = MobileShaders + "stepped_fire_dark_compat.gdshader";
     private const string AddFire = MobileShaders + "stepped_fire_add_compat.gdshader";
     private const string EyeFire = MobileShaders + "fire_shader_1_compat.gdshader";
     private static Harmony _pendingSpine;
@@ -20,7 +19,6 @@ public static partial class ShaderCompatibilityPatches
     private static class SpineNames
     {
         internal static readonly StringName Reduced = "_sts2_reduced_spine_art";
-        internal static readonly StringName DarkCore = "dark_core";
         internal static readonly StringName Distortion1 = "Distortion1Strength", Distortion2 = "Distortion2Strength";
         internal static readonly StringName Noise = "Noise1Texture", Mask = "NoiseMask";
         internal static readonly StringName EyeNoise = "NoiseTexture1", EyeMask = "Shape_Mask", Gradient = "top_gradient";
@@ -177,7 +175,6 @@ public static partial class ShaderCompatibilityPatches
             if ((program, leaf, name) is not (
                 (FlatFire, TextureRect { Texture: not null }, "EyeFire" or "FireTexture" or "HeadFireTexture") or
                 (FlatFire, Sprite2D { Texture: not null }, "SteppedFireMix") or
-                (DarkFire, Sprite2D { Texture: not null }, "SteppedFireMix_dark") or
                 (AddFire, Sprite2D { Texture: not null }, "SteppedFireAdd" or "SteppedFireAdd1")) ||
                 !Texture(SpineNames.Noise) || !Texture(SpineNames.Mask)) return;
             target = program == AddFire ? AddFire : MobileShaders + "spine_flame_compat.gdshader";
@@ -187,7 +184,6 @@ public static partial class ShaderCompatibilityPatches
         // replace a Spine slot material or detach an animation's tween target.
         var copy = (ShaderMaterial)source.Duplicate();
         copy.Shader = variant;
-        if (program == DarkFire) copy.SetShaderParameter(SpineNames.DarkCore, true);
         if (program == AddFire)
         {
             // Keep additive blending, but bypass all three distortion reads.

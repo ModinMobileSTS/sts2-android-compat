@@ -129,7 +129,7 @@ public partial class Main
         var matched = new HashSet<string>();
         foreach (string path in new[] {
             "shaders/vfx/vfx_stepped_shader_fire_add.tres", "shaders/vfx/vfx_stepped_shader_fire_flat.tres",
-            "shaders/vfx/vfx_stepped_shader_fire_dark.tres", "shaders/vfx/2d_sphere_shader.tres",
+            "shaders/vfx/2d_sphere_shader.tres",
             "shaders/vfx/monsters/decimillipede_suck_shader.tres", "shaders/scrolling_smoke.tres",
             "images/vfx/simple_noise_flat_shader.tres", "scenes/rest_site/rest_site_light_shader.gdshader",
             "scenes/backgrounds/vantom_boss/oil.gdshader" })
@@ -250,10 +250,56 @@ public partial class Main
                 rendered.Shader.Code.Contains("blend_add") == bound.Code.Contains("blend_add"),
                 "Nested authored overlays must retain their blend mode without replacing dynamic children.");
             overlay.Free();
+            await CheckDarkFlame(view);
             CheckPowerMirrors(view);
             GD.Print($"PASS: original power shader routing={saving}, isolated scene draws, content invalidation, nested cards and instance reuse.");
         }
         finally { view.Free(); }
+    }
+
+    private async Task CheckDarkFlame(SubViewport view)
+    {
+        var shader = PowerSource("shaders/vfx/vfx_stepped_shader_fire_dark.tres");
+        if (shader == null) return;
+        const string scene = "res://scenes/creature_visuals/necrobinder.tscn";
+        using var fire = new ShaderMaterial { Shader = shader };
+        fire.TakeOverPath(scene + "::ShaderMaterial_luk1i");
+        using var white = RenderWarmupWhiteTexture();
+        using var split = Image.CreateEmpty(16, 16, false, Image.Format.Rgba8);
+        split.Fill(Colors.Black);
+        split.FillRect(new Rect2I(0, 0, 8, 16), Colors.White);
+        using var shape = ImageTexture.CreateFromImage(split);
+        // Drive only the distortion phase, independent of frame time. At x=1/4
+        // the moving field first bends the lit half out of view, then exposes it.
+        fire.SetShaderParameter("Noise1Texture", white);
+        fire.SetShaderParameter("Noise2Texture", white);
+        fire.SetShaderParameter("NoiseMask", white);
+        fire.SetShaderParameter("DistortionMask", white);
+        fire.SetShaderParameter("Distortion1Texture", shape);
+        fire.SetShaderParameter("Distortion1Strength", 0.5f);
+        fire.SetShaderParameter("Distortion1Panning", Vector2.Zero);
+        fire.SetShaderParameter("Distortion2Strength", 0f);
+        fire.SetShaderParameter("OuterColor", Colors.Blue);
+        fire.SetShaderParameter("InnerColor", Colors.White);
+        var actor = CreatureArt(scene, out var body);
+        var slot = AddArt(actor, body, new Node2D { Name = "HeadBoneNode" });
+        var head = AddArt(actor, slot, new Sprite2D { Name = "SteppedFireMix_dark", Texture = shape, Material = fire, Centered = false });
+        var merchant = new Node2D { SceneFilePath = "res://scenes/merchant/characters/necrobinder_merchant.tscn" };
+        var shop = AddArt(merchant, merchant, new Sprite2D { Texture = shape, Material = fire, Centered = false, Position = new Vector2(24, 0) });
+        ShaderCompatibilityPatches.PrepareArt(merchant);
+        view.AddChild(actor);
+        view.AddChild(merchant);
+        foreach (bool lit in new[] { false, true })
+        {
+            foreach (var item in new[] { head, shop })
+                ((ShaderMaterial)item.Material).SetShaderParameter("GlobalOffset", new Vector2(lit ? 0.5f : 0, 0));
+            await RenderWarmupFrame();
+            using var frame = view.GetTexture().GetImage();
+            Require((frame.GetPixel(4, 4).B > 0.8f) == lit && (frame.GetPixel(28, 4).B > 0.8f) == lit,
+                "Dark flame motion lost its per-pixel distortion on the rig or in the shop.");
+        }
+        actor.Free();
+        merchant.Free();
     }
 
     private static void CheckPowerMirrors(SubViewport view)

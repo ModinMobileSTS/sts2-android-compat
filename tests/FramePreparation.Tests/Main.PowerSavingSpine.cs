@@ -272,7 +272,7 @@ public partial class Main
         viewport.AddChild(other);
         using var oldWarp = rim.GetShaderParameter("Distortion1Strength");
         using var warp = ((ShaderMaterial)halo.Material).GetShaderParameter("Distortion1Strength");
-        Require(((ShaderMaterial)head.Material).Shader == (saving ? flame : dark) && ((ShaderMaterial)pupilArt.Material).Shader == (saving ? eyes : glow) &&
+        Require(head.Material == core && ((ShaderMaterial)pupilArt.Material).Shader == (saving ? eyes : glow) &&
             (halo.Material != rim) == saving && oldWarp.AsSingle() == 0.1f && warp.AsSingle() == (saving ? 0 : 0.1f) && custom.Material == external,
             "Decorative MOD flame variants must retain the original blend families and leave the shared warp intact.");
         body.EmitSignal("animation_event");

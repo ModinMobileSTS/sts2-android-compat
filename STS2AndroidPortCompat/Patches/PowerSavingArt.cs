@@ -152,7 +152,7 @@ public static partial class ShaderCompatibilityPatches
             if (name == "blood_wall" && (item is not GpuParticles2D { Texture.ResourcePath: "res://images/vfx/vfx_blood_wall/blood_wall_asset.png" } ||
                 owner.SceneFilePath != Vfx + "vfx_blood_wall.tscn" || item.Name != "bloodwall_main" && item.Name != "bloodwall_fill_in")) return;
             if (name is "decimillipede_spray" or "cubex_rings" && item is not MeshInstance2D) return;
-            if (name is "stepped_fire_flat" or "stepped_fire_add" or "stepped_fire_dark" &&
+            if (name is "stepped_fire_flat" or "stepped_fire_add" &&
                 (item is not (Sprite2D or TextureRect) || owner.SceneFilePath.StartsWith(CreatureArt, StringComparison.Ordinal) ||
                  item.GetParent() is TextureRect { ClipChildren: CanvasItem.ClipChildrenMode.AndDraw } &&
                  DockLightLayer(owner.SceneFilePath))) return;

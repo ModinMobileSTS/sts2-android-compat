@@ -195,7 +195,7 @@ public static class ModEntry
         try
         {
             var assemblyDir = Path.GetDirectoryName(SafeAssemblyLocation(typeof(ModEntry).Assembly));
-            var filesDir = TryResolveFilesDirFromPublishDir(assemblyDir);
+            var filesDir = Android.AppPaths.TryResolveFilesDirFromPublishDir(assemblyDir);
             PatchHelper.Log($"DIAG runtime_snapshot phase={phase}; assembly_dir={assemblyDir}; files_dir={filesDir}; base_dir={AppContext.BaseDirectory}; cwd={SafeCurrentDirectory()}; TMPDIR={System.Environment.GetEnvironmentVariable("TMPDIR") ?? "<null>"}; TMP={System.Environment.GetEnvironmentVariable("TMP") ?? "<null>"}; TEMP={System.Environment.GetEnvironmentVariable("TEMP") ?? "<null>"}; Path.GetTempPath={SafeTempPath()}; loaded_assemblies={DescribeLoadedAssemblies()}");
             LogFileSnapshot(phase, assemblyDir, "STS2Mobile.dll");
             LogFileSnapshot(phase, assemblyDir, "0Harmony.dll");
@@ -339,7 +339,7 @@ public static class ModEntry
     private static string ResolveWritableTempDirectory()
     {
         var assemblyDir = Path.GetDirectoryName(typeof(ModEntry).Assembly.Location);
-        var filesDir = TryResolveFilesDirFromPublishDir(assemblyDir);
+        var filesDir = Android.AppPaths.TryResolveFilesDirFromPublishDir(assemblyDir);
 
         string[] candidates =
         {
@@ -363,31 +363,6 @@ public static class ModEntry
         if (TryPrepareTempDirectory(TryGetDataDirTempFallback(), out var dataDirTemp))
             return dataDirTemp;
 
-        return null;
-    }
-
-    private static string TryResolveFilesDirFromPublishDir(string assemblyDir)
-    {
-        try
-        {
-            if (string.IsNullOrWhiteSpace(assemblyDir))
-                return null;
-
-            var dir = new DirectoryInfo(assemblyDir);
-            // Expected: <files>/.godot/mono/publish/arm64/STS2Mobile.dll
-            if (dir.Name == "arm64"
-                && dir.Parent?.Name == "publish"
-                && dir.Parent.Parent?.Name == "mono"
-                && dir.Parent.Parent.Parent?.Name == ".godot"
-                && dir.Parent.Parent.Parent.Parent != null)
-            {
-                return dir.Parent.Parent.Parent.Parent.FullName;
-            }
-        }
-        catch
-        {
-            // Try the next candidate.
-        }
         return null;
     }
 

@@ -167,7 +167,7 @@ public static class AppPaths
         yield return $"/data/data/{packageName}/files";
     }
 
-    private static string TryResolveFilesDirFromPublishDir(string assemblyDir)
+    internal static string TryResolveFilesDirFromPublishDir(string assemblyDir)
     {
         try
         {
@@ -175,8 +175,7 @@ public static class AppPaths
                 return null;
 
             var dir = new DirectoryInfo(assemblyDir);
-            // Expected: <files>/.godot/mono/publish/arm64/STS2Mobile.dll
-            if (dir.Name == "arm64"
+            if (dir.Name is ("arm64" or "x86_64")
                 && dir.Parent?.Name == "publish"
                 && dir.Parent.Parent?.Name == "mono"
                 && dir.Parent.Parent.Parent?.Name == ".godot"

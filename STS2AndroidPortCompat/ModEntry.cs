@@ -127,6 +127,8 @@ public static class ModEntry
             CombatBackgroundPatches.Apply(_harmony);
         });
 
+        ApplyPatchGroup("Render performance savings", () => RenderPerformancePatches.Apply(_harmony));
+
         ApplyPatchGroup("Android runtime feature patches", () =>
         {
             AndroidUiSafetyPatches.Apply(_harmony);

@@ -1,0 +1,11 @@
+{
+  "id": "STS2PcSmoke",
+  "name": "STS2 Android compat PC smoke tests",
+  "author": "sts2-android-compat",
+  "description": "Runs the Performance-option scenario tests when launcher/render_selftest.flag exists; otherwise only applies the render options from launcher/settings.save.",
+  "version": "0.1.0",
+  "has_dll": true,
+  "has_pck": false,
+  "affects_gameplay": false,
+  "min_game_version": "0.111.0"
+}

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Nodes;
 using STS2Mobile.Android;
+using STS2Mobile.Patches.Render;
 
 namespace STS2Mobile.Patches;
 
@@ -9,7 +11,7 @@ public static class AndroidSettingsMerge
 {
     public static string PendingBeforeSaveJson;
 
-    private static readonly string[] AndroidOnlyKeys =
+    private static readonly string[] AndroidOnlyKeys = new[]
     {
         "android_power_saving_mode",
         "shader_compatibility_mode",
@@ -83,7 +85,7 @@ public static class AndroidSettingsMerge
         "android_floating_mouse_enabled",
         "android_dev_tools_enabled",
         "android_dev_inspector_writable",
-    };
+    }.Concat(RenderSettingKeys.All).ToArray();
 
     public static void MergeBackAndroidOnlyFields(string beforeJson)
     {
